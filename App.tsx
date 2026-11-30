@@ -8179,7 +8179,7 @@ const App: React.FC = () => {
               <span className={`text-[8px] px-1.5 py-0.5 rounded border ${
                 genMode === 'premium' ? 'border-neon-cyan/30 text-neon-cyan' : 'border-zinc-700 text-zinc-500'
               }`}>
-                {genMode === 'premium' ? 'ULTRA' : 'BALANCED'}
+                {genMode === 'premium' ? 'ULTRA' : 'CORE'}
               </span>
               {userTier && userTier.tier !== 'free' && (
                 <span className="text-[8px] font-bold tracking-widest text-neon-cyan">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { fetchCreditHistory, CreditHistoryEntry } from '../services/supabase';
 
@@ -26,7 +26,7 @@ function labelFor(e: CreditHistoryEntry): string {
     const key = e.reason?.startsWith('text:') ? 'translate' : e.reason;
     return ACTION_LABELS[key] || e.reason || 'Usage';
   }
-  if (e.type === 'purchase') return 'Credit pack';
+  if (e.type === 'purchase') return e.reason || 'Credit pack';
   if (e.type === 'bonus' || e.type === 'earn') return e.reason || 'Bonus credits';
   if (e.type === 'renewal') return e.reason || 'Monthly renewal';
   if (e.type === 'refund') return e.reason || 'Refund';
@@ -54,7 +54,7 @@ function modeForRow(action?: string, model?: string): string {
   const m = model.toLowerCase();
   if (/tts/.test(m)) return '';
   if (/gemini[-\d.]*pro|pro-image|veo/.test(m)) return 'Ultra';
-  return 'Balanced';
+  return 'Core';
 }
 
 // One "generate" fires many API calls → many rows. Collapse a single EXECUTION's rows into ONE line:
@@ -119,7 +119,7 @@ function buildDisplayRows(entries: CreditHistoryEntry[]): DisplayRow[] {
 export function fmtTimestamp(ts: string | number): string {
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 const monthKey = (d: Date) => d.getFullYear() * 12 + d.getMonth();
@@ -264,19 +264,24 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
     }
     allRows = kept.reverse();                        // back to newest-first
   }
+  // Non-consumption rows (renewal/expiry/plan/bonus/pack) carry their long description in SOURCE,
+  // so Action stays a short category and the single wide column is Source (book titles + descriptions).
+  for (const r of allRows) {
+    if (r.type === 'consume' || r.book) continue;
+    let short = ({ purchase: 'Credit pack', bonus: 'Bonus', earn: 'Bonus', refund: 'Refund', subscription: 'Plan' } as Record<string, string>)[r.type] || 'Account';
+    if (r.type === 'renewal') short = /expired/i.test(r.label) ? 'Expiry' : /switched|ended|reverted/i.test(r.label) ? 'Plan' : 'Renewal';
+    r.book = r.label;
+    r.label = short;
+  }
   let running = currentAvailable;
   for (const r of allRows) { r.balance = running; running -= r.delta; }
   const shown = allRows.filter(e => monthKey(new Date(e.created_at)) === selKey);
 
   const btn = 'p-1 !min-h-0 aspect-square flex items-center justify-center text-zinc-500 hover:text-neon-cyan transition active:scale-90 disabled:opacity-30 disabled:pointer-events-none';
-  const col = {
-    time: 'w-[118px] shrink-0',
-    action: 'flex-[3] min-w-0',
-    mode: 'w-[52px] shrink-0',   // Balanced / Ultra tier for this charge
-    source: 'flex-[3] min-w-0',  // book title
-    credits: 'w-10 shrink-0 text-left',
-    balance: 'w-[52px] shrink-0 text-right',  // running balance after this row
-  };
+  // Desktop columns = ONE grid over header+rows: the five data columns auto-size to the widest cell
+  // in the whole table (max-content), Source takes every remaining pixel (minmax(0,1fr)).
+  const hd = 'sticky top-0 z-10 bg-void-1 text-[8px] text-zinc-600 uppercase tracking-widest pb-1 border-b border-zinc-900';
+  const cell = 'py-[3px] border-b border-zinc-900/60 whitespace-nowrap';
 
   return (
     <div className="flex flex-col min-h-0 flex-1 max-h-[300px]">
@@ -289,35 +294,36 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
         </div>
       </div>
 
-      {/* column headers — desktop 5-col table only; mobile rows are stacked 2-line cards */}
-      <div data-gap="ch-hd" className="hidden sm:flex items-center gap-3 text-[8px] text-zinc-600 font-mono uppercase tracking-widest pb-1 border-b border-zinc-900 pr-2">
-        <span className={col.time}>Time</span>
-        <span className={col.action}>Action</span>
-        <span className={col.mode}>Mode</span>
-        <span className={col.source}>Source</span>
-        <span className={col.credits}>Credits</span>
-        <span className={col.balance}>Balance</span>
-      </div>
-
       {loading ? (
         <p className="text-[9px] text-zinc-600 font-mono py-2">Loading…</p>
       ) : shown.length === 0 ? (
         <p className="text-[9px] text-zinc-600 font-mono py-2">No activity this month.</p>
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar divide-y divide-zinc-900/60 pr-2">
-          {shown.map((e, i) => (
-            <div key={i} className="py-[3px] text-[9px] font-mono">
-              {/* desktop: single 5-column row */}
-              <div className="hidden sm:flex items-center gap-3">
-                <span className={`${col.time} text-zinc-600`}>{fmtTimestamp(e.created_at)}</span>
-                <span className={`${col.action} truncate ${e.type === 'renewal' ? 'text-zinc-600' : 'text-zinc-500'}`}>{e.label}</span>
-                <span className={`${col.mode} truncate text-zinc-600`}>{e.mode || '—'}</span>
-                <span className={`${col.source} text-zinc-600 truncate`}>{e.book || '—'}</span>
-                <span className={`${col.credits} ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
-                <span className={`${col.balance} text-zinc-400`}>{e.balance != null ? Math.round(e.balance).toLocaleString() : ''}</span>
-              </div>
-              {/* mobile: line 1 = action + credits, line 2 = time · mode · source */}
-              <div className="sm:hidden py-0.5">
+        <>
+          {/* desktop: one grid over header + all rows — shared tracks keep every row aligned while
+              the five data columns shrink-to-fit and Source absorbs the remainder */}
+          <div data-gap="ch-hd" className="hidden flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-2 sm:grid content-start grid-cols-[max-content_max-content_max-content_minmax(0,1fr)_max-content_max-content] gap-x-3 text-[9px] font-mono">
+            <span className={hd}>Time</span>
+            <span className={hd}>Action</span>
+            <span className={hd}>Mode</span>
+            <span className={hd}>Source</span>
+            <span className={hd}>Credits</span>
+            <span className={hd}>Balance</span>
+            {shown.map((e, i) => (
+              <Fragment key={i}>
+                <span className={`${cell} text-zinc-600`}>{fmtTimestamp(e.created_at)}</span>
+                <span className={`${cell} text-zinc-600`}>{e.label}</span>
+                <span className={`${cell} text-zinc-600`}>{e.mode || '—'}</span>
+                <span className={`${cell} !whitespace-nowrap min-w-0 truncate text-zinc-600`}>{e.book || '—'}</span>
+                <span className={`${cell} ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
+                <span className={`${cell} text-zinc-400`}>{e.balance != null ? Math.round(e.balance).toLocaleString() : ''}</span>
+              </Fragment>
+            ))}
+          </div>
+          {/* mobile: stacked 2-line cards */}
+          <div className="sm:hidden flex-1 min-h-0 overflow-y-auto custom-scrollbar divide-y divide-zinc-900/60 pr-2 text-[9px] font-mono">
+            {shown.map((e, i) => (
+              <div key={i} className="py-1">
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <span className={`truncate min-w-0 ${e.type === 'renewal' ? 'text-zinc-500' : 'text-zinc-300'}`}>{e.label}</span>
                   <span className={`shrink-0 ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
@@ -329,9 +335,9 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
                   {e.balance != null && <span className="shrink-0 ml-auto text-zinc-500">bal {Math.round(e.balance).toLocaleString()}</span>}
                 </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );

@@ -364,7 +364,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                 <p>Your identity and linked sign-in accounts. You can add your own Gemini API key to run on your own quota.</p>
               </InfoSection>
               <InfoSection title="Active_Mode">
-                <p><span className="text-zinc-300">Balanced</span> uses cost-optimized models; <span className="text-zinc-300">Ultra</span> uses the most capable ones. The mode sets both quality and the credits each action costs.</p>
+                <p><span className="text-zinc-300">Core</span> uses cost-optimized models; <span className="text-zinc-300">Ultra</span> uses the most capable ones. The mode sets both quality and the credits each action costs.</p>
               </InfoSection>
               <InfoSection title={currentTier === 'free' ? 'Upgrade' : 'Credit_Packs'}>
                 <p>{currentTier === 'free' ? 'Upgrade your plan here.' : 'Buy credit packs here — Plus can also upgrade to Pro.'}</p>
@@ -549,7 +549,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                   {/* Toggle row height = the text line (h-4 switch), so "Balanced" sits at the same
                       top as the account name, and the mt-2 below matches the name→email gap. */}
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-neon-cyan font-mono font-bold">{genMode === 'premium' ? 'Ultra' : 'Balanced'}</span>
+                    <span className="text-xs text-neon-cyan font-mono font-bold">{genMode === 'premium' ? 'Ultra' : 'Core'}</span>
                     <button
                       role="switch" aria-checked={genMode === 'premium'} aria-label="Toggle generation mode"
                       onClick={handleToggleMode}
@@ -567,7 +567,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                       <div data-gap="am-hd" className="flex items-center gap-3 text-[8px] uppercase tracking-widest text-zinc-600 pb-1 border-b border-zinc-800/60">
                         <span className="flex-[0.8]">Module</span>
                         <span className="flex-[1.25]">Function</span>
-                        <span className={`flex-[1.5] text-right ${genMode === 'balanced' ? 'text-neon-cyan' : ''}`}>Balanced</span>
+                        <span className={`flex-[1.5] text-right ${genMode === 'balanced' ? 'text-neon-cyan' : ''}`}>Core</span>
                         <span className={`flex-[1.5] text-right ${genMode === 'premium' ? 'text-neon-cyan' : ''}`}>Ultra</span>
                       </div>
                       {modeRows.map(r => (

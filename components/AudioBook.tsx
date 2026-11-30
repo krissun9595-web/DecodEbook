@@ -1855,7 +1855,7 @@ const figFailMsg = (e: unknown): string => {
   const raw = String((e as any)?.message || e);
   const short = isTouch(); // mobile figures are small → keep the message tight so it can't spill
   if (/FAILED_PRECONDITION|location is not supported|not supported for the API use|user location/i.test(raw))
-    return short ? 'Redraw blocked here — use Overlay.' : 'HD Redraw isn’t available in your region. Switch to Balanced mode to use Overlay instead.';
+    return short ? 'Redraw blocked here — use Overlay.' : 'HD Redraw isn’t available in your region. Switch to Core mode to use Overlay instead.';
   // Generic failures show a clean message — never the raw provider/model error (it can leak model
   // names / endpoints). The real error still goes to console.warn for debugging.
   return short ? 'Translation failed — long-press to retry.' : 'Translation failed — right-click to retry.';
