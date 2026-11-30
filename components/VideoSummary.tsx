@@ -46,7 +46,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
   const [isGenerating, setIsGenerating] = useState(false);
   const [vidPartial, setVidPartial] = useState(false); // prompt paid+cached but video unfinished → RESUME (reuses prompt; render still charges)
   const [error, setError] = useState<string | null>(null);
-  const [creditTier, setCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [selectedStyle, setSelectedStyle] = useState('Cinematic');
   const [selectedLanguage, setSelectedLanguage] = useState('Original');
   const [selectedResolution, setSelectedResolution] = useState<'720p' | '1080p' | '4K'>('720p');
@@ -54,7 +54,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [playbackRate, setPlaybackRate] = useState<number>(() => { try { const v = Number(localStorage.getItem('cine_playback_rate')); return SPEEDS.includes(v) ? v : 1; } catch { return 1; } });
   const [isMuted, setIsMuted] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
@@ -165,7 +165,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
         console.error(e);
         trackGeneration({ bookId, chapterIndex: chapter.id, module: 'video', status: 'failed', errorMessage: e.message });
         if (isInsufficientCreditsError(e)) {
-          setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+          setCreditTier(getCachedTier()?.tier ?? 'free');
         } else if (isVideoBlockedError(e)) {
           // Content blocked by the model's safety filter (e.g. real, identifiable people) — not
           // transient, so don't say "try again". The video itself wasn't charged; only the small
@@ -280,6 +280,8 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
         videoRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, videoUrl]);
+  // Persist the chosen speed per-module → survives remounts (module switch / revisit).
+  useEffect(() => { try { localStorage.setItem('cine_playback_rate', String(playbackRate)); } catch { /* ignore */ } }, [playbackRate]);
 
   const gbv = genButton({ generating: isGenerating, pending: vidPartial ? 1 : 0, resultExists: !!videoUrl });
   const currentStatusLabel = gbv.label;
@@ -290,7 +292,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
     <div className="h-full flex flex-col font-sans text-zinc-100 text-left overflow-hidden">
       <div className="hud-panel mb-1.5 md:mb-2 flex items-center justify-between shrink-0 w-full flex-wrap gap-2 z-20">
           <div className="hidden md:flex items-center gap-4">
-              <div className="flex items-center gap-2 text-white font-bold tracking-widest uppercase font-mono text-[11px]">
+              <div className="flex items-center gap-2 text-fg-hi font-bold tracking-widest uppercase font-mono text-[11px]">
                  <Film size={16} className="text-neon-cyan" />
                  <span>Cine_Render</span>
               </div>
@@ -328,8 +330,8 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                 )}
 
                 {!videoUrl && !isGenerating && !creditTier && (
-                    <div className="z-10">
-                        <EmptyState icon={Film} label="Cine_Core_Idle" />
+                    <div className="z-10 w-full h-full flex flex-col items-center justify-center bg-void-0">
+                        <EmptyState icon={Film} label="Cine_Core_Idle" className="!h-auto" />
                         {error && <div className="mt-3 px-8"><StatusMessage variant="error" title={error} /></div>}
                     </div>
                 )}
@@ -357,14 +359,14 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                             playsInline
                         />
                         <div className={`absolute top-3 left-3 z-30 flex gap-2 transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}>
-                             <div className="bg-black/60 backdrop-blur-md px-2 py-0.5 border border-cyan-500/30 rounded-sm text-[8px] font-mono text-cyan-400 uppercase tracking-widest">Live_Playback</div>
+                             <div className="bg-black/60 backdrop-blur-md px-2 py-0.5 border border-neon-cyan/30 rounded-sm text-[8px] font-mono text-neon-cyan uppercase tracking-widest">Live_Playback</div>
                              <div className="bg-black/60 backdrop-blur-md px-2 py-0.5 border border-zinc-800 rounded-sm text-[8px] font-mono text-zinc-500 uppercase tracking-widest">{selectedResolution}</div>
                         </div>
                     </>
                 )}
             </div>
 
-            <div className={`w-full bg-void-0 relative z-40 shrink-0 transition-all duration-500 ${videoUrl && controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-full pointer-events-none'}`}>
+            <div className={`w-full bg-void-0 relative z-40 shrink-0 transition-all duration-500 ${!videoUrl ? 'hidden' : ''} ${videoUrl && controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-full pointer-events-none'}`}>
                 <div className="absolute top-0 left-0 w-full h-0.5 md:h-1 bg-zinc-800 hover:h-2 transition-all cursor-pointer z-50 group/progress">
                     <input 
                         type="range" 
@@ -373,8 +375,8 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                         onChange={handleSeek} 
                         className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
-                    <div className="h-full bg-cyan-500 relative pointer-events-none" style={{ width: `${playbackProgress}%` }}>
-                        <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-cyan-100 rounded-full shadow-[0_0_10px_#00f3ff] opacity-0 group-hover/progress:opacity-100 transition-opacity"></div>
+                    <div className="h-full bg-neon-cyan relative pointer-events-none" style={{ width: `${playbackProgress}%` }}>
+                        <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-fg-hi rounded-full shadow-glow-sm opacity-0 group-hover/progress:opacity-100 transition-opacity"></div>
                     </div>
                 </div>
 
@@ -396,23 +398,23 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                     </div>
 
                     <div className="flex items-center justify-center gap-2 md:gap-5 shrink-0">
-                        <button aria-label="Rewind 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime -= 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition active:scale-90"><RotateCcw size={14} /></button>
-                        <button aria-label={isPlaying ? "Pause" : "Play"} onClick={togglePlay} className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full flex items-center justify-center transition-all shrink-0 border-2 active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-black shadow-glow-press hover:scale-105'}`}>
+                        <button aria-label="Rewind 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime -= 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition active:scale-90"><RotateCcw size={14} /></button>
+                        <button aria-label={isPlaying ? "Pause" : "Play"} onClick={togglePlay} className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full flex items-center justify-center transition-all shrink-0 border-2 active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-[var(--on-accent)] shadow-glow-press hover:scale-105'}`}>
                             {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
                         </button>
-                        <button aria-label="Forward 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime += 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition active:scale-90"><RotateCw size={14} /></button>
+                        <button aria-label="Forward 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime += 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition active:scale-90"><RotateCw size={14} /></button>
                     </div>
 
                     <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                         <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
-                        <button aria-label={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-cyan-400 transition shrink-0 active:scale-90">
+                        <button aria-label={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
                             {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                         </button>
-                        <a aria-label="Download video" href={videoUrl || '#'} download={`Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`} onClick={(e) => e.stopPropagation()} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-cyan-400 transition shrink-0 active:scale-90">
+                        <a aria-label="Download video" href={videoUrl || '#'} download={`Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`} onClick={(e) => e.stopPropagation()} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
                             <Download size={14} />
                         </a>
-                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const r = await fetch(videoUrl); const b = await r.blob(); const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; shareFile(b, fn, `${chapter.title} - ${selectedStyle}`); }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-cyan-400 transition shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
-                        <button aria-label={isFullScreen ? "Exit full screen" : "Enter full screen"} onClick={toggleFullScreen} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-cyan-400 transition shrink-0 active:scale-90">
+                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const r = await fetch(videoUrl); const b = await r.blob(); const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; shareFile(b, fn, `${chapter.title} - ${selectedStyle}`); }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
+                        <button aria-label={isFullScreen ? "Exit full screen" : "Enter full screen"} onClick={toggleFullScreen} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
                             {isFullScreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                         </button>
                     </div>

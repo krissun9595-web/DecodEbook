@@ -4,7 +4,11 @@ import { pcmToWav } from '../utils/audio';
 const DB_NAME = 'DecodEbookPronunciation';
 const STORE_NAME = 'audio';
 const DB_VERSION = 1;
-const CACHE_VERSION = 'v1';
+// v2: cache key scoped to the book (was text+voice only → a word cached in one book replayed in every
+// other book). v3: abandon clips cached during the broken gemini-3.1-flash-tts-preview era (it returned
+// ~11s of unrelated audio for a single word — that garbage persisted under the v2 key and replayed).
+// v4: abandon multi-sentence clips truncated to their LAST audio block by the 3.8 extractor bug.
+const CACHE_VERSION = 'v4';
 const MAX_ENTRIES = 180;
 const DEFAULT_VOICE = 'Puck';
 
@@ -34,9 +38,11 @@ const hashText = (text: string): string => {
   return (hash >>> 0).toString(36);
 };
 
-const cacheKeyFor = (text: string, voice: string): string => {
+// Scope every clip to the book it was generated in — identical text in two books must NOT share
+// one cached blob. `book` is the stable book id (falls back to a sentinel when unknown).
+const cacheKeyFor = (text: string, voice: string, book?: string): string => {
   const normalized = normalizeText(text).toLowerCase();
-  return [CACHE_VERSION, voice, normalized.length.toString(36), hashText(normalized)].join(':');
+  return [CACHE_VERSION, voice, book || 'nobook', normalized.length.toString(36), hashText(normalized)].join(':');
 };
 
 const openDB = (): Promise<IDBDatabase | null> => {
@@ -138,11 +144,11 @@ const base64PcmToWavBlob = (base64: string): Blob => {
   return pcmToWav(bytes.buffer, 24000);
 };
 
-export const getPronunciationBlob = async (text: string, voice: string = DEFAULT_VOICE): Promise<Blob> => {
+export const getPronunciationBlob = async (text: string, voice: string = DEFAULT_VOICE, book?: string): Promise<Blob> => {
   const normalized = normalizeText(text);
   if (!normalized) throw new Error('No pronunciation text provided');
 
-  const key = cacheKeyFor(normalized, voice);
+  const key = cacheKeyFor(normalized, voice, book);
   const cached = await readBlob(key);
   if (cached) return cached;
 
@@ -152,6 +158,14 @@ export const getPronunciationBlob = async (text: string, voice: string = DEFAULT
   const job = (async () => {
     const audioBase64 = await generateSpeech(normalized, voice);
     const blob = base64PcmToWavBlob(audioBase64);
+    // A misbehaving TTS model can return a long, unrelated passage for a short word (the 3.1-preview
+    // "brooding → 11s of another book" bug). Reject anything wildly longer than the text warrants so it's
+    // neither cached nor played — the caller falls back to Web Speech. (~24kHz 16-bit mono = 48000 B/s.)
+    const seconds = blob.size / 48000;
+    const maxSeconds = 3 + normalized.length * 0.3;
+    if (seconds > maxSeconds) {
+      throw new Error(`Pronunciation clip ${seconds.toFixed(1)}s far exceeds ~${maxSeconds.toFixed(1)}s expected for ${normalized.length} chars`);
+    }
     await writeBlob(key, blob);
     return blob;
   })();
@@ -174,9 +188,9 @@ const finishActivePlayback = (): void => {
   if (resolve) resolve();
 };
 
-export const stopPronunciationAudio = (text?: string, voice: string = DEFAULT_VOICE): boolean => {
+export const stopPronunciationAudio = (text?: string, voice: string = DEFAULT_VOICE, book?: string): boolean => {
   const normalized = text ? normalizeText(text) : '';
-  const targetKey = normalized ? cacheKeyFor(normalized, voice) : null;
+  const targetKey = normalized ? cacheKeyFor(normalized, voice, book) : null;
   if (targetKey && activePlaybackKey !== targetKey) return false;
 
   const hadAudio = Boolean(sharedAudio && !sharedAudio.paused);
@@ -294,21 +308,21 @@ const speakWithWebSpeech = (text: string, key: string, lang?: string): Promise<b
   });
 };
 
-export const prefetchPronunciation = (text: string, voice: string = DEFAULT_VOICE): void => {
+export const prefetchPronunciation = (text: string, voice: string = DEFAULT_VOICE, book?: string): void => {
   if (!normalizeText(text)) return;
-  getPronunciationBlob(text, voice).catch(error => {
+  getPronunciationBlob(text, voice, book).catch(error => {
     console.warn('Pronunciation prefetch failed:', error);
   });
 };
 
 // `hd=false` (default) = FREE on-device Web Speech (no network, no credits).
 // `hd=true` = Gemini TTS (higher quality, metered + recorded in credit history).
-export const playPronunciationAudio = async (text: string, voice: string = DEFAULT_VOICE, hd: boolean = false, lang?: string, preferCached: boolean = false): Promise<void> => {
+export const playPronunciationAudio = async (text: string, voice: string = DEFAULT_VOICE, hd: boolean = false, lang?: string, preferCached: boolean = false, book?: string): Promise<void> => {
   primePronunciationAudio(); // iOS: unlock the <audio> element in the gesture, BEFORE any await
   const normalized = normalizeText(text);
   if (!normalized) throw new Error('No pronunciation text provided');
 
-  const key = cacheKeyFor(normalized, voice);
+  const key = cacheKeyFor(normalized, voice, book);
 
   if (!hd) {
     // preferCached: replay an already-generated HD clip if one is cached (already
@@ -341,7 +355,7 @@ export const playPronunciationAudio = async (text: string, voice: string = DEFAU
     return;
   }
   try {
-    const blob = await getPronunciationBlob(normalized, voice);
+    const blob = await getPronunciationBlob(normalized, voice, book);
     await playBlob(blob, key);
   } catch (error) {
     const spoke = await speakWithWebSpeech(normalized, key, lang);

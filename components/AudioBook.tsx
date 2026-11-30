@@ -14,13 +14,16 @@ import { Loader } from './ui/Loader';
 import { LoaderScroll } from './ui/LoaderScroll';
 import { EmptyState } from './ui/EmptyState';
 import { pcmToWav } from '../utils/audio';
+import { createPortal } from 'react-dom';
 import { saveFile, getFile, deleteFile, deleteMatchingKeys, buildCacheKey } from '../services/fileCache';
 import { uploadFigureToCloud, fetchFigureFromCloud, uploadGenFileToCloud } from '../services/supabase';
 import { syncBookFiguresToCloud, getFileOrCloud } from '../services/figureSync';
 import { shareFile } from '../utils/share';
 import { titleCase, chapterFileLabel } from '../utils/filename';
-import { trackGeneration, trackShare, trackError } from '../utils/analytics';
+import { trackGeneration, trackShare, logError } from '../utils/analytics';
+import { scrubVendor } from '../utils/scrubVendor';
 import { rearrangeAndCleanText } from '../utils/textCleanup';
+import { canvasFade, vizL, isLightTheme, vizHue, vizSat, canvasFadeFor } from '../utils/themeCanvas';
 import {
   findTopicHeadingForExtractedText,
   findTopicHeadingAtOffset,
@@ -92,7 +95,7 @@ const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const CONCURRENCY_LIMIT = 3;
 const TTS_BATCH_SIZE = 4;
 const CHAPTER_TEXT_CACHE_VERSION = 'v252-grid-colfr-fix';
-const AUDIO_CACHE_VERSION = 'v9-bibliographic-abbreviation-timings';
+const AUDIO_CACHE_VERSION = 'v10-3.8-multiblock-audio'; // v10: abandon broken 3.8 audio that kept only the LAST audio block per batch (truncated sentences + misaligned timings)
 const TRANSLATION_CACHE_VERSION = 'v21-keep-index-pageref-numbers';
 
 // Module-level store for in-flight audio generation.
@@ -346,13 +349,13 @@ const HIGHLIGHT_STYLES: Record<ThemeColor, string> = {
 // link is unmistakable and easy to match against the coloured link in the source. Static strings so
 // Tailwind keeps the classes.
 const LINK_STYLES: Record<ThemeColor, string> = {
-  indigo: 'text-neon-cyan underline decoration-neon-cyan/70 underline-offset-4 hover:text-white',
-  emerald: 'text-emerald-400 underline decoration-emerald-400/70 underline-offset-4 hover:text-white',
-  rose: 'text-neon-red underline decoration-neon-red/70 underline-offset-4 hover:text-white',
-  amber: 'text-amber-400 underline decoration-amber-400/70 underline-offset-4 hover:text-white',
-  violet: 'text-violet-400 underline decoration-violet-400/70 underline-offset-4 hover:text-white',
-  pink: 'text-neon-pink underline decoration-neon-pink/70 underline-offset-4 hover:text-white',
-  yellow: 'text-neon-yellow underline decoration-neon-yellow/70 underline-offset-4 hover:text-white',
+  indigo: 'text-neon-cyan underline decoration-neon-cyan/70 underline-offset-4 hover:text-fg-hi',
+  emerald: 'text-emerald-400 underline decoration-emerald-400/70 underline-offset-4 hover:text-fg-hi',
+  rose: 'text-neon-red underline decoration-neon-red/70 underline-offset-4 hover:text-fg-hi',
+  amber: 'text-amber-400 underline decoration-amber-400/70 underline-offset-4 hover:text-fg-hi',
+  violet: 'text-violet-400 underline decoration-violet-400/70 underline-offset-4 hover:text-fg-hi',
+  pink: 'text-neon-pink underline decoration-neon-pink/70 underline-offset-4 hover:text-fg-hi',
+  yellow: 'text-neon-yellow underline decoration-neon-yellow/70 underline-offset-4 hover:text-fg-hi',
 };
 
 const HIGHLIGHT_TEXT_COLORS: Record<ThemeColor, string> = {
@@ -374,6 +377,45 @@ const INK_LINE_COLORS: Record<ThemeColor, string> = {
   pink: '#ff4fd8',
   yellow: '#FCEE0A',
 };
+
+// ── Interface-theme awareness ─────────────────────────────────────────────────
+// Each theme remaps the 7 highlight SLOTS (same ids, same order). Inline-hex
+// consumers (highlight text color, ink underline) read the active theme's value;
+// class-based styles swap to a glow-free variant on light themes (a drop-shadow
+// glow reads as smear on white/sepia — bold carries the emphasis instead).
+const THEME_SLOT_HEX: Record<string, Record<ThemeColor, string>> = {
+  cyber: HIGHLIGHT_TEXT_COLORS,
+  paper: { indigo: '#0040DD', emerald: '#248A3D', rose: '#D70015', amber: '#C93400', violet: '#8944AB', pink: '#D30F45', yellow: '#B25000' },
+  sepia: { indigo: '#1D4E5F', emerald: '#556B2F', rose: '#8C2F39', amber: '#A0522D', violet: '#5E3A60', pink: '#A14D5A', yellow: '#8A6D1F' },
+  midnight: { indigo: '#38BDF8', emerald: '#34D399', rose: '#FB7185', amber: '#FBBF24', violet: '#A78BFA', pink: '#F472B6', yellow: '#FDE047' },
+};
+const LIGHT_THEMES = new Set(['paper', 'sepia']);
+// Same hue classes as HIGHLIGHT_STYLES (the utilities are theme-mapped via CSS vars),
+// minus the glow, plus weight.
+const LIGHT_HIGHLIGHT_STYLES: Record<ThemeColor, string> = {
+  indigo: 'text-neon-cyan font-semibold',
+  emerald: 'text-emerald-400 font-semibold',
+  rose: 'text-neon-red font-semibold',
+  amber: 'text-amber-400 font-semibold',
+  violet: 'text-violet-400 font-semibold',
+  pink: 'text-neon-pink font-semibold',
+  yellow: 'text-neon-yellow font-semibold',
+};
+const LIGHT_LINK_STYLES: Record<ThemeColor, string> = {
+  indigo: 'text-neon-cyan underline decoration-neon-cyan/70 underline-offset-4 hover:text-black',
+  emerald: 'text-emerald-400 underline decoration-emerald-400/70 underline-offset-4 hover:text-black',
+  rose: 'text-neon-red underline decoration-neon-red/70 underline-offset-4 hover:text-black',
+  amber: 'text-amber-400 underline decoration-amber-400/70 underline-offset-4 hover:text-black',
+  violet: 'text-violet-400 underline decoration-violet-400/70 underline-offset-4 hover:text-black',
+  pink: 'text-neon-pink underline decoration-neon-pink/70 underline-offset-4 hover:text-black',
+  yellow: 'text-neon-yellow underline decoration-neon-yellow/70 underline-offset-4 hover:text-black',
+};
+const slotHexFor = (s: AppSettings): string =>
+  (THEME_SLOT_HEX[s.theme || 'cyber'] || HIGHLIGHT_TEXT_COLORS)[s.highlightColor];
+const hlStylesFor = (s: AppSettings): string =>
+  (LIGHT_THEMES.has(s.theme || 'cyber') ? LIGHT_HIGHLIGHT_STYLES : HIGHLIGHT_STYLES)[s.highlightColor];
+const linkStylesFor = (s: AppSettings): string =>
+  (LIGHT_THEMES.has(s.theme || 'cyber') ? LIGHT_LINK_STYLES : LINK_STYLES)[s.highlightColor];
 
 const TEXT_SIZES: Record<string, string> = {
   sm: 'text-[14px]',
@@ -1923,7 +1965,7 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
       }
       if (ctrl.signal.aborted) return;
       setTr({ state: 'done', url: URL.createObjectURL(out) });
-    } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure overlay] failed', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
+    } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure overlay] failed', e); if (!isInsufficientCreditsError(e)) logError('figure_translation', 'overlay', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
   };
   const redrawFigure = async () => {
     setMenu(null);
@@ -1947,7 +1989,7 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
       }
       if (ctrl.signal.aborted) return;
       setTr({ state: 'done', url: URL.createObjectURL(out) });
-    } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure redraw] failed', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
+    } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure redraw] failed', e); if (!isInsufficientCreditsError(e)) logError('figure_translation', 'redraw', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
   };
 
   // `natural`: size the box to the image's OWN aspect (used for a translated/redrawn image, whose
@@ -1984,7 +2026,7 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
   // The translated pane shows the ORIGINAL image until a translation is ready — same size as the left
   // box. Its menu (pane='trans') offers Copy only; the translate actions live on the original figure.
   const transBox = imageBox(state === 'ready' ? url : null, state === 'loading', state === 'loading' ? 'loading figure…' : 'figure unavailable', !haveAspect, 'trans');
-  const figCreditTier: 'free' | 'pro' = getCachedTier()?.tier === 'pro' ? 'pro' : 'free';
+  const figCreditTier: 'free' | 'plus' | 'pro' = getCachedTier()?.tier ?? 'free';
   // Every non-ready state is drawn as a CENTERED OVERLAY on the full-size original image — never a
   // block that pushes the caption down or a smaller placeholder that shrinks the frame. The credit
   // block (nocredits) and failure (fail) float over the figure instead of occupying layout space.
@@ -2058,10 +2100,11 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
         );
       })()}
       {/* Lightbox: a tap/click expands the figure full-screen above the reader; tap anywhere to return it. */}
-      {zoom && (
-        <div className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in cursor-zoom-out" onClick={() => setZoom(null)}>
+      {zoom && createPortal(
+        <div className="fixed inset-0 z-[120] bg-void-0/95 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in cursor-zoom-out" onClick={() => setZoom(null)}>
           <img src={zoom} alt="Figure (expanded)" className="max-w-full max-h-full object-contain select-none" draggable={false} />
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -2103,15 +2146,15 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
   const [readPartial, setReadPartial] = useState(false); // stopped mid-page → RESUME (finished batches reused, not re-charged)
   const [generationProgress, setGenerationProgress] = useState("");
   // Non-null → out of credits; the audio module + translation panel show the HAZARD notice.
-  const [creditTier, setCreditTier] = useState<'free' | 'pro' | null>(null);
-  const outOfCredits = () => setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
+  const outOfCredits = () => setCreditTier(getCachedTier()?.tier ?? 'free');
   // Non-null → a non-credit read-aloud failure (transient); shown in the audio module.
   const [audioError, setAudioError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [playbackRate, setPlaybackRate] = useState<number>(() => { const v = Number(readStoredValue('audiobook_playback_rate')); return RATES.includes(v) ? v : 1; });
   const [selectedVoice, setSelectedVoice] = useState(lastAudioVoice || getVoicePref());
   const [audioLanguage, setAudioLanguage] = useState(initialAudioLanguage);
   const [autoScroll, setAutoScroll] = useState(initialAutoScroll);
@@ -2148,7 +2191,8 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     setPlaybackProgress(0);
     setCurrentTime(0);
     setDuration(0);
-    setPlaybackRate(1.0);
+    // NOTE: playbackRate is intentionally NOT reset — the chosen speed persists across content changes
+    // (and is saved per-module), so a chapter/voice/language switch keeps the user's speed.
     setActiveSentenceIndex(-1);
     setGenerationProgress("");
     setHasInitiated(false);
@@ -2761,6 +2805,22 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       // can be transiently stale during the first-mount pagination/measure churn — that stale read was
       // why cached audio failed to re-attach until a page change forced a clean reset.
       if (attachedAudioKeyRef.current === key) return;
+      // The attached track belongs to ANOTHER page/voice/language — detach it NOW.
+      // Leaving it attached let per-page sentence indexes alias into the stale
+      // timings: clicking a page-2 sentence replayed page-1 audio with mismatched
+      // highlights and an incoherent player state (stop/progress dead).
+      if (attachedAudioKeyRef.current) {
+        if (audioRef.current) { audioRef.current.pause(); audioRef.current.currentTime = 0; }
+        setAudioSrc(prev => { if (prev) URL.revokeObjectURL(prev); return null; });
+        attachedAudioKeyRef.current = '';
+        setTimings([]);
+        setIsPlaying(false);
+        setPlaybackProgress(0);
+        setCurrentTime(0);
+        setDuration(0);
+        setActiveSentenceIndex(-1);
+        setHasInitiated(false);
+      }
       try {
         const cached = await getFileOrCloud(key);
         if (cached && !cancelled) {
@@ -3063,7 +3123,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         console.error("Translation error", e);
         if (!ignore) {
           if (isInsufficientCreditsError(e)) outOfCredits();
-          else setTranslationError(e instanceof Error ? e.message : 'Translation failed. Please try again.');
+          else { logError('translation', 'chapter_translate', e); setTranslationError(e instanceof Error && e.message ? scrubVendor(e.message) : 'Translation failed. Please try again.'); }
         }
       } finally {
         if (!ignore) setIsTranslating(false);
@@ -3192,9 +3252,16 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         audioRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, audioSrc]);
+  // Persist the chosen speed per-module → survives content changes AND remounts (module switch / revisit).
+  useEffect(() => { writeStoredValue('audiobook_playback_rate', String(playbackRate)); }, [playbackRate]);
 
   // Synchronize state with audio element clock
   const handleTimeUpdate = () => {
+    // INVARIANT: with no attached track, element events are stale (the old page's
+    // <audio> fires a final timeupdate right after a page flip resets state) —
+    // processing them let the fallback-timings synthesiser rebuild PAGE-2 timings
+    // against PAGE-1 audio. Ignore everything until a track is attached again.
+    if (!attachedAudioKeyRef.current) return;
     if (audioRef.current) {
       const audio = audioRef.current;
       const t = audio.currentTime;
@@ -3213,7 +3280,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       // highlight follows playback on any device with NO dependency on a synced timings sidecar. Built
       // once per audio (ref-guarded); real generation-time timings still win whenever they're present.
       let liveTimings = timings;
-      if (timings.length === 0 && d > 0 && flatSentenceMap.length > 0 && fallbackTimingsKeyRef.current !== loadedAudioKeyRef.current) {
+      if (timings.length === 0 && d > 0 && flatSentenceMap.length > 0 && attachedAudioKeyRef.current === loadedAudioKeyRef.current && fallbackTimingsKeyRef.current !== loadedAudioKeyRef.current) {
         fallbackTimingsKeyRef.current = loadedAudioKeyRef.current;
         liveTimings = buildFallbackTimings(flatSentenceMap.map(m => m.text), d);
         setTimings(liveTimings);
@@ -3265,17 +3332,17 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                 mid = (mid / (split2 - split1)) / 255;
                 high = (high / (bufferLength - split2)) / 255;
 
-                ctx.fillStyle = 'rgba(2, 4, 8, 0.2)';
+                ctx.fillStyle = canvasFadeFor(ctx, 0.2);
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                 const centerX = canvas.width / 2;
                 const centerY = canvas.height / 2;
 
                 ctx.save();
-                ctx.globalCompositeOperation = 'lighter';
+                ctx.globalCompositeOperation = isLightTheme() ? 'source-over' : 'lighter';
                 for (let w = 0; w < 3; w++) {
                     ctx.beginPath();
                     ctx.lineWidth = 1.5 + (w * 0.5);
-                    ctx.strokeStyle = `hsla(${180 + w * 20}, 100%, 70%, ${0.2 + mid * 0.5})`;
+                    ctx.strokeStyle = `hsla(${vizHue(w * 20)}, ${vizSat()}%, ${vizL(70)}%, ${0.2 + mid * 0.5})`;
                     const amplitude = (60 + w * 20) * (bass + mid * 0.5);
                     const freq = 0.005 + (w * 0.002);
                     const offset = Date.now() * 0.002 + (w * Math.PI);
@@ -3291,15 +3358,15 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                 const barWidth = (canvas.width / bufferLength) * 2.5;
                 let barX = 0;
                 ctx.save();
-                ctx.globalCompositeOperation = 'screen';
+                ctx.globalCompositeOperation = isLightTheme() ? 'source-over' : 'screen';
                 for (let i = 0; i < bufferLength / 2; i++) {
                     const barHeight = (dataArray[i] / 255) * 120;
                     const hue = 180 + (i / bufferLength) * 100;
                     const drawBar = (x: number) => {
                         const grad = ctx.createLinearGradient(x, centerY - barHeight/2, x, centerY + barHeight/2);
-                        grad.addColorStop(0, `hsla(${hue}, 100%, 50%, 0)`);
-                        grad.addColorStop(0.5, `hsla(${hue}, 100%, 70%, ${0.6 * mid})`);
-                        grad.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
+                        grad.addColorStop(0, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, 50%, 0)`);
+                        grad.addColorStop(0.5, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, ${vizL(70)}%, ${0.6 * mid})`);
+                        grad.addColorStop(1, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, 50%, 0)`);
                         ctx.fillStyle = grad;
                         ctx.fillRect(x, centerY - barHeight/2, barWidth - 1, barHeight);
                     };
@@ -3316,7 +3383,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                     p.vx += (Math.random() - 0.5) * driftForce; p.vy += (Math.random() - 0.5) * driftForce;
                     p.vx *= 0.98; p.vy *= 0.98; p.x += p.vx; p.y += p.vy;
                     const alpha = p.life * (0.1 + high * 0.8);
-                    ctx.fillStyle = `hsla(${p.hue}, 100%, 80%, ${alpha})`;
+                    ctx.fillStyle = `hsla(${vizHue(p.hue - 180)}, ${vizSat()}%, ${vizL(80)}%, ${alpha})`;
                     if (p.type === 'data') { ctx.font = '6px monospace'; ctx.fillText(Math.random() > 0.5 ? '1' : '0', p.x, p.y); }
                     else { ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); }
                 });
@@ -3542,7 +3609,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           if (p.k <= lastStreamedPrefix || p.totalBytes <= 0) return;
           lastStreamedPrefix = p.k;
           const url = URL.createObjectURL(pcmToWav(p.mergedBuffer.buffer, 24000));
-          setTimings(p.newTimings);
+            setTimings(p.newTimings);
           setAudioSrc(url);
         };
 
@@ -4137,7 +4204,11 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
   const bulletHangEm = fileContext.sourceHangs?.bullet ?? 1;
   const listHangEm = fileContext.sourceHangs?.list ?? 1.5;
   const indexHangEm = fileContext.sourceHangs?.index ?? 1;
-  const sentenceHoverClass = 'hover:text-white hover:drop-shadow-[0_0_4px_rgba(255,255,255,0.45)] cursor-pointer';
+  // Theme-aware: white+glow pops on dark themes, but turns text INVISIBLE on paper/sepia —
+  // light themes darken to black with a soft dark halo instead.
+  const sentenceHoverClass = LIGHT_THEMES.has(settings.theme || 'cyber')
+    ? 'hover:text-black hover:drop-shadow-[0_0_3px_rgba(0,0,0,0.2)] cursor-pointer'
+    : 'hover:text-fg-hi hover:drop-shadow-[0_0_4px_rgba(255,255,255,0.45)] cursor-pointer';
   const normalizeSentenceForMatch = (value: string): string => stripInlineFormatSyntax(value).replace(/\s+/g, ' ').trim();
   const isPlainSubtitleParagraph = (sentences: string[]): boolean => {
     // Strip wrapping emphasis so an italic subtitle ("*Genius and Nemesis*") is detected.
@@ -4380,7 +4451,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         // inline small-caps in the corpus, so no large-initial is lost.
         return '[font-variant-caps:all-small-caps]';
       case 'link':
-        return LINK_STYLES[settings.highlightColor];
+        return linkStylesFor(settings);
       case 'attribution':
       case 'attributionFootnote':
         return 'block mt-0.5 mb-4 leading-tight text-right text-zinc-500 italic text-[0.82em]';
@@ -4423,9 +4494,9 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       emphasis === 'bold' ? 'font-bold' : emphasis === 'italic' ? 'italic' : emphasis === 'underline' ? 'underline' : '',
     ].filter(Boolean).join(' ');
     const style = {
-      ...(inked ? inkLineStyle(settings.inkLine || 'full', INK_LINE_COLORS[settings.highlightColor]) : {}),
+      ...(inked ? inkLineStyle(settings.inkLine || 'full', slotHexFor(settings)) : {}),
       ...(playbackActive && format !== 'footnote' ? {
-        color: HIGHLIGHT_TEXT_COLORS[settings.highlightColor],
+        color: slotHexFor(settings),
       } : {}),
       ...(sizeEm != null ? { fontSize: `${sizeEm}em` } : {}),
       ...(smallCaps ? { fontVariant: 'small-caps' as const } : {}),
@@ -4483,7 +4554,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
               {onFootnoteClick ? (
                 <button
                   type="button"
-                  className="ml-[2px] text-[0.86em] leading-none text-neon-cyan not-italic hover:text-white focus:outline-none focus:text-white"
+                  className="ml-[2px] text-[0.86em] leading-none text-neon-cyan not-italic hover:text-fg-hi focus:outline-none focus:text-fg-hi"
                   title={`Go to note ${marker}`}
                   draggable={false}
                   onClick={(event) => onFootnoteClick(marker, event, href)}
@@ -4505,7 +4576,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           <sub key={key} data-footnote-marker="true" className="align-sub leading-none select-none">
             <button
               type="button"
-              className={`${className} select-none cursor-pointer hover:text-white focus:outline-none focus:text-white`}
+              className={`${className} select-none cursor-pointer hover:text-fg-hi focus:outline-none focus:text-fg-hi`}
               title={`Go to note ${text}`}
               draggable={false}
               onClick={(event) => onFootnoteClick(text, event, href)}
@@ -4565,7 +4636,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           <sup key={key} className="align-super leading-none">
             <button
               type="button"
-              className="ml-[2px] text-[0.86em] leading-none text-neon-cyan not-italic hover:text-white focus:outline-none focus:text-white"
+              className="ml-[2px] text-[0.86em] leading-none text-neon-cyan not-italic hover:text-fg-hi focus:outline-none focus:text-fg-hi"
               title="Back to footnote"
               onClick={handleNoteBackNavigation}
             >
@@ -4585,7 +4656,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           <button
             key={key}
             type="button"
-            className={`${className} cursor-pointer hover:text-white focus:outline-none focus:text-white`}
+            className={`${className} cursor-pointer hover:text-fg-hi focus:outline-none focus:text-fg-hi`}
             style={leafStyle}
             title="Go to referenced section"
             draggable={false}
@@ -4603,7 +4674,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
             <button
               key={key}
               type="button"
-              className={`${className} cursor-pointer hover:text-white focus:outline-none focus:text-white`}
+              className={`${className} cursor-pointer hover:text-fg-hi focus:outline-none focus:text-fg-hi`}
               style={leafStyle}
               title="Go to referenced location"
               draggable={false}
@@ -4740,7 +4811,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         <sup key="note-back-link" className="mr-1 align-super leading-none">
           <button
             type="button"
-            className="text-[0.86em] leading-none text-neon-cyan hover:text-white focus:outline-none focus:text-white"
+            className="text-[0.86em] leading-none text-neon-cyan hover:text-fg-hi focus:outline-none focus:text-fg-hi"
             title="Back to footnote"
             onClick={handleNoteBackNavigation}
           >
@@ -4842,7 +4913,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         id={run.globalIndex >= 0 ? `original-sent-${run.globalIndex}` : undefined}
         data-source="Original_Layer"
         data-sentence-index={run.globalIndex}
-        className={`transition-all duration-300 px-[2px] ${className} ${isAudioActive ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`}
+        className={`transition-all duration-300 px-[2px] ${className} ${isAudioActive ? hlStylesFor(settings) : sentenceHoverClass}`}
         onPointerDown={handleSentencePointerDown}
         onClick={(event) => handleSentenceClick(run.globalIndex, event)}
       >
@@ -4883,7 +4954,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           key={`t-${currentTranslationIdentity}-${run.globalIndex}-${idx}-${run.text.slice(0, 8)}`}
           data-source="Translated_Layer"
           data-sentence-index={run.globalIndex}
-          className={`transition-all duration-300 px-[2px] ${isActive ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`}
+          className={`transition-all duration-300 px-[2px] ${isActive ? hlStylesFor(settings) : sentenceHoverClass}`}
           onPointerDown={handleSentencePointerDown}
           onClick={(event) => handleSentenceClick(run.globalIndex, event)}
         >
@@ -5086,13 +5157,13 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           }
         }}
         onPlay={() => { if(audioRef.current) audioRef.current.playbackRate = playbackRate; }}
-        className="hidden" 
+        className="hidden"
       />
 
       {/* Controller Toolbar */}
       <div className="hud-panel !p-1 md:!p-2 flex items-center justify-between shrink-0 w-full gap-2 z-20">
           <div className="hidden md:flex items-center gap-4">
-              <div className="flex items-center gap-2 text-white font-bold tracking-widest uppercase font-mono text-[11px]">
+              <div className="flex items-center gap-2 text-fg-hi font-bold tracking-widest uppercase font-mono text-[11px]">
                  <Headphones size={16} className="text-neon-cyan" />
                  <span>Voice_Synth</span>
               </div>
@@ -5123,7 +5194,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       {/* Advanced Visualizer Module */}
       <div className={`content-panel rounded-lg p-0 relative overflow-hidden shrink-0 flex flex-col shadow-2xl transition-all duration-300 ease-in-out ${isModuleMinimized ? 'h-[42px] md:h-[50px]' : 'aspect-[2/1] md:aspect-auto md:h-[277px]'}`}>
           {!isModuleMinimized && (
-              <div className="flex-1 bg-[#010102] w-full flex items-center justify-center overflow-hidden relative group border-b border-zinc-900">
+              <div className="flex-1 bg-void-0 w-full flex items-center justify-center overflow-hidden relative group border-b border-zinc-900">
                  <div className="absolute inset-0 bg-[linear-gradient(rgba(0,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(0,255,255,0.02)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none"></div>
                  {isGenerating ? (
                     <div className="z-20 animate-fade-in"><Loader text={generationProgress} /></div>
@@ -5133,10 +5204,10 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                     <div className="z-20 animate-fade-in"><StatusMessage variant="error" title={audioError} action={{ label: 'Retry', onClick: handleInitiateToggle }} /></div>
                  ) : audioSrc ? (
                     <>
-                        <div className="absolute inset-0 flex items-center justify-center z-50 pointer-events-none animate-fade-in">
+                        <div className="absolute inset-0 flex items-center justify-center z-50 pointer-events-none isolate">
                             <div className="relative max-w-[90%] px-8 py-4 overflow-hidden">
-                                <span className="content-font font-black text-neon-red uppercase drop-shadow-glow-red italic flex items-center gap-4 justify-center text-center leading-tight whitespace-nowrap" style={{ fontSize: 'clamp(10px, 2.5vw, 16px)', letterSpacing: '0.2em' }}>
-                                    <div className="w-3 h-3 rounded-full bg-neon-red shadow-[0_0_10px_#ff003c] animate-pulse shrink-0"></div>
+                                <span className="content-font font-black text-neon-red uppercase italic flex items-center gap-4 justify-center text-center leading-tight whitespace-nowrap" style={{ fontSize: 'clamp(10px, 2.5vw, 16px)', letterSpacing: '0.2em' }}>
+                                    <div className="w-3 h-3 rounded-full bg-neon-red shadow-glow-red animate-pulse shrink-0"></div>
                                     {chapter.title} — PG.{String(currentPage + 1).padStart(2,'0')}
                                 </span>
                             </div>
@@ -5148,7 +5219,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                  )}
                  <div className="absolute bottom-0 left-0 w-full h-0.5 md:h-1 bg-zinc-900 z-30 group cursor-pointer">
                     <input type="range" min="0" max="100" step="0.01" value={playbackProgress} onChange={handleSeek} disabled={!audioSrc} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-40" />
-                    <div className="h-full bg-neon-cyan relative transition-none shadow-[0_0_10px_#00f3ff]" style={{ width: `${playbackProgress}%` }} />
+                    <div className="h-full bg-neon-cyan relative transition-none shadow-glow-sm" style={{ width: `${playbackProgress}%` }} />
                  </div>
               </div>
           )}
@@ -5164,11 +5235,11 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                   </div>
               </div>
               <div className="flex items-center justify-center gap-2 md:gap-5 shrink-0">
-                  <button aria-label="Rewind 15 seconds" onClick={() => { if(audioRef.current) audioRef.current.currentTime -= 15; }} disabled={!audioSrc} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCcw size={14} /></button>
-                  <button aria-label="Play or pause" onClick={togglePlay} disabled={!audioSrc} className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full flex items-center justify-center border-2 shrink-0 transition-transform active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-black shadow-glow-press hover:scale-105'}`}>
+                  <button aria-label="Rewind 15 seconds" onClick={() => { if(audioRef.current) audioRef.current.currentTime -= 15; }} disabled={!audioSrc} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCcw size={14} /></button>
+                  <button aria-label="Play or pause" onClick={togglePlay} disabled={!audioSrc} className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full flex items-center justify-center border-2 shrink-0 transition-transform active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-[var(--on-accent)] shadow-glow-press hover:scale-105'}`}>
                     {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
                   </button>
-                  <button aria-label="Forward 15 seconds" onClick={() => { if(audioRef.current) audioRef.current.currentTime += 15; }} disabled={!audioSrc} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCw size={14} /></button>
+                  <button aria-label="Forward 15 seconds" onClick={() => { if(audioRef.current) audioRef.current.currentTime += 15; }} disabled={!audioSrc} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCw size={14} /></button>
               </div>
               <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                   <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
@@ -5195,7 +5266,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       ) : (
         <>
            {/* Reader Mode Controls */}
-           <div className="flex shrink-0 border border-zinc-800 bg-void-2/90 backdrop-blur-md rounded-sm z-10 w-full flex-col overflow-hidden">
+           <div className="flex shrink-0 border border-zinc-800 bg-void-1/90 backdrop-blur-md rounded-sm z-10 w-full flex-col overflow-hidden">
               <div className="flex items-center justify-between p-1.5 md:p-2 gap-1">
                    <div className="flex items-center gap-1 md:gap-2">
                       <button aria-label="Previous page" onClick={() => changePage(false)} disabled={!canGoPrevious} className="flex items-center justify-center w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-sm bg-zinc-900 border border-zinc-800 hover:border-neon-cyan text-zinc-400 disabled:opacity-30 transition-all"><ChevronLeft size={14} /></button>
@@ -5270,7 +5341,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                           <div key={li} style={isHeadingRole ? undefined : { textIndent: '-1em', paddingLeft: '1em' }}>
                             {line.map(({ sentence, sIdx, globalIndex }) => {
                               const active = autoScroll && globalIndex === activeSentenceIndex;
-                              const cls = `transition-all duration-300 px-[2px] ${active ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`;
+                              const cls = `transition-all duration-300 px-[2px] ${active ? hlStylesFor(settings) : sentenceHoverClass}`;
                               if (translated) {
                                 const t = translationByIndex.get(globalIndex) || '';
                                 return <span key={sIdx} data-source="Translated_Layer" data-sentence-index={globalIndex} className={cls} onPointerDown={handleSentencePointerDown} onClick={(e) => handleSentenceClick(globalIndex, e)}>{t ? renderInkableText(t, globalIndex, active) : ''}{' '}</span>;
@@ -5451,7 +5522,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                             ? (() => { const emph = wholeSentenceEmphasisWrapper(p.text); const tr = (p.gi >= 0 ? translationByIndex.get(p.gi) : '') || stripInlineFormatSyntax(p.text); return renderInkableText(emph && tr.trim() ? `${emph}${tr}${emph}` : tr, p.gi, active, [], null, { suppressCitationItalic: _suppressCitationItalic }); })()
                             : renderInkableText(p.text, p.gi, active, [], null, { suppressCitationItalic: _suppressCitationItalic });
                           return (
-                            <div key={pi} className={`${pi ? 'mt-1.5' : ''} ${active ? HIGHLIGHT_STYLES[settings.highlightColor] : (p.gi >= 0 && !translated ? sentenceHoverClass : '')}`}
+                            <div key={pi} className={`${pi ? 'mt-1.5' : ''} ${active ? hlStylesFor(settings) : (p.gi >= 0 && !translated ? sentenceHoverClass : '')}`}
                               {...(p.gi >= 0 && !translated ? { 'data-sentence-index': p.gi, onClick: (e: React.MouseEvent) => handleSentenceClick(p.gi, e) } : {})}
                             >{inner}</div>
                           );
@@ -5540,7 +5611,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                                 <span
                                   key={ci}
                                   {...(tok.word ? { 'data-sentence-index': tok.gi, onClick: (e: React.MouseEvent) => handleSentenceClick(tok.gi, e) } : {})}
-                                  className={`absolute whitespace-nowrap px-[1px] transition-all duration-300 ${active ? HIGHLIGHT_STYLES[settings.highlightColor] : (tok.word ? sentenceHoverClass : '')}`}
+                                  className={`absolute whitespace-nowrap px-[1px] transition-all duration-300 ${active ? hlStylesFor(settings) : (tok.word ? sentenceHoverClass : '')}`}
                                   style={{ left: `${(tok.x * 100).toFixed(2)}%`, top: 0 }}
                                 >{content}</span>
                               );
@@ -5579,7 +5650,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                         <div className={`${colClass} ${rightWindowStart ? 'border-l border-zinc-800/20 pl-3 md:pl-5' : ''}`}>
                           {cp.sentences.map(({ text, gi }) => {
                             const active = autoScroll && gi === activeSentenceIndex;
-                            const cls = `transition-all duration-300 px-[2px] ${active ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`;
+                            const cls = `transition-all duration-300 px-[2px] ${active ? hlStylesFor(settings) : sentenceHoverClass}`;
                             if (translated) return <span key={gi} data-sentence-index={gi} onClick={(e) => handleSentenceClick(gi, e)} className={cls}>{translationByIndex.get(gi) || ''}{' '}</span>;
                             return <span key={gi} id={`original-sent-${gi}`} data-sentence-index={gi} onClick={(e) => handleSentenceClick(gi, e)} className={cls}>{renderInkableText(text, gi, active, [], null, { suppressCitationItalic: _suppressCitationItalic })}{' '}</span>;
                           })}
@@ -6186,7 +6257,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                                   id={globalIndex >= 0 ? `original-sent-${globalIndex}` : undefined}
 	                                  data-source="Original_Layer"
 	                                  data-sentence-index={globalIndex}
-	                                  className={`transition-all duration-300 px-[2px] ${isAttrLine ? (nextIsDivider ? 'inline-block align-bottom' : 'inline-block align-top') : ''} ${isAudioActive ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`}
+	                                  className={`transition-all duration-300 px-[2px] ${isAttrLine ? (nextIsDivider ? 'inline-block align-bottom' : 'inline-block align-top') : ''} ${isAudioActive ? hlStylesFor(settings) : sentenceHoverClass}`}
 	                                  onPointerDown={handleSentencePointerDown}
 	                                  onClick={(event) => handleSentenceClick(globalIndex, event)}
 	                                >
@@ -6260,7 +6331,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                                       key={`t-${currentTranslationIdentity}-${globalIndex}-${pIdx}-${sIdx}`}
 	                                      data-source="Translated_Layer"
 	                                      data-sentence-index={globalIndex}
-	                                      className={`transition-all duration-300 px-[2px] ${isAttrLine ? (nextIsDivider ? 'inline-block align-bottom' : 'inline-block align-top') : ''} ${isActive ? HIGHLIGHT_STYLES[settings.highlightColor] : sentenceHoverClass}`}
+	                                      className={`transition-all duration-300 px-[2px] ${isAttrLine ? (nextIsDivider ? 'inline-block align-bottom' : 'inline-block align-top') : ''} ${isActive ? hlStylesFor(settings) : sentenceHoverClass}`}
 	                                      onPointerDown={handleSentencePointerDown}
 	                                      onClick={(event) => handleSentenceClick(globalIndex, event)}
 	                                    >

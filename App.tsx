@@ -3,7 +3,7 @@ import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react
 import { Upload, BookOpen, Headphones, Image as ImageIcon, BookA, Film, Menu, X, ChevronRight, FileText, Mic2, Settings as SettingsIcon, Library as LibraryIcon, Tag, Bookmark, Notebook as NotebookIcon, Terminal, Shield, HardDrive, User as UserIcon, Trash2, Search, Bell, Megaphone, Gift, AlertTriangle, CreditCard } from 'lucide-react';
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
-import { BookStructure, Chapter, AppView, Tab, FileContext, AppSettings, LibraryItem, NotebookItem, ReaderPageTarget, PdfOutlineItem } from './types';
+import { BookStructure, Chapter, AppView, Tab, FileContext, AppSettings, LibraryItem, NotebookItem, ReaderPageTarget, PdfOutlineItem, themesEnabled } from './types';
 import { analyzeBookStructure, getQuickDefinition, batchGetDefinitions, setGeminiApiKey, setTTSModel, setImageModel, setVideoModel, setCurrentBook, getGenerationMode, GenMode } from './services/gemini';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthGate } from './components/AuthModal';
@@ -25,7 +25,9 @@ import { CreditNotice } from './components/ui/CreditNotice';
 import { StatusMessage } from './components/ui/StatusMessage';
 import { InfoTooltip, InfoSection } from './components/ui/InfoTooltip';
 import { getSession, loadUserSettings, saveUserSettings, isSupabaseConfigured, bootstrapSupabase, onAuthStateChange, handleOAuthCallback } from './services/supabase';
-import { startSession, trackEvent, trackBookAction, trackNavigation, trackGeneration } from './utils/analytics';
+import { startSession, trackEvent, trackBookAction, trackNavigation, trackGeneration, installGlobalErrorCapture } from './utils/analytics';
+import { scrubVendor } from './utils/scrubVendor';
+import { GUIDE_BOOK_ID, buildWelcomeGuideItem, hasCurrentGuide } from './services/welcomeGuide';
 import { trackReferralClick, registerReferralSignup } from './services/referral';
 import { saveBookToCloud, deleteBookFromCloud, loadLibraryFromCloud, saveNotebookToCloud, loadNotebookFromCloud, saveReadingPosition, loadReadingPositions, saveNotifStateToCloud, loadNotifStateFromCloud, mergeLibrary, mergeNotebook, debounce } from './services/librarySync';
 import { saveFile, getFile, deleteFile, listFiles, buildCacheKey, clearBook } from './services/fileCache';
@@ -316,13 +318,35 @@ const restoreLibrarySources = async (items: LibraryItem[]): Promise<LibraryItem[
 const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.LANDING);
   // Version E is the only landing shown in production; the A–D/F/G variants and the ?v= switcher were retired.
-  const [landingVariant] = useState<'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G'>('E');
+  // Landing variant: E live; H = sticky-scroll tour redesign, served on the preview
+  // worker subdomain (decodebook0219-preview.*) and via ?lp=h for side-by-side review.
+  const [landingVariant] = useState<'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I'>(() => {
+    try {
+      const lp = new URLSearchParams(location.search).get('lp');
+      if (lp === 'i') return 'I';
+      if (lp === 'h') return 'H';
+      if (lp === 'f') return 'F';
+      if (lp === 'g') return 'G';
+      if (location.hostname.startsWith('decodebook0219-preview')) return 'F';
+    } catch { /* default */ }
+    return 'I';
+  });
   // Which mode the full-screen AuthGate opens in — set by the landing CTA the visitor clicked
   // (Sign Up → create-account, Sign In / everything else → login).
   const [authGateMode, setAuthGateMode] = useState<'login' | 'signup'>('login');
   const unsubRef = useRef<(() => void) | null>(null);
 
   const [library, setLibrary] = useState<LibraryItem[]>([]);
+  // Built-in welcome guide: permanent + undeletable. Ensure the CURRENT version is
+  // always present (covers first login, deletion attempts via old bundles, stale
+  // content after reload, and future GUIDE_VERSION bumps). Appended at the END so
+  // the user's own books stay on top.
+  useEffect(() => {
+    if (hasCurrentGuide(library)) return;
+    const guide = buildWelcomeGuideItem();
+    setLibrary(prev => hasCurrentGuide(prev) ? prev : [...prev.filter(it => it.book.id !== GUIDE_BOOK_ID), guide]);
+    saveSourceToCache(guide).catch(() => {});
+  }, [library]);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [cloudSynced, setCloudSynced] = useState(false);
 
@@ -440,7 +464,7 @@ const App: React.FC = () => {
   const [isSidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [uploadCreditTier, setUploadCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [uploadCreditTier, setUploadCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [showLibraryList, setShowLibraryList] = useState(false);
   const [pendingLanguagePromptBookId, setPendingLanguagePromptBookId] = useState<string | null>(null);
   
@@ -451,6 +475,13 @@ const App: React.FC = () => {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [notifUnread, setNotifUnread] = useState(() => { try { return unreadCount(); } catch { return 0; } });
   const [notifToast, setNotifToast] = useState<Notif | null>(null);
+  // Non-fatal persistence warning (e.g. IndexedDB unavailable during upload).
+  const [cacheWarning, setCacheWarning] = useState<string | null>(null);
+  useEffect(() => {
+    if (!cacheWarning) return;
+    const t = setTimeout(() => setCacheWarning(null), 15000);
+    return () => clearTimeout(t);
+  }, [cacheWarning]);
   const [userTier, setUserTier] = useState<UserTier | null>(null);
   // Keep the credits helper's cache in sync so any module's pre-check sees the
   // current balance without threading the tier through every component.
@@ -488,6 +519,16 @@ const App: React.FC = () => {
   const [authGatePassed, setAuthGatePassed] = useState(false);
   const [configReady, setConfigReady] = useState(false);
 
+  // Browser Back from the auth gate returns to the landing. Leaving the landing pushes a history
+  // entry ({ authGate: true }); popping it while still signed out restores the landing view.
+  const authGatePassedRef = useRef(authGatePassed);
+  authGatePassedRef.current = authGatePassed;
+  useEffect(() => {
+    const onPop = () => { if (!authGatePassedRef.current) setView(AppView.LANDING); };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
   // Mark this browser as "has an account" the first time we ever see a signed-in
   // user (session restore, gate sign-in, OAuth, or the account panel). This flag
   // persists after logout/expiry so returning account-holders skip the public
@@ -510,6 +551,7 @@ const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const defaults: AppSettings = {
       targetLanguage: 'Spanish',
+      theme: 'cyber',
       highlightColor: 'indigo',
       inkLine: 'full',
       textSize: 'base',
@@ -527,7 +569,11 @@ const App: React.FC = () => {
     // a default→saved "change" on load and firing batchGetDefinitions (the phantom Definition charge).
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('app_settings') : null;
-      if (saved) return { ...defaults, ...JSON.parse(saved) };
+      if (saved) {
+        const merged = { ...defaults, ...JSON.parse(saved) };
+        if (!themesEnabled()) merged.theme = 'cyber';
+        return merged;
+      }
     } catch { /* fall through to defaults */ }
     return defaults;
   });
@@ -637,6 +683,7 @@ const App: React.FC = () => {
           setCurrentUser(session.user);
           setAuthGatePassed(true);
           startSession();
+          installGlobalErrorCapture();
           loadUserSettings(session.user.id).then(remote => {
             if (remote) {
               // Loading the saved language is HYDRATION, not a user language change — sync the
@@ -669,7 +716,7 @@ const App: React.FC = () => {
             setLibrary(prev => {
               const { merged, toUpload, toDelete } = mergeLibrary(prev, cloudLib);
               const hydrated = merged.map(hydrateLibraryItem);
-              toUpload.map(hydrateLibraryItem).forEach(item => saveBookToCloud(uid, item).catch(() => {}));
+              toUpload.filter(item => item.book.id !== GUIDE_BOOK_ID).map(hydrateLibraryItem).forEach(item => saveBookToCloud(uid, item).catch(() => {}));
               hydrated.forEach(item => saveSourceToCache(item).catch(() => {}));
               // Collapse duplicate copies of one book (accumulated cross-device / cross-extractor-
               // version because book.id is a random UUID): purge each loser's cloud row + cache.
@@ -754,6 +801,8 @@ const App: React.FC = () => {
 
   // Persist settings to localStorage + Supabase, and sync API key
   useEffect(() => {
+      // Apply the interface theme (CSS variables switch on <html data-theme>).
+      document.documentElement.dataset.theme = (themesEnabled() && settings.theme) || 'cyber';
       localStorage.setItem('app_settings', JSON.stringify(settings));
       if (settings.geminiKey) setGeminiApiKey(settings.geminiKey);
       // Models are admin-set per function (services/gemini.ts FUNCTION_MODELS).
@@ -849,6 +898,7 @@ const App: React.FC = () => {
   };
 
   const handleDeleteBook = (bookId: string) => {
+    if (bookId === GUIDE_BOOK_ID) return; // the built-in guide is permanent
     const book = library.find(item => item.book.id === bookId)?.book;
     trackBookAction('delete', { title: book?.title }, bookId);
     if (currentUser) deleteBookFromCloud(currentUser.id, bookId).catch(() => {});
@@ -2844,6 +2894,14 @@ const App: React.FC = () => {
       // that piles several chapters onto one wrong file (Elon Musk), so only a heading/title match is trusted.
       const fileEntryCount = new Map<string, number>();
       for (const e of navEntries) { const t = resolveZip(e.href, navBaseDir); if (t) fileEntryCount.set(t, (fileEntryCount.get(t) ?? 0) + 1); }
+      // A same-file "#fragment" entry is a SUB-SECTION of the chapter that owns the file (calibre/MOBI
+      // split EPUBs: CHAPTER 1 → _007.html, its sections → _007.html#fileposN). Count only FRAGMENTLESS
+      // entries per file — the real chapter openers. A file with exactly ONE opener is NOT contested even
+      // when its sections push fileEntryCount > 1, so the opener must survive the contested-file guard
+      // below (Good Strategy/Bad Strategy: heading "CHAPTER ONE" ≠ title "CHAPTER 1", so neither the
+      // heading-match nor the title re-anchor can verify it — yet it is a real, distinct chapter).
+      const fileOpenerCount = new Map<string, number>();
+      for (const e of navEntries) { if (e.href.includes('#')) continue; const t = resolveZip(e.href, navBaseDir); if (t) fileOpenerCount.set(t, (fileOpenerCount.get(t) ?? 0) + 1); }
       // In-content Contents/TOC page → a RELIABLE title→file map the broken NCX lacks. A spine file whose
       // body is mostly links to OTHER spine files IS the contents page; use it to place a nav entry the NCX
       // misdirects to a HEADING-LESS section — e.g. an image-plate "Picture Section" the NCX points at the
@@ -2895,8 +2953,12 @@ const App: React.FC = () => {
             continue;
           } else if (titleOff != null && (e.level ?? 0) === 0) {
             offset = titleOff;                                        // misdirected TOP-LEVEL pointer → re-anchor to the real heading (Elon)
-          } else if (fileOff != null && !seenFile.has(target) && (fileEntryCount.get(target) === 1 || headingAtFile === '')) {
-            offset = fileOff;                                         // uncontested pointer / headingless page → trust the file start
+          } else if (fileOff != null && !seenFile.has(target) && (fileEntryCount.get(target) === 1 || headingAtFile === '' || (!e.href.includes('#') && fileOpenerCount.get(target) === 1))) {
+            // uncontested pointer / headingless page / lone fragmentless chapter-opener whose only same-file
+            // siblings are #fragment sub-sections (calibre/MOBI split EPUB) → trust the file start. The last
+            // clause keeps real chapters whose opening heading can't be text-verified — e.g. Good Strategy/
+            // Bad Strategy, where the heading is "CHAPTER ONE" but the nav title is the digit "CHAPTER 1".
+            offset = fileOff;
           } else {
             // Last resort — the in-content Contents page maps this title to a DISTINCT, unclaimed,
             // HEADING-LESS file (an image-plate section the NCX misdirects). Anchor there. Else drop.
@@ -2920,6 +2982,26 @@ const App: React.FC = () => {
       }
       // (buildChaptersFromOutline sorts by offset and collapses non-monotonic entries, so re-anchored
       // entries that land out of nav order are put back into reading order there.)
+
+      // COVERAGE GUARD — validate the nav resolution instead of silently shipping a gutted catalogue.
+      // Of the fragmentless chapter-opener files the nav declares, how many did we actually resolve
+      // (seenFile holds every file the loop claimed)? A low ratio means the nav is broken; a CATASTROPHIC
+      // ratio means it's untrustworthy, so discard it and let chapter-building fall back to content-based
+      // heading detection (buildSourceIndexedChapters). Gated high so well-formed books (ratio ~1) never
+      // trip it; it only fires once the outline path has ALREADY failed badly, where any path is better.
+      {
+        const openerFiles = [...fileOpenerCount.keys()].filter(f => fileStartOffset.has(f));
+        const resolved = openerFiles.filter(f => seenFile.has(f)).length;
+        const coverage = openerFiles.length ? resolved / openerFiles.length : 1;
+        if (coverage < 0.8) {
+          const missing = openerFiles.filter(f => !seenFile.has(f));
+          console.warn(`[epub] chapter-outline coverage ${Math.round(coverage * 100)}% — ${missing.length}/${openerFiles.length} chapter files unresolved:`, missing);
+          if (openerFiles.length >= 8 && coverage < 0.34) {
+            console.warn('[epub] nav outline too broken to trust → discarding it; chapters will be detected from content');
+            outline.length = 0;
+          }
+        }
+      }
 
       // INFER a Part→Chapter hierarchy when the nav is FLAT. Some EPUBs (Agentic Mesh) list the Part
       // dividers and their Chapters as SIBLINGS at the same nav level, so the nested TOC the PDF shows
@@ -2945,6 +3027,14 @@ const App: React.FC = () => {
           }
         }
       }
+
+      // Front/back matter (Notes, Acknowledgments, Index, Bibliography, Foreword, …) is never a sub-chapter.
+      // Some EPUB NCXs (calibre/MOBI conversions) wrongly nest the trailing back matter INSIDE the last Part's
+      // navPoint — Good Strategy/Bad Strategy lists Notes/Acknowledgments/Index under PART III — so it renders
+      // folded under that Part. Force any such entry to top level so it sits beside the Parts, not inside one.
+      const isMatterTitle = (t: string): boolean =>
+        /^\s*(notes|endnotes|acknowledge?ments|index|(?:selected\s+)?bibliography|glossary|references|works cited|further reading|about the authors?|credits|permissions|sources|foreword|preface|prologue|introduction|contents|table of contents|copyright|dedication|epigraph|afterword|epilogue|colophon)\b/i.test((t || '').trim());
+      for (const o of outline) if ((o.level ?? 0) > 0 && isMatterTitle(o.title)) o.level = 0;
 
       // Doc-level layout flags from the tally (parity with the PDF's line-fill measurement). Conservative,
       // like the PDF: only decide over enough samples. justified = most body paragraphs resolve to justify
@@ -7133,8 +7223,15 @@ const App: React.FC = () => {
     let uploadStage = 'validation';
     const describeUploadError = (err: unknown): string => {
       if (typeof err === 'string') return err;
-      if (err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string') {
-        return (err as { message: string }).message;
+      if (err && typeof err === 'object') {
+        // DOMExceptions (IndexedDB quota/security failures) often carry an EMPTY
+        // message but a precise name (QuotaExceededError, SecurityError…) — log both
+        // so the events table says exactly what broke.
+        const e = err as { message?: unknown; name?: unknown };
+        const msg = typeof e.message === 'string' ? e.message : '';
+        const name = typeof e.name === 'string' && e.name && e.name !== 'Error' ? e.name : '';
+        if (name && msg) return `${name}: ${msg}`;
+        if (name || msg) return name || msg;
       }
       return 'Unknown upload error';
     };
@@ -7294,7 +7391,19 @@ const App: React.FC = () => {
                 });
             }
             uploadStage = 'save_source';
-            await saveSourceToCache(newItem);
+            // Local-cache write failure must NOT kill the upload — the book is fully
+            // decoded at this point (and cloud-syncs for signed-in users). Degrade to a
+            // persistence warning and log a dedicated, patrol-queryable event.
+            try {
+              await saveSourceToCache(newItem);
+            } catch (cacheErr) {
+              trackEvent('error', 'upload_degraded', {
+                ...uploadMeta,
+                stage: 'save_source',
+                message: describeUploadError(cacheErr).slice(0, 500),
+              });
+              setCacheWarning('Local cache unavailable — this book may need a re-upload after refresh. Check Safari "Block All Cookies" / storage space.');
+            }
             // Keep the ORIGINAL uploaded file so a future extractor bump can auto-re-extract without a manual
             // re-upload. Best-effort: a save failure (e.g. IndexedDB quota) just leaves this book on the
             // re-upload-prompt fallback. Only pdf/epub carry a structured extractor that can go stale.
@@ -7320,7 +7429,7 @@ const App: React.FC = () => {
         } catch (err: any) {
             console.error("Analysis Error:", err);
             if (isInsufficientCreditsError(err)) {
-              const tier = getCachedTier()?.tier === 'pro' ? 'pro' : 'free';
+              const tier = getCachedTier()?.tier ?? 'free';
               trackEvent('error', 'upload_blocked', {
                 ...uploadMeta,
                 stage: uploadStage,
@@ -7329,7 +7438,7 @@ const App: React.FC = () => {
               });
               setUploadCreditTier(tier);
             } else {
-              const detail = err?.message || "The file might be too complex or the model is busy.";
+              const detail = err?.message ? scrubVendor(err.message) : "The file might be too complex or the model is busy.";
               reportUploadFailure(
                 uploadStage,
                 err,
@@ -7554,6 +7663,7 @@ const App: React.FC = () => {
         <AuthGate
           initialMode={authGateMode}
           onAuthChange={(user) => { if (user) { setCurrentUser(user); setAuthGatePassed(true); } }}
+          onBack={() => { if (window.history.state && window.history.state.authGate) window.history.back(); else setView(AppView.LANDING); }}
         />
       </ErrorBoundary>
     );
@@ -7567,15 +7677,16 @@ const App: React.FC = () => {
           /* Non-signed-in users pass through the full-screen AuthGate (entering an app view
              trips the gate); the CTA they clicked picks which mode it opens in. The
              AccountPanel's auth form is reserved for signing back in after an in-app Sign Out. */
-          onEnterApp={() => { setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
-          onSignUp={() => { setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
-          onSignIn={() => { setAuthGateMode('login'); setView(AppView.UPLOAD); }}
+          onEnterApp={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
+          onSignUp={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
+          onSignIn={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('login'); setView(AppView.UPLOAD); }}
         />
         <AccountPanel
           isOpen={isAccountOpen}
           onClose={() => setIsAccountOpen(false)}
           user={currentUser}
           onAuthChange={setCurrentUser}
+          plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
           proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
           proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
           onModeChange={setGenMode}
@@ -7586,7 +7697,7 @@ const App: React.FC = () => {
 
   if (view === AppView.UPLOAD) {
     return (
-      <div className="min-h-[100dvh] bg-void-0 bg-grid flex flex-col items-center justify-center p-4 md:p-6 relative overflow-hidden font-tech text-left">
+      <div className="min-h-[100dvh] bg-void-0 upload-screen flex flex-col items-center justify-center p-4 md:p-6 relative overflow-hidden font-tech text-left">
         <div className="absolute top-8 left-8 w-24 h-24 border-l border-t border-zinc-800 rounded-tl-lg pointer-events-none hidden md:block"></div>
         <div className="absolute bottom-8 right-8 w-24 h-24 border-r border-b border-zinc-800 rounded-br-lg pointer-events-none hidden md:block"></div>
 
@@ -7599,7 +7710,7 @@ const App: React.FC = () => {
             </p>
           </div>
 
-          <div className="relative group animate-fade-in-up hud-border bg-void-1 p-6 md:p-10 transition-all duration-300 hover:shadow-[0_0_30px_rgba(0,243,255,0.1)]" style={{ animationDelay: '0.1s' }}>
+          <div className="relative group animate-fade-in-up hud-border bg-void-1 p-6 md:p-10 transition-all duration-300 hover:shadow-[0_0_30px_rgb(var(--neon-cyan-rgb)/0.1)]" style={{ animationDelay: '0.1s' }}>
             {/* One fixed content height so switching dropzone ↔ loader ↔ error never
                 resizes the frame (no layout jiggle). */}
             <div className="min-h-[220px] flex items-center justify-center w-full">
@@ -7652,13 +7763,13 @@ const App: React.FC = () => {
           )}
         </div>
         {pendingLanguagePromptBookId && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fade-in">
-            <div className="w-full max-w-md bg-void-1 border border-zinc-800 rounded-lg shadow-[0_0_50px_rgba(0,243,255,0.08)] overflow-hidden text-left">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void-0/90 backdrop-blur-md animate-fade-in">
+            <div className="w-full max-w-md bg-void-1 border-x border-b border-zinc-800 rounded-lg shadow-[0_0_50px_rgb(var(--neon-cyan-rgb)/0.08)] overflow-hidden text-left">
               <div className="h-[2px] bg-gradient-to-r from-neon-cyan to-neon-red" />
               <div className="p-6 space-y-5">
                 <div className="space-y-2">
                   <div className="text-[10px] font-mono text-neon-cyan uppercase tracking-[0.3em]">Translation_Default</div>
-                  <h2 className="text-2xl font-black text-white uppercase tracking-tight">Choose Target Language</h2>
+                  <h2 className="text-2xl font-black text-fg-hi uppercase tracking-tight">Choose Target Language</h2>
                   <p className="text-xs text-zinc-500 leading-relaxed font-mono">
                     This becomes the default translated layer for this and future books until you change it again.
                   </p>
@@ -7674,7 +7785,7 @@ const App: React.FC = () => {
                 </select>
                 <button
                   onClick={continueAfterLanguagePrompt}
-                  className="w-full py-3 bg-neon-cyan text-black font-black uppercase tracking-[0.25em] text-xs rounded-sm hover:bg-white transition-colors"
+                  className="w-full py-3 bg-neon-cyan text-[var(--on-accent)] font-black uppercase tracking-[0.25em] text-xs rounded-sm hover:bg-white transition-colors"
                 >
                   Continue
                 </button>
@@ -7689,6 +7800,7 @@ const App: React.FC = () => {
           onClose={() => setIsAccountOpen(false)}
           user={currentUser}
           onAuthChange={setCurrentUser}
+          plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
           proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
           proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
           onModeChange={setGenMode}
@@ -7700,7 +7812,7 @@ const App: React.FC = () => {
 
   return (
     <div className="flex h-[100dvh] bg-void-0 bg-grid text-zinc-300 overflow-hidden font-sans relative text-left" style={{ '--content-font': settings.font ? `"${settings.font}", sans-serif` : 'inherit' } as React.CSSProperties}>
-      <GlobalContextLayer onAddToNotebook={handleAddToNotebook} activeLanguage={settings.targetLanguage} />
+      <GlobalContextLayer onAddToNotebook={handleAddToNotebook} activeLanguage={settings.targetLanguage} bookId={activeBook?.id} />
       <AIAssistant
         fileContext={activeFileContext}
         bookTitle={activeBook?.title}
@@ -7719,6 +7831,16 @@ const App: React.FC = () => {
       />
       {/* Transient toast for a fresh notification. One accent colour per type (icon + frame + CTA) so it
           stays consistent with the inbox: update→cyan, bonus→amber, usage→red. */}
+      {cacheWarning && (
+        <button
+          onClick={() => setCacheWarning(null)}
+          className={`fixed bottom-24 inset-x-0 ${isSidebarOpen ? 'md:left-64' : ''} mx-auto w-[calc(100vw-32px)] md:w-[380px] z-[10000] flex items-center gap-3 bg-zinc-900 border border-neon-amber/50 rounded-md px-4 py-3 shadow-2xl animate-fade-in-up text-left`}
+        >
+          <AlertTriangle size={16} className="shrink-0 text-neon-amber" />
+          <span className="flex-1 min-w-0 text-xs text-neon-amber">{cacheWarning}</span>
+          <span className="shrink-0 text-[9px] font-mono uppercase tracking-widest text-zinc-500">Dismiss</span>
+        </button>
+      )}
       {notifToast && (() => {
         const cfg = notifToast.type === 'usage'
           ? { Icon: AlertTriangle, text: 'text-neon-red', border: 'border-neon-red/50' }
@@ -7746,23 +7868,24 @@ const App: React.FC = () => {
         onClose={() => setIsAccountOpen(false)}
         user={currentUser}
         onAuthChange={setCurrentUser}
+        plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
         proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
         proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
         onModeChange={setGenMode}
         key={isAccountOpen ? 'open' : 'closed'}
       />
       {isFilesOpen && (
-        <div role="dialog" aria-modal="true" aria-label="Generated Files" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fade-in font-sans" onClick={() => setIsFilesOpen(false)}>
-          <div className="bg-void-1 border border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={(e) => e.stopPropagation()}>
+        <div role="dialog" aria-modal="true" aria-label="Generated Files" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void-0/90 backdrop-blur-md animate-fade-in font-sans" onClick={() => setIsFilesOpen(false)}>
+          <div className="bg-void-1 border-x border-b border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={(e) => e.stopPropagation()}>
             <div className="absolute top-0 left-0 w-full h-[2px] bg-gradient-to-r from-neon-cyan to-neon-red"></div>
             <div className="px-5 md:px-6 py-[14px] md:py-[19px] border-b border-zinc-800 flex items-center justify-between shrink-0">
-              <h2 className="text-xl font-black text-white uppercase tracking-widest font-mono">Gen_Files</h2>
+              <h2 className="text-xl font-black text-fg-hi uppercase tracking-widest font-mono">Gen_Files</h2>
               <div className="flex items-center gap-3">
                 <InfoTooltip label="About Gen_Files & storage">
                   <InfoSection title="File_Storage">
                     <p><span className="text-zinc-300">Local mode</span> shows storage on this device. <span className="text-zinc-300">Cloud mode</span> shows storage synced to your account. The switch changes the active inventory for the entire panel.</p>
-                    <p><span className="text-zinc-300">Storage meter:</span> the right figure is <span className="text-zinc-300">total used / 1&nbsp;GB</span> for the active mode. The left figure is <span className="text-zinc-300">generated files / total used</span>. The solid fill represents generated files; the striped remainder represents other stored data that isn't shown in File_List, such as source books, caches, and figures.</p>
-                    <p><span className="text-zinc-300">Terms:</span> cloud copies are private to you through per-user isolation and encryption at rest; we never share them or use them for training. Free cloud storage is capped at <span className="text-zinc-300">1&nbsp;GB</span>.</p>
+                    <p><span className="text-zinc-300">Storage meter:</span> the right figure is <span className="text-zinc-300">total used / quota</span> for the active mode. In Cloud mode the quota is your plan's cloud limit (<span className="text-zinc-300">Free 200&nbsp;MB, Plus 1&nbsp;GB, Pro 5&nbsp;GB</span>); in Local mode it's your browser's available storage on this device. The left figure is <span className="text-zinc-300">generated files / total used</span>. The solid fill represents generated files; the striped remainder represents other stored data that isn't shown in File_List, such as source books, caches, and figures.</p>
+                    <p><span className="text-zinc-300">Terms:</span> cloud copies are private to you through per-user isolation and encryption at rest; we never share them or use them for training. Cloud storage is capped by plan — <span className="text-zinc-300">Free 200&nbsp;MB, Plus 1&nbsp;GB, Pro 5&nbsp;GB</span> — while local device storage is unlimited (bounded only by your browser).</p>
                   </InfoSection>
                   <InfoSection title="Files_Scope">
                     <p>Narrow the current side by <span className="text-zinc-300">book</span> and <span className="text-zinc-300">type</span> (translation, audio, podcast, images, video, notebook).</p>
@@ -7788,13 +7911,12 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {isSidebarOpen && <div className="fixed inset-0 bg-black/60 z-30 md:hidden" onClick={() => setSidebarOpen(false)} />}
+      {isSidebarOpen && <div className="fixed inset-0 bg-void-0/60 z-30 md:hidden" onClick={() => setSidebarOpen(false)} />}
 
       <aside
         className={`fixed inset-y-0 left-0 z-40 w-1/2 transition-transform duration-300 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} md:static md:z-20 md:translate-x-0 md:transition-all ${isSidebarOpen ? 'md:w-64' : 'md:w-0'} bg-void-1 flex flex-col overflow-hidden border-r border-zinc-900`}
       >
-        <div className="shrink-0 bg-black/80 backdrop-blur-sm relative overflow-hidden">
-            <div className="absolute top-0 left-0 w-full h-[1px] bg-neon-cyan opacity-20"></div>
+        <div className="shrink-0 bg-void-1/80 backdrop-blur-sm relative overflow-hidden">
             {/* Brand header — its own block, aligned to the module bar height (h-12 md:h-14),
                 closed off by the same grey rule used under the sidebar toggle. The `>_` glyph is
                 now the DATA_BANKS entrance: click toggles the library list ↔ catalogue.
@@ -7814,13 +7936,21 @@ const App: React.FC = () => {
                             the underscore can blink WHITE like a terminal caret when the data-bank list is open.
                             Colours: no book → both white; reading → both neon-cyan; bank open → `>` cyan + `_` white blink. */}
                         <svg width="25" height="16" viewBox="2 7 21 14" fill="none" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
-                            <polyline points="4,9 9,14 4,19" stroke={library.length > 0 ? '#00f3ff' : '#ffffff'} />
-                            <line x1="12" y1="19" x2="21" y2="19" stroke={library.length > 0 ? '#00f3ff' : '#ffffff'} className={showLibraryList ? 'animate-blink' : ''} />
+                            <polyline points="4,9 9,14 4,19" stroke={library.length > 0 ? 'var(--neon-cyan)' : 'var(--fg-hi)'} />
+                            <line x1="12" y1="19" x2="21" y2="19" stroke={library.length > 0 ? 'var(--neon-cyan)' : 'var(--fg-hi)'} className={showLibraryList ? 'animate-blink' : ''} />
                         </svg>
                     </button>
                     {/* The wordmark reuses the EXACT glyphs from the brand logo (cropped from public/icon-512.png →
-                        public/wordmark.png, background made transparent) — not a font approximation. */}
-                    <img src="/wordmark.png" alt="DecodEbook" draggable={false} className="w-auto select-none" style={{ height: '18px' }} />
+                        public/wordmark.png, background made transparent) — not a font approximation. The PNG's baked
+                        white+cyan only works on dark themes; light themes (paper/sepia) render the themed TEXT
+                        wordmark instead (fg-hi + theme accent). */}
+                    {(settings.theme && settings.theme !== 'cyber') ? (
+                      <span className="font-tech tracking-tighter select-none leading-none" style={{ fontSize: '25px', lineHeight: 1, WebkitTextStrokeWidth: '0.027em', WebkitTextStrokeColor: 'currentColor', paintOrder: 'stroke fill' }}>
+                        <span className="text-fg-hi">Decod</span><span style={{ color: 'var(--neon-cyan)' }}>Ebook</span>
+                      </span>
+                    ) : (
+                      <img src="/wordmark.png" alt="DecodEbook" draggable={false} className="w-auto select-none" style={{ height: '18px' }} />
+                    )}
                 </div>
                 <button
                     onClick={() => setView(AppView.UPLOAD)}
@@ -7834,8 +7964,8 @@ const App: React.FC = () => {
             {/* Active-book info block — plain, function-less (the >_ owns the toggle now). */}
             {!showLibraryList && activeBook && (
                 <div className="px-4 pt-2">
-                    <div className="h-[42px] md:h-[50px] px-2 flex flex-col justify-center border border-zinc-800 bg-zinc-900/20 rounded-sm hud-border cursor-default">
-                        <h1 className="font-bold text-xs text-white truncate leading-tight mb-0.5 font-tech uppercase tracking-wide">{activeBook.title}</h1>
+                    <div className="texture-chip h-[42px] md:h-[50px] px-2 flex flex-col justify-center border border-zinc-800 bg-zinc-900/20 rounded-sm hud-border cursor-default">
+                        <h1 className="font-bold text-xs text-fg-hi truncate leading-tight mb-0.5 font-tech uppercase tracking-wide">{activeBook.title}</h1>
                         <p className="text-[9px] text-zinc-500 truncate font-mono uppercase">{activeBook.author}</p>
                     </div>
                 </div>
@@ -7878,6 +8008,7 @@ const App: React.FC = () => {
                             </div>
                         </button>
                         <button
+                            style={item.book.id === GUIDE_BOOK_ID ? { display: 'none' } : undefined}
                             onClick={(e) => { e.stopPropagation(); handleDeleteBook(item.book.id); }}
                             className="p-1.5 text-zinc-500 hover:text-neon-red opacity-0 group-hover:opacity-100 transition-all shrink-0 active:scale-90"
                             title="Delete"
@@ -7898,7 +8029,7 @@ const App: React.FC = () => {
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="SEARCH_FULLTEXT"
-                      className={`w-full bg-zinc-900/60 border ${searchActive ? 'border-neon-cyan' : 'border-zinc-800'} focus:border-neon-cyan rounded-sm pl-7 pr-7 h-[34px] md:h-[42px] text-[9px] md:text-[11px] font-mono text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus-visible:shadow-none tracking-wide`}
+                      className={`w-full bg-void-1/60 border ${searchActive ? 'border-neon-cyan' : 'border-zinc-800'} focus:border-neon-cyan rounded-sm pl-7 pr-7 h-[34px] md:h-[42px] text-[9px] md:text-[11px] font-mono text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus-visible:shadow-none tracking-wide`}
                     />
                     {searchQuery && (
                       <button onClick={clearSearch} className="absolute right-2 text-zinc-600 hover:text-neon-red transition-colors" title="Clear search">
@@ -7911,7 +8042,7 @@ const App: React.FC = () => {
                     shifts) + a list CAPPED to ~3 items (max-h ≈ 3×64px), still scrollable for the rest, so it
                     never eats the catalogue's space. */}
                 {searchActive && (
-                  <div className="shrink-0 border-b border-zinc-900/70 bg-black/20">
+                  <div className="shrink-0 border-b border-zinc-900/70 bg-void-0/20">
                     <div className="px-4 h-[21px] flex items-center text-[8px] font-mono uppercase tracking-widest text-zinc-600">
                       <span>{isIndexing ? 'INDEXING…' : `${searchResults.length} MATCH${searchResults.length === 1 ? '' : 'ES'}`}</span>
                     </div>
@@ -7990,7 +8121,7 @@ const App: React.FC = () => {
                                     </span>
                                 )}
                                 <div className="min-w-0 flex-1 text-left">
-                                    <p className={`font-medium truncate font-tech uppercase tracking-tight text-xs ${activeChapterId === chapter.id ? 'text-white' : (isPart ? 'text-zinc-300' : 'text-zinc-500')}`}>
+                                    <p className={`font-medium truncate font-tech uppercase tracking-tight text-xs ${activeChapterId === chapter.id ? 'text-fg-hi' : (isPart ? 'text-zinc-300' : 'text-zinc-500')}`}>
                                         {chapter.title}
                                     </p>
                                 </div>
@@ -8013,7 +8144,7 @@ const App: React.FC = () => {
              </div>
           )}
         </div>
-        <div className="p-0 border-t border-zinc-900 bg-black flex flex-col shrink-0">
+        <div className="p-0 border-t border-zinc-900 bg-[color:var(--sidebar-foot)] flex flex-col shrink-0">
           <button
             onClick={() => setIsSettingsOpen(true)}
             className="w-full flex items-center gap-3 px-4 h-11 hover:bg-zinc-900 text-zinc-500 hover:text-neon-cyan transition-colors text-[10px] font-bold font-tech uppercase tracking-widest"
@@ -8040,7 +8171,7 @@ const App: React.FC = () => {
           </button>
           <button
             onClick={() => setIsAccountOpen(true)}
-            className={`w-full flex items-center gap-3 px-4 h-11 hover:bg-zinc-900 transition-colors text-[10px] font-bold font-tech uppercase tracking-widest ${currentUser ? 'text-neon-cyan hover:text-white' : 'text-zinc-500 hover:text-neon-cyan'}`}
+            className={`w-full flex items-center gap-3 px-4 h-11 hover:bg-zinc-900 transition-colors text-[10px] font-bold font-tech uppercase tracking-widest ${currentUser ? 'text-neon-cyan hover:text-fg-hi' : 'text-zinc-500 hover:text-neon-cyan'}`}
           >
             <UserIcon size={14} />
             <span>MY_ACCOUNT</span>
@@ -8048,7 +8179,7 @@ const App: React.FC = () => {
               <span className={`text-[8px] px-1.5 py-0.5 rounded border ${
                 genMode === 'premium' ? 'border-neon-cyan/30 text-neon-cyan' : 'border-zinc-700 text-zinc-500'
               }`}>
-                {genMode === 'premium' ? 'PREMIUM' : 'BALANCED'}
+                {genMode === 'premium' ? 'ULTRA' : 'BALANCED'}
               </span>
               {userTier && userTier.tier !== 'free' && (
                 <span className="text-[8px] font-bold tracking-widest text-neon-cyan">
@@ -8061,12 +8192,12 @@ const App: React.FC = () => {
       </aside>
 
       <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col min-w-0 relative bg-transparent z-10 text-left">
-        <header className="border-b border-zinc-900 bg-black/90 backdrop-blur-md sticky top-0 z-30 shrink-0">
+        <header className="border-b border-zinc-900 bg-void-0/90 backdrop-blur-md sticky top-0 z-30 shrink-0">
           <div className="h-12 md:h-14 flex items-center justify-between px-2 md:px-4 gap-2">
             <div className="flex items-center gap-1.5 md:gap-4 min-w-0 shrink">
               <button aria-label={isSidebarOpen ? "Close menu" : "Open menu"} onClick={() => setSidebarOpen(!isSidebarOpen)} className="relative flex items-center !min-h-0 text-zinc-500 hover:text-neon-cyan transition-colors shrink-0">
                 {isSidebarOpen ? <X size={18} /> : <Menu size={18} />}
-                {notifUnread > 0 && !isSidebarOpen && <span className="absolute bottom-0 -right-0.5 w-2 h-2 rounded-full bg-neon-cyan ring-2 ring-black" aria-hidden />}
+                {notifUnread > 0 && !isSidebarOpen && <span className="absolute bottom-0 -right-0.5 w-2 h-2 rounded-full bg-neon-cyan ring-2 ring-void-0" aria-hidden />}
               </button>
               <div className="h-4 w-[1px] bg-zinc-800 shrink-0 hidden md:block"></div>
               {activeChapterId ? (
@@ -8125,7 +8256,7 @@ const App: React.FC = () => {
                   onClick={() => { switchTab(tab.id as Tab); }}
                   className={`flex items-center justify-center gap-2 w-[120px] py-1.5 transition-all active:scale-[0.97] text-[9px] font-bold uppercase tracking-wider font-tech ${
                     activeTab === tab.id
-                      ? 'bg-neon-cyan/10 text-neon-cyan shadow-[0_0_10px_rgba(0,243,255,0.1)]'
+                      ? 'bg-neon-cyan/10 text-neon-cyan shadow-[0_0_10px_rgb(var(--neon-cyan-rgb)/0.1)]'
                       : 'text-zinc-600 hover:text-zinc-300 hover:bg-zinc-900'
                   }`}
                 >

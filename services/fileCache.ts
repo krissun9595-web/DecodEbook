@@ -26,7 +26,7 @@ function openDB(): Promise<IDBDatabase> {
 // unbounded (audio/video/images/translations) until the browser quota is hit and
 // writes start failing silently. enforceCacheBudget() is called fire-and-forget
 // after each saveFile, mirroring how pronunciationAudio.ts self-trims.
-const MAX_CACHE_BYTES = 1_000_000_000; // 1 GB soft cap
+export const MAX_CACHE_BYTES = 1_000_000_000; // 1 GB soft cap (LRU-evicted; not tier-gated)
 const EVICT_TO_BYTES  =   800_000_000; // low-water mark after an eviction pass
 // NEVER evict these — losing them forces a full re-extraction / re-upload, or (for figures)
 // silently blanks images the reader can't re-derive on demand. Extracted figures and

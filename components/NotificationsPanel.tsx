@@ -21,12 +21,12 @@ export function NotificationsPanel({ isOpen, onClose, onChange }: { isOpen: bool
   const hasUnread = rows.some(r => !r.read);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="My Inbox" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fade-in font-sans" onClick={onClose}>
-      <div className="bg-void-1 border border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={e => e.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-label="My Inbox" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void-0/90 backdrop-blur-md animate-fade-in font-sans" onClick={onClose}>
+      <div className="bg-void-1 border-x border-b border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={e => e.stopPropagation()}>
         <div className="absolute top-0 left-0 w-full h-[2px] bg-gradient-to-r from-neon-cyan to-neon-red"></div>
 
         <div className="px-5 md:px-6 py-[14px] md:py-[19px] border-b border-zinc-800 flex items-center justify-between shrink-0">
-          <h2 className="text-xl font-black text-white uppercase tracking-widest font-mono">My_Inbox</h2>
+          <h2 className="text-xl font-black text-fg-hi uppercase tracking-widest font-mono">My_Inbox</h2>
           <div className="flex items-center gap-3">
             {hasUnread && (
               <button

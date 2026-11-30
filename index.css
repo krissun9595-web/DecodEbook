@@ -15,7 +15,7 @@
     /* App-wide INITIATE/toolbar bar height: pinned to 40px (mobile) / 50px (desktop) so every
        module's toolbar matches the minimized player bar. overflow-hidden keeps it exactly that
        height; the 28px controls (.btn-action, .select-group, round buttons) fit with room. */
-    @apply bg-zinc-950/80 h-[42px] md:h-[50px] overflow-hidden p-1.5 md:p-2 rounded-lg border border-cyan-900/40 shadow-glow-ambient;
+    @apply bg-void-1/80 h-[42px] md:h-[50px] overflow-hidden p-1.5 md:p-2 rounded-lg border border-cyan-900/40 shadow-glow-ambient;
   }
   /* Content card/panel surface (zinc counterpart to .hud-panel) — player/visualizer
      containers, file rows, module content panels. Radius stays inline (sm chips vs lg cards). */
@@ -35,10 +35,11 @@
     min-height: 0 !important;
   }
   .btn-go {
-    @apply bg-neon-cyan text-black hover:bg-[#00c2cc] shadow-glow-sm;
+    @apply bg-neon-cyan hover:brightness-110 shadow-glow-sm;
+    color: var(--on-accent); /* themed: black on cyber's cyan, white on paper's blue, … */
   }
   .btn-stop {
-    @apply bg-neon-red text-white hover:bg-rose-600;
+    @apply bg-neon-red text-white hover:brightness-110; /* themed red; hover was literal rose-600 */
   }
   /* Inline selector cluster (voice / tone / style / language). */
   .select-group {
@@ -46,7 +47,7 @@
        round player buttons — so a toolbar's native-select cluster does NOT make its FRAME
        (border-box) taller than the player module's frame. Both frames then = border + bar
        padding + 28px control. px-only: the fixed height vertically centers the selects. */
-    @apply flex items-center gap-1 md:gap-1.5 h-7 md:h-8 bg-black/50 px-1 rounded-sm border border-zinc-800;
+    @apply flex items-center gap-1 md:gap-1.5 h-7 md:h-8 bg-void-0/50 px-1 rounded-sm border border-zinc-800;
   }
   /* Root-cause fix for uneven module dropdowns: a native <select> sizes to its
      longest option and ignores the CSS width (and, as a flex child, min-width:auto
@@ -63,7 +64,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     padding-right: 14px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2300f3ff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-image: var(--chevron); /* themed accent-colored dropdown chevron */
     background-repeat: no-repeat;
     background-position: right 1px center;
   }
@@ -75,14 +76,35 @@
    `text-neon-cyan`, `shadow-glow-cyan`, etc. Raw CSS (effect components,
    scrollbar, scanlines) reads the CSS vars below.
    =========================================================================== */
-:root {
-  /* neon accents */
+/* ===========================================================================
+   INTERFACE THEMES — cyber (default) / paper / sepia / midnight, selected via
+   <html data-theme="...">. Tailwind tokens read the *-rgb triplets; raw CSS
+   (effects, scrollbar, chevron) reads the hex vars. The neon-* slots are the
+   theme's 7 highlight hues in FIXED order (cyan=1, emerald=2, red=3, amber=4,
+   violet=5, pink=6, yellow=7). Fixed semantic colors (player-title/STOP/error
+   red, warning amber, success green) bind to these THEME tokens — they never
+   follow the user's Highlight_Hue selection.
+   =========================================================================== */
+:root, [data-theme='cyber'] {
+  --slot-green: #34d399;
+  --sidebar-foot: #020202;
+  /* neon accents (hex, raw-CSS consumers) */
   --neon-cyan: #00f3ff;
   --neon-red: #ff003c;
   --neon-pink: #ff4fd8;
   --neon-violet: #a78bfa;
   --neon-amber: #fbbf24;
   --neon-yellow: #FCEE0A;
+  /* rgb triplets (Tailwind <alpha-value>) */
+  --neon-cyan-rgb: 0 243 255;
+  --neon-red-rgb: 255 0 60;
+  --neon-pink-rgb: 255 79 216;
+  --neon-violet-rgb: 167 139 250;
+  --neon-amber-rgb: 251 191 36;
+  --neon-yellow-rgb: 252 238 10;
+  --slot-green-rgb: 52 211 153;   /* emerald-400 (slot 2) */
+  --slot-green5-rgb: 16 185 129;  /* emerald-500 */
+  --slot-amber5-rgb: 245 158 11;  /* amber-500 */
 
   /* backgrounds (0 = deepest) */
   --bg-dark: #050505; /* legacy alias kept for existing references */
@@ -90,20 +112,127 @@
   --void-1: #050505;
   --void-2: #0a0a0c;
   --surface: #0a0a0c;
+  --void-0-rgb: 2 2 2;
+  --void-1-rgb: 5 5 5;
+  --void-2-rgb: 10 10 12;
+  --surface-rgb: 10 10 12;
 
   /* foreground text */
   --fg-hi: #f4f4f5;
   --fg-mid: #a1a1aa;
   --fg-dim: #8b8b95;
+  --fg-hi-rgb: 244 244 245;
+  --fg-mid-rgb: 161 161 170;
+  --fg-dim-rgb: 139 139 149;
+
+  /* neutral (zinc) scale — Tailwind defaults */
+  --z-50-rgb: 250 250 250; --z-100-rgb: 244 244 245; --z-200-rgb: 228 228 231;
+  --z-300-rgb: 212 212 216; --z-400-rgb: 161 161 170; --z-500-rgb: 118 118 127;
+  --z-600-rgb: 82 82 91; --z-700-rgb: 63 63 70; --z-800-rgb: 39 39 42;
+  --z-900-rgb: 24 24 27; --z-950-rgb: 9 9 11;
 
   /* hud edge */
-  --edge: rgba(0, 243, 255, 0.15);
+  --edge: rgb(var(--neon-cyan-rgb) / 0.15);
+  --on-accent: #000000; /* text sitting ON the accent (INITIATE button etc.) */
+  --scroll-track: #000;
+  --scroll-thumb: #333;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2300f3ff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ── PAPER — Apple-clean bright light: white bg, pure-black text, iOS HIG accessible palette ── */
+[data-theme='paper'] {
+  --slot-green: #248A3D;
+  --sidebar-foot: #F2F2F7;
+  --neon-cyan: #0040DD; --neon-red: #D70015; --neon-pink: #D30F45;
+  --neon-violet: #8944AB; --neon-amber: #C93400; --neon-yellow: #B25000;
+  --neon-cyan-rgb: 0 64 221; --neon-red-rgb: 215 0 21; --neon-pink-rgb: 211 15 69;
+  --neon-violet-rgb: 137 68 171; --neon-amber-rgb: 201 52 0; --neon-yellow-rgb: 178 80 0;
+  --slot-green-rgb: 36 138 61; --slot-green5-rgb: 36 138 61; --slot-amber5-rgb: 201 52 0;
+
+  --bg-dark: #FBFBFD;
+  --void-0: #FBFBFD; --void-1: #FBFBFD; --void-2: #FFFFFF; --surface: #FFFFFF;
+  --void-0-rgb: 251 251 253; --void-1-rgb: 251 251 253; --void-2-rgb: 255 255 255; --surface-rgb: 255 255 255;
+
+  --fg-hi: #000000; --fg-mid: #3C3C43; --fg-dim: #6E6E73;
+  --fg-hi-rgb: 0 0 0; --fg-mid-rgb: 60 60 67; --fg-dim-rgb: 110 110 115;
+
+  /* inverted neutral scale (Apple grays): former bright text → dark; former dark panels → light */
+  --z-50-rgb: 10 10 10; --z-100-rgb: 26 26 28; --z-200-rgb: 44 44 46;
+  --z-300-rgb: 58 58 60; --z-400-rgb: 72 72 74; --z-500-rgb: 99 99 102;
+  --z-600-rgb: 110 110 115; --z-700-rgb: 209 209 214; --z-800-rgb: 226 226 231;
+  --z-900-rgb: 242 242 247; --z-950-rgb: 255 255 255;
+
+  --edge: rgba(0, 64, 221, 0.18);
+  --on-accent: #FFFFFF;
+  --scroll-track: #F2F2F7;
+  --scroll-thumb: #C7C7CC;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%230040DD' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ── SEPIA — vintage old-book parchment: warm bg, book-ink palette ── */
+[data-theme='sepia'] {
+  --slot-green: #556B2F;
+  --sidebar-foot: #EBE1C9;
+  --neon-cyan: #1D4E5F; --neon-red: #8C2F39; --neon-pink: #A14D5A;
+  --neon-violet: #5E3A60; --neon-amber: #A0522D; --neon-yellow: #8A6D1F;
+  --neon-cyan-rgb: 29 78 95; --neon-red-rgb: 140 47 57; --neon-pink-rgb: 161 77 90;
+  --neon-violet-rgb: 94 58 96; --neon-amber-rgb: 160 82 45; --neon-yellow-rgb: 138 109 31;
+  --slot-green-rgb: 85 107 47; --slot-green5-rgb: 85 107 47; --slot-amber5-rgb: 160 82 45;
+
+  --bg-dark: #F8F1DF;
+  --void-0: #F8F1DF; --void-1: #F8F1DF; --void-2: #FBF5E6; --surface: #FBF5E6;
+  --void-0-rgb: 248 241 223; --void-1-rgb: 248 241 223; --void-2-rgb: 251 245 230; --surface-rgb: 251 245 230;
+
+  --fg-hi: #241B10; --fg-mid: #5C4A30; --fg-dim: #7A6A50;
+  --fg-hi-rgb: 36 27 16; --fg-mid-rgb: 92 74 48; --fg-dim-rgb: 122 106 80;
+
+  /* warm inverted neutral scale */
+  --z-50-rgb: 36 27 16; --z-100-rgb: 46 36 22; --z-200-rgb: 59 47 30;
+  --z-300-rgb: 71 56 39; --z-400-rgb: 86 69 49; --z-500-rgb: 110 90 64;
+  --z-600-rgb: 122 106 80; --z-700-rgb: 217 203 164; --z-800-rgb: 230 217 184;
+  --z-900-rgb: 239 229 204; --z-950-rgb: 251 245 230;
+
+  --edge: rgba(29, 78, 95, 0.22);
+  --on-accent: #F7F0DF;
+  --scroll-track: #EBE1C9;
+  --scroll-thumb: #C9BA93;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%231D4E5F' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* ── MIDNIGHT — soft slate dark: CYBER hues one notch softer, no pure black ── */
+[data-theme='midnight'] {
+  --slot-green: #34D399;
+  --sidebar-foot: #0F172A;
+  --neon-cyan: #38BDF8; --neon-red: #FB7185; --neon-pink: #F472B6;
+  --neon-violet: #A78BFA; --neon-amber: #FBBF24; --neon-yellow: #FDE047;
+  --neon-cyan-rgb: 56 189 248; --neon-red-rgb: 251 113 133; --neon-pink-rgb: 244 114 182;
+  --neon-violet-rgb: 167 139 250; --neon-amber-rgb: 251 191 36; --neon-yellow-rgb: 253 224 71;
+  --slot-green-rgb: 52 211 153; --slot-green5-rgb: 16 185 129; --slot-amber5-rgb: 245 158 11;
+
+  --bg-dark: #16202F;
+  --void-0: #16202F; --void-1: #16202F; --void-2: #1E293B; --surface: #1E293B;
+  --void-0-rgb: 22 32 47; --void-1-rgb: 22 32 47; --void-2-rgb: 30 41 59; --surface-rgb: 30 41 59;
+
+  --fg-hi: #E2E8F0; --fg-mid: #94A3B8; --fg-dim: #7D8CA3;
+  --fg-hi-rgb: 226 232 240; --fg-mid-rgb: 148 163 184; --fg-dim-rgb: 125 140 163;
+
+  /* slate neutral scale */
+  --z-50-rgb: 248 250 252; --z-100-rgb: 241 245 249; --z-200-rgb: 226 232 240;
+  --z-300-rgb: 203 213 225; --z-400-rgb: 148 163 184; --z-500-rgb: 125 142 166;
+  --z-600-rgb: 71 85 105; --z-700-rgb: 51 65 85; --z-800-rgb: 42 56 78;
+  --z-900-rgb: 30 41 59; --z-950-rgb: 15 23 42;
+
+  --edge: rgba(56, 189, 248, 0.15);
+  --on-accent: #0F172A;
+  --scroll-track: #0F172A;
+  --scroll-thumb: #334155;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2338BDF8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
 body {
   font-family: 'Inter', sans-serif;
   background-color: var(--bg-dark);
-  color: #e4e4e7;
+  color: var(--fg-mid);
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
@@ -134,10 +263,10 @@ body {
   height: 4px;
 }
 ::-webkit-scrollbar-track {
-  background: #000;
+  background: var(--scroll-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: #333;
+  background: var(--scroll-thumb);
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--neon-cyan);
@@ -149,7 +278,7 @@ body {
 @supports not selector(::-webkit-scrollbar) {
   html {
     scrollbar-width: thin;
-    scrollbar-color: #333 #000;
+    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
   }
 }
 
@@ -173,17 +302,54 @@ body {
   opacity: 0.3;
 }
 
-/* Subtle Grid Background */
+/* Subtle Grid Background — per-theme READER TEXTURE.
+   cyber = the original cyan-slate grid; paper = Apple-clean micro grain;
+   sepia = aged-parchment blotches + foxing + vignette (pure gradients, no
+   noise → no line artifacts); midnight = sparse starfield + faint nebula. */
 .bg-grid {
   background-size: 40px 40px;
   background-image: linear-gradient(to right, rgba(30, 41, 59, 0.3) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(30, 41, 59, 0.3) 1px, transparent 1px);
 }
+[data-theme='paper'] .bg-grid {
+  background-size: 140px 140px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)' opacity='0.03'/%3E%3C/svg%3E");
+}
+[data-theme='sepia'] .bg-grid {
+  background-size: auto, auto, auto, auto, auto, 430px 430px, 430px 430px, 430px 430px, 430px 430px;
+  background-image:
+    radial-gradient(ellipse 120% 100% at 50% 45%, transparent 46%, rgba(112, 80, 36, 0.08) 100%),
+    radial-gradient(ellipse 48% 36% at 15% 12%, rgba(139, 106, 52, 0.07), transparent 62%),
+    radial-gradient(ellipse 52% 44% at 86% 74%, rgba(126, 92, 44, 0.06), transparent 60%),
+    radial-gradient(ellipse 30% 24% at 60% 18%, rgba(146, 110, 56, 0.05), transparent 65%),
+    radial-gradient(ellipse 36% 30% at 28% 85%, rgba(133, 98, 48, 0.06), transparent 62%),
+    radial-gradient(3px 2.4px at 56px 88px, rgba(128, 82, 36, 0.22), transparent),
+    radial-gradient(2px 2px at 300px 42px, rgba(128, 82, 36, 0.08), transparent),
+    radial-gradient(2.6px 2.2px at 180px 300px, rgba(120, 76, 32, 0.19), transparent),
+    radial-gradient(2px 1.8px at 384px 212px, rgba(128, 82, 36, 0.06), transparent);
+}
+[data-theme='midnight'] .bg-grid {
+  background-size: auto, 260px 260px, 260px 260px, 260px 260px, 260px 260px, 260px 260px, 260px 260px, 260px 260px;
+  background-image:
+    radial-gradient(ellipse 70% 45% at 78% -8%, rgba(56, 189, 248, 0.09), transparent 62%),
+    radial-gradient(1.4px 1.4px at 18px 32px, rgba(226, 232, 240, 0.7), transparent),
+    radial-gradient(1px 1px at 92px 118px, rgba(226, 232, 240, 0.5), transparent),
+    radial-gradient(1.6px 1.6px at 156px 58px, rgba(165, 243, 252, 0.6), transparent),
+    radial-gradient(1px 1px at 204px 166px, rgba(226, 232, 240, 0.42), transparent),
+    radial-gradient(1.1px 1.1px at 58px 200px, rgba(226, 232, 240, 0.55), transparent),
+    radial-gradient(1.4px 1.4px at 130px 232px, rgba(167, 139, 250, 0.45), transparent),
+    radial-gradient(1px 1px at 236px 84px, rgba(226, 232, 240, 0.4), transparent);
+}
+/* CRT scanlines are a cyber/midnight-only vibe — on light paper they read as banding. */
+[data-theme='paper'] .scanlines,
+[data-theme='sepia'] .scanlines {
+  display: none;
+}
 
 /* HUD Corner Borders */
 .hud-border {
   position: relative;
-  border: 1px solid rgba(0, 243, 255, 0.1);
+  border: 1px solid var(--edge); /* themed accent edge (was hardcoded cyan) */
 }
 .hud-border::before {
   content: '';
@@ -295,7 +461,7 @@ body {
 :where(a, button, input, select, textarea, summary, [role='button'], [role='tab'], [role='link'], [tabindex]:not([tabindex='-1'])):focus-visible {
   outline: 2px solid var(--neon-cyan);
   outline-offset: 2px;
-  box-shadow: 0 0 0 2px rgba(0, 243, 255, 0.35);
+  box-shadow: 0 0 0 2px rgb(var(--neon-cyan-rgb) / 0.35);
   border-radius: 2px;
 }
 
@@ -389,13 +555,13 @@ input:-webkit-autofill:active {
 }
 .db-hacker-loader .loader-text { text-align: center; margin-bottom: 1em; }
 .db-hacker-loader .text-glitch {
-  color: #00f3ff;
+  color: var(--neon-cyan);
   font-family: 'Share Tech Mono', monospace;
   font-size: 1.5em;
   letter-spacing: 0.15em;
   position: relative;
   display: inline-block;
-  text-shadow: 0 0 0.4em rgba(0, 243, 255, 0.6);
+  text-shadow: 0 0 0.4em rgb(var(--neon-cyan-rgb) / 0.6);
 }
 .db-hacker-loader .text-glitch::before,
 .db-hacker-loader .text-glitch::after {
@@ -415,7 +581,7 @@ input:-webkit-autofill:active {
 }
 .db-hacker-loader .text-glitch::after {
   left: 0.1em;
-  text-shadow: -0.1em 0 #00f3ff;
+  text-shadow: -0.1em 0 var(--neon-cyan);
   animation: db-glitch 2s infinite linear alternate-reverse;
 }
 .db-hacker-loader .loader-bar {
@@ -432,8 +598,8 @@ input:-webkit-autofill:active {
   left: 0;
   width: 0;
   height: 100%;
-  background-color: #00f3ff;
-  box-shadow: 0 0 0.6em rgba(0, 243, 255, 0.85);
+  background-color: var(--neon-cyan);
+  box-shadow: 0 0 0.6em rgb(var(--neon-cyan-rgb) / 0.85);
   animation: db-barfill 2s infinite ease-in-out;
 }
 /* Determinate mode: width driven by inline style (real progress); stop the
@@ -448,7 +614,7 @@ input:-webkit-autofill:active {
   left: 0;
   width: 100%;
   height: 100%;
-  background: linear-gradient(45deg, transparent, rgba(0, 243, 255, 0.22), transparent);
+  background: linear-gradient(45deg, transparent, rgb(var(--neon-cyan-rgb) / 0.22), transparent);
   background-size: 200% 200%;
   animation: db-barglitch 2s infinite linear;
 }
@@ -464,10 +630,10 @@ input:-webkit-autofill:active {
   position: absolute;
   width: 0.2em;
   height: 0.2em;
-  background-color: #00f3ff;
+  background-color: var(--neon-cyan);
   border-radius: 50%;
   opacity: 0;
-  box-shadow: 0 0 0.4em rgba(0, 243, 255, 0.9);
+  box-shadow: 0 0 0.4em rgb(var(--neon-cyan-rgb) / 0.9);
   animation: db-particle 2s infinite linear;
 }
 .db-hacker-loader .particle:nth-child(1) { top: 10%; left: 10%; animation-delay: 0s; }
@@ -519,8 +685,8 @@ input:-webkit-autofill:active {
 .db-scroll-wrap { font-size: clamp(9px, 2.4vw, 15px); }
 .db-scroll-loader {
   --main-size: 3.5em;
-  --text-color: #00f3ff;
-  --shine-color: rgba(0, 243, 255, 0.35);
+  --text-color: var(--neon-cyan);
+  --shine-color: rgb(var(--neon-cyan-rgb) / 0.35);
   --shadow-color: #0a4f57;
   display: flex;
   justify-content: center;
@@ -626,7 +792,7 @@ input:-webkit-autofill:active {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #00f3ff;
+  color: var(--neon-cyan);
   font-family: 'Share Tech Mono', monospace;
   font-size: 22px;
   text-align: center;
@@ -652,7 +818,7 @@ input:-webkit-autofill:active {
   right: 0;
   bottom: 0;
   pointer-events: none;
-  background: radial-gradient(circle, rgba(0, 243, 255, 0.12) 0%, transparent 70%);
+  background: radial-gradient(circle, rgb(var(--neon-cyan-rgb) / 0.12) 0%, transparent 70%);
   animation: db-matrix-pulse 2s infinite;
 }
 @keyframes db-matrix-fall {
@@ -683,7 +849,7 @@ input:-webkit-autofill:active {
   height: 3px;
   border-radius: 50%;
   background: #00f3ff;
-  box-shadow: 0 0 6px rgba(0, 243, 255, 0.85);
+  box-shadow: 0 0 6px rgb(var(--neon-cyan-rgb) / 0.85);
   opacity: 0;
   animation: db-pf-jump 2.6s infinite ease-in-out;
 }
@@ -722,7 +888,7 @@ input:-webkit-autofill:active {
   width: 22%;
   height: 150%;
   background: #00f3ff;
-  box-shadow: 0 0 8px rgba(0, 243, 255, 0.7);
+  box-shadow: 0 0 8px rgb(var(--neon-cyan-rgb) / 0.7);
   transform: rotate(calc(var(--rotation) * 1deg)) translate(0, calc(var(--translation) * 1%));
   animation: db-spinner-fzua35 1s calc(var(--delay) * 1s) infinite ease;
 }
@@ -748,13 +914,13 @@ input:-webkit-autofill:active {
 /* Typewriter GENERATING text (neon cyan, Share Tech Mono). */
 .db-gen-text {
   font-family: 'Share Tech Mono', monospace;
-  color: #00f3ff;
+  color: var(--neon-cyan);
   font-size: clamp(10px, 2.8vw, 14px);
   letter-spacing: 0.3em;
   text-transform: uppercase;
-  text-shadow: 0 0 10px rgba(0, 243, 255, 0.5);
+  text-shadow: 0 0 10px rgb(var(--neon-cyan-rgb) / 0.5);
 }
-.db-gen-text .text-type__cursor { color: #00f3ff; }
+.db-gen-text .text-type__cursor { color: var(--neon-cyan); }
 
 /* --- Breathing `>_` brand mark (upload interface + VISUAL_CORE loader) --- */
 .db-breathe {
@@ -770,8 +936,130 @@ input:-webkit-autofill:active {
 /* "Generating" label under the breathing mark (VISUAL_CORE). */
 .db-gen-label {
   font-family: 'Share Tech Mono', monospace;
-  color: #00f3ff;
+  color: var(--neon-cyan);
   font-size: clamp(11px, 3vw, 15px);
   letter-spacing: 0.3em;
-  text-shadow: 0 0 10px rgba(0, 243, 255, 0.5);
+  text-shadow: 0 0 10px rgb(var(--neon-cyan-rgb) / 0.5);
 }
+
+/* ===========================================================================
+   LIGHT-THEME GLOW NEUTRALIZER — per the design system ("glow is a seasoning"),
+   neon box-shadow glows read as colored halos on paper/sepia. On light themes
+   EVERY shadow-glow-* utility degrades to a soft neutral elevation shadow, and
+   glow text-shadows are cleared. One rule — no per-component chasing.
+   =========================================================================== */
+[data-theme='paper'] [class*='shadow-glow'],
+[data-theme='sepia'] [class*='shadow-glow'] {
+  box-shadow: 0 1px 6px rgb(0 0 0 / 0.14) !important;
+}
+
+/* Themed icon-core glow (AI assistant launcher) + FILTER-glow neutralizer: the light-theme
+   rule above only covers box-shadows; drop-shadow() filters (text/icon glows) are killed here. */
+.glow-core { filter: drop-shadow(0 0 5px rgb(var(--neon-cyan-rgb) / 1)); }
+[data-theme='paper'] .glow-core, [data-theme='sepia'] .glow-core,
+[data-theme='paper'] .drop-shadow-glow-red, [data-theme='sepia'] .drop-shadow-glow-red {
+  filter: none !important;
+}
+[data-theme='paper'] .ai-crt, [data-theme='sepia'] .ai-crt { display: none; } /* CRT stripes are a dark-theme garnish */
+/* Light themes: large panel drop-shadows read as dark gradient bands in the (now-uniform) gaps. */
+[data-theme='paper'] .shadow-2xl, [data-theme='sepia'] .shadow-2xl,
+[data-theme='paper'] .shadow-xl, [data-theme='sepia'] .shadow-xl {
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08) !important;
+}
+
+/* Reading-surface texture (paper/sepia only — dark themes keep the content area calm).
+   Subtle variants: micro grain (+foxing for sepia); the heavy blotches/vignette stay OFF the text. */
+[data-theme='paper'] [data-reader-zone] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)' opacity='0.03'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+[data-theme='sepia'] [data-reader-zone] {
+  background-image:
+    radial-gradient(3px 2.4px at 56px 88px, rgba(128, 82, 36, 0.14), transparent),
+    radial-gradient(2px 2px at 300px 42px, rgba(128, 82, 36, 0.11), transparent),
+    radial-gradient(2.6px 2.2px at 180px 300px, rgba(120, 76, 32, 0.12), transparent),
+    radial-gradient(2px 1.8px at 384px 212px, rgba(128, 82, 36, 0.10), transparent),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)' opacity='0.035'/%3E%3C/svg%3E");
+  background-size: 430px 430px, 430px 430px, 430px 430px, 430px 430px, 140px 140px;
+}
+
+/* ── TEXTURE KILL-SWITCH (temporary, for color comparison): all themes incl. cyber grid ── */
+.bg-grid, [data-theme='paper'] .bg-grid, [data-theme='sepia'] .bg-grid, [data-theme='midnight'] .bg-grid {
+  background-image: none !important; /* chrome textures OFF (texture lives on the share card + reader zone only) */
+}
+
+/* ── Upload screen texture (page-scoped, per theme) ── */
+.upload-screen { /* cyber: the original grid */
+  background-size: 40px 40px;
+  background-image: linear-gradient(to right, rgba(30, 41, 59, 0.3) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(30, 41, 59, 0.3) 1px, transparent 1px);
+}
+[data-theme='paper'] .upload-screen { /* linen weave — stochastic warp/weft via dual stretched turbulence */
+  background-size: 220px 220px, 220px 220px;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='h'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.5' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23h)' opacity='0.055'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.5 0.012' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23v)' opacity='0.045'/%3E%3C/svg%3E");
+}
+
+
+[data-theme='sepia'] .upload-screen { /* parchment mottle + vignette */
+  background-size: auto, auto, auto, auto, auto;
+  background-image:
+    radial-gradient(ellipse 120% 100% at 50% 45%, transparent 46%, rgba(112, 80, 36, 0.2) 100%),
+    radial-gradient(ellipse 48% 36% at 15% 12%, rgba(139, 106, 52, 0.15), transparent 62%),
+    radial-gradient(ellipse 52% 44% at 86% 74%, rgba(126, 92, 44, 0.13), transparent 60%),
+    radial-gradient(ellipse 30% 24% at 60% 18%, rgba(146, 110, 56, 0.1), transparent 65%),
+    radial-gradient(ellipse 36% 30% at 28% 85%, rgba(133, 98, 48, 0.12), transparent 62%);
+}
+[data-theme='midnight'] .upload-screen { /* starfield */
+  background-size: auto, 260px 260px, 260px 260px, 260px 260px, 260px 260px, 260px 260px;
+  background-image:
+    radial-gradient(ellipse 70% 45% at 78% -8%, rgba(56, 189, 248, 0.08), transparent 62%),
+    radial-gradient(1.4px 1.4px at 18px 32px, rgba(226, 232, 240, 0.7), transparent),
+    radial-gradient(1px 1px at 92px 118px, rgba(226, 232, 240, 0.5), transparent),
+    radial-gradient(1.6px 1.6px at 156px 58px, rgba(165, 243, 252, 0.6), transparent),
+    radial-gradient(1.1px 1.1px at 58px 200px, rgba(226, 232, 240, 0.55), transparent),
+    radial-gradient(1.4px 1.4px at 130px 232px, rgba(167, 139, 250, 0.45), transparent);
+}
+
+/* ── Texture chip — small brand surfaces (sidebar book-info card). Each theme gets a
+   soft small-tile echo of its page texture, quiet enough to sit under text. ── */
+.texture-chip { /* cyber: micro-grid */
+  background-size: 10px 10px;
+  background-image: linear-gradient(to right, rgba(30, 41, 59, 0.5) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(30, 41, 59, 0.5) 1px, transparent 1px);
+}
+[data-theme='paper'] .texture-chip {
+  background-size: 110px 110px, 110px 110px;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='h'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.5' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23h)' opacity='0.055'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.5 0.012' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23v)' opacity='0.045'/%3E%3C/svg%3E");
+}
+[data-theme='sepia'] .texture-chip {
+  background-size: auto; /* kill the cyber base rule's 10px tiling — blotches span the card */
+  background-image:
+    radial-gradient(ellipse 130% 160% at 50% 50%, transparent 52%, rgba(112, 80, 36, 0.13) 100%),
+    radial-gradient(ellipse 46% 90% at 16% 22%, rgba(139, 106, 52, 0.11), transparent 62%),
+    radial-gradient(ellipse 50% 95% at 85% 76%, rgba(126, 92, 44, 0.1), transparent 60%);
+}
+[data-theme='midnight'] .texture-chip {
+  background-size: auto, 130px 130px, 130px 130px, 130px 130px, 130px 130px, 130px 130px;
+  background-image:
+    radial-gradient(ellipse 80% 120% at 80% -10%, rgba(56, 189, 248, 0.06), transparent 62%),
+    radial-gradient(1.4px 1.4px at 9px 16px, rgba(226, 232, 240, 0.6), transparent),
+    radial-gradient(1px 1px at 46px 29px, rgba(226, 232, 240, 0.45), transparent),
+    radial-gradient(1.6px 1.6px at 78px 14px, rgba(165, 243, 252, 0.5), transparent),
+    radial-gradient(1.1px 1.1px at 29px 5px, rgba(226, 232, 240, 0.5), transparent),
+    radial-gradient(1.4px 1.4px at 65px 33px, rgba(167, 139, 250, 0.4), transparent);
+}
+
+
+/* Landing I — laptop lid opens on mount (hinge at bottom) */
+@keyframes laptop-lid-open { from { transform: rotateX(-86deg); } to { transform: rotateX(0deg); } }
+
+/* now-playing indicator — a cyber-red dot that beats (scale) and breathes (opacity + glow). */
+@keyframes db-nowplaying {
+  0%, 100% { transform: scale(1); opacity: 1; box-shadow: 0 0 6px rgb(var(--neon-red-rgb) / 0.9); }
+  50% { transform: scale(1.5); opacity: 0.5; box-shadow: 0 0 12px rgb(var(--neon-red-rgb) / 0.55); }
+}
+.animate-nowplaying { animation: db-nowplaying 1.3s ease-in-out infinite; }

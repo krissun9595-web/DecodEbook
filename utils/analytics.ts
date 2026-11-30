@@ -106,6 +106,78 @@ export function trackGeneration(params: {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Unified error telemetry (P0). Every user-visible failure should flow through
+// logError so the events table carries module + stage + precise error identity
+// (DOMExceptions often have an empty message but a precise name).
+// Patrol: event_type='error', event_action IN ('module_error','uncaught', upload_*).
+// ---------------------------------------------------------------------------
+
+export function describeError(err: unknown): { name: string; message: string; status?: string } {
+  if (typeof err === 'string') return { name: '', message: err };
+  if (err && typeof err === 'object') {
+    const e = err as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
+    const name = typeof e.name === 'string' && e.name !== 'Error' ? e.name : '';
+    const message = typeof e.message === 'string' ? e.message : '';
+    const rawStatus = (e.status ?? e.code);
+    const status = rawStatus !== undefined && rawStatus !== null ? String(rawStatus) : undefined;
+    if (name || message || status) return { name, message: message || '(no message)', status };
+  }
+  return { name: '', message: 'Unknown error' };
+}
+
+export function logError(module: string, stage: string, err: unknown, metadata: Record<string, any> = {}) {
+  const d = describeError(err);
+  trackEvent('error', 'module_error', {
+    module,
+    stage,
+    ...(d.name ? { name: d.name } : {}),
+    ...(d.status !== undefined ? { status: d.status } : {}),
+    message: d.message.slice(0, 500),
+    ...metadata,
+  });
+}
+
+// Global last-resort capture: uncaught exceptions + unhandled promise rejections.
+// Deduped per signature and capped per session so an error loop can't flood the
+// events table.
+const _seenUncaught = new Map<string, number>();
+let _uncaughtBudget = 20;
+function reportUncaught(kind: 'onerror' | 'unhandledrejection', err: unknown, extra: Record<string, any> = {}) {
+  try {
+    const d = describeError(err);
+    const stack = (err as any)?.stack;
+    const stackHead = typeof stack === 'string' ? stack.split('\n').slice(0, 3).join(' | ').slice(0, 300) : undefined;
+    const sig = `${d.name}|${d.message.slice(0, 120)}`;
+    const n = (_seenUncaught.get(sig) || 0) + 1;
+    _seenUncaught.set(sig, n);
+    if (n > 3 || _uncaughtBudget <= 0) return; // same error max 3x, 20 total per session
+    _uncaughtBudget--;
+    trackEvent('error', 'uncaught', {
+      kind,
+      ...(d.name ? { name: d.name } : {}),
+      ...(d.status !== undefined ? { status: d.status } : {}),
+      message: d.message.slice(0, 500),
+      ...(stackHead ? { stack: stackHead } : {}),
+      ...extra,
+    });
+  } catch { /* never let the error reporter throw */ }
+}
+
+let _globalCaptureInstalled = false;
+export function installGlobalErrorCapture() {
+  if (_globalCaptureInstalled || typeof window === 'undefined') return;
+  _globalCaptureInstalled = true;
+  window.addEventListener('error', (ev) => {
+    // Resource-load errors (img/script) surface here with no error object — skip those.
+    if (!ev.error && !ev.message) return;
+    reportUncaught('onerror', ev.error || ev.message, ev.filename ? { source: `${ev.filename}:${ev.lineno || 0}` } : {});
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    reportUncaught('unhandledrejection', ev.reason);
+  });
+}
+
 // Convenience helpers
 
 export function trackAuth(action: string, metadata: Record<string, any> = {}) {

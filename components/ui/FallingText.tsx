@@ -16,6 +16,7 @@ interface FallingTextProps {
   fontSize?: string;
   wordSpacing?: string;
   startDelayMs?: number;
+  centerBias?: boolean; // lateral velocity pulls pieces toward the horizontal center → symmetric pile
   style?: CSSProperties;
 }
 
@@ -32,6 +33,7 @@ export default function FallingText({
   fontSize = '1rem',
   wordSpacing = '2px',
   startDelayMs = 0,
+  centerBias = false,
   style,
 }: FallingTextProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -102,19 +104,39 @@ export default function FallingText({
     const ceiling = Bodies.rectangle(width / 2, -25, width, 50, boundaryOptions);
 
     const wordSpans = Array.from(textTarget.querySelectorAll<HTMLElement>('.falling-text-word'));
-    const wordBodies = wordSpans.map(elem => {
-      const rect = elem.getBoundingClientRect();
+    // Measure EVERY word BEFORE detaching any of them from the flow. Measuring and
+    // absolutising in one pass let the centered line re-center after each removal,
+    // so later words were measured progressively LEFT of their true position (the
+    // whole pile ended up compressed toward the line start).
+    const wordRects = wordSpans.map(elem => elem.getBoundingClientRect());
+    (window as any).__dbgFall = {
+      containerW: containerRect.width, containerH: containerRect.height,
+      containerLeft: containerRect.left,
+      targetW: textTarget.getBoundingClientRect().width,
+      whiteSpace: getComputedStyle(textTarget).whiteSpace,
+      fontSize: getComputedStyle(textTarget).fontSize,
+      first: { l: wordRects[0]?.left - containerRect.left, t: wordRects[0]?.top - containerRect.top },
+      last: { l: wordRects[wordRects.length-1]?.left - containerRect.left, t: wordRects[wordRects.length-1]?.top - containerRect.top },
+      n: wordRects.length, ts: Date.now(),
+    };
+    const wordBodies = wordSpans.map((elem, wordIndex) => {
+      const rect = wordRects[wordIndex];
       const x = rect.left - containerRect.left + rect.width / 2;
       const y = rect.top - containerRect.top + rect.height / 2;
       const body = Bodies.rectangle(x, y, rect.width, rect.height, {
         render: { fillStyle: 'transparent' },
-        restitution: 0.8,
+        restitution: centerBias ? 0.3 : 0.8,
         frictionAir: 0.012,
-        friction: 0.2,
+        friction: centerBias ? 0.4 : 0.2,
       });
 
-      Body.setVelocity(body, { x: (Math.random() - 0.5) * 4, y: 0 });
-      Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.05);
+      // centerBias = STRAIGHT drop: pieces land under their starting x, so a centered
+      // line yields a centered, evenly spread pile (converging velocities drifted the
+      // pile toward the lighter half of the sentence — momentum imbalance).
+      Body.setVelocity(body, centerBias
+        ? { x: 0, y: 0 }
+        : { x: (Math.random() - 0.5) * 4, y: 0 });
+      Body.setAngularVelocity(body, (Math.random() - 0.5) * (centerBias ? 0.01 : 0.05));
       elem.style.position = 'absolute';
       elem.style.left = `${x}px`;
       elem.style.top = `${y}px`;

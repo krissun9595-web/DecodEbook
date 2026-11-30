@@ -8,7 +8,7 @@ import { gateCost } from '../../services/pricing';
 // balance-aware: a user with SOME credits (just not enough for this action) sees
 // "Not enough credits" + what they have and what it needs — not a misleading
 // "Out of credits". Free users are steered to upgrade; pro users to buy a pack.
-export const CreditNotice: React.FC<{ tier: 'free' | 'pro'; action?: string; className?: string }> = ({ tier, action, className }) => {
+export const CreditNotice: React.FC<{ tier: 'free' | 'plus' | 'pro'; action?: string; className?: string }> = ({ tier, action, className }) => {
   const cached = getCachedTier();
   const available = cached ? getAvailableCredits(cached) : 0;
   const hasSome = available > 0 && available !== Infinity;
@@ -20,7 +20,7 @@ export const CreditNotice: React.FC<{ tier: 'free' | 'pro'; action?: string; cla
   // Non-breaking space binds "keep generating." so "generating." never orphans
   // onto its own line.
   const cta = tier === 'free'
-    ? 'Upgrade to Pro to keep generating.'
+    ? 'Upgrade your plan to keep generating.'
     : 'Buy a credit pack to keep generating.';
 
   return (
@@ -29,7 +29,7 @@ export const CreditNotice: React.FC<{ tier: 'free' | 'pro'; action?: string; cla
       title={hasSome ? 'Not enough credits' : 'Out of credits'}
       sub={detail + cta}
       action={{
-        label: tier === 'free' ? 'Upgrade to Pro' : 'Buy Extra Credits',
+        label: tier === 'free' ? 'Upgrade' : 'Buy Extra Credits',
         onClick: () => openAccount(tier === 'free' ? 'upgrade' : 'packs'),
       }}
       className={className}

@@ -975,9 +975,21 @@ const normalizeHeadingText = (s: string): string =>
 // decide whether a bookmark's page destination is trustworthy (Agentic Mesh: yes) or
 // broken and in need of title re-anchoring (z-library Elon Musk: /Fit dests pointing at
 // the wrong pages, so the heading found there is a DIFFERENT chapter).
+// Spelled-out chapter numbers → digits, so a file heading "CHAPTER ONE" matches a nav title
+// "CHAPTER 1 …" (Good Strategy/Bad Strategy renders the number as a word). Applied ONLY for the
+// symmetric heading↔title comparison below — NOT in normalizeHeadingText, which findHeadingOffsetByTitle
+// also uses to SEARCH the content (converting there would break word-form headings in the body text).
+const NUM_WORDS: Record<string, string> = {
+  ONE: '1', TWO: '2', THREE: '3', FOUR: '4', FIVE: '5', SIX: '6', SEVEN: '7', EIGHT: '8', NINE: '9',
+  TEN: '10', ELEVEN: '11', TWELVE: '12', THIRTEEN: '13', FOURTEEN: '14', FIFTEEN: '15', SIXTEEN: '16',
+  SEVENTEEN: '17', EIGHTEEN: '18', NINETEEN: '19', TWENTY: '20', THIRTY: '30', FORTY: '40', FIFTY: '50',
+};
+const wordNumbersToDigits = (s: string): string =>
+  s.replace(/\b(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|ELEVEN|TWELVE|THIRTEEN|FOURTEEN|FIFTEEN|SIXTEEN|SEVENTEEN|EIGHTEEN|NINETEEN|TWENTY|THIRTY|FORTY|FIFTY)\b/gu, m => NUM_WORDS[m]);
+
 export const headingMatchesTitle = (headingText: string, title: string): boolean => {
-  const h = normalizeHeadingText(headingText);
-  const t = normalizeHeadingText(title);
+  const h = wordNumbersToDigits(normalizeHeadingText(headingText));
+  const t = wordNumbersToDigits(normalizeHeadingText(title));
   if (h.length < 3 || t.length < 3) return false;
   return h === t || h.includes(t) || t.includes(h);
 };

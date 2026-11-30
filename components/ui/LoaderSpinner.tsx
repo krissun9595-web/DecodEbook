@@ -22,7 +22,7 @@ export const LoaderSpinner: React.FC<{ text?: string; className?: string }> = ({
       pauseDuration={1200}
       deletingSpeed={55}
       cursorCharacter="_"
-      textColors={["#00f3ff"]}
+      textColors={["var(--neon-cyan)"]}
     />
   </div>
 );

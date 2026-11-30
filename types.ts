@@ -201,8 +201,25 @@ export enum Tab {
 
 export type ThemeColor = 'indigo' | 'emerald' | 'rose' | 'amber' | 'violet' | 'pink' | 'yellow';
 
+export type ThemeName = 'cyber' | 'paper' | 'sepia' | 'midnight';
+
+// Theme launch gate. One dist serves both environments, so the gate is runtime:
+// themes are LIVE everywhere EXCEPT the prod domain until ENABLE_THEMES flips to
+// true — that single flip (+ build + deploy) is the whole prod theme launch.
+export const ENABLE_THEMES = false;
+export const themesEnabled = (): boolean => {
+  // `?themes=off` previews the gated (prod) state on staging. Note it also normalizes
+  // the stored theme back to cyber — re-pick a theme after the preview.
+  try {
+    if (new URLSearchParams(location.search).get('themes') === 'off') return false;
+  } catch { /* SSR/edge contexts: fall through */ }
+  return ENABLE_THEMES || (typeof location !== 'undefined' && !/(^|\.)decodebook\.app$/.test(location.hostname));
+};
+
 export interface AppSettings {
   targetLanguage: string;
+  // Interface theme — remaps background/texture + the 7 highlight slots + fixed semantic colors.
+  theme?: ThemeName;
   highlightColor: ThemeColor;
   inkLine: 'full' | 'curvy' | 'dotted';
   textSize: 'sm' | 'base' | 'lg' | 'xl';

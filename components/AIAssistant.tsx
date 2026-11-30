@@ -5,6 +5,7 @@ import { FileContext } from '../types';
 import { Content } from "@google/genai";
 import { ensureCredits, isInsufficientCreditsError, getCachedTier, openAccount, OPEN_ACCOUNT_EVENT } from '../services/credits';
 import { playPronunciationAudio, stopPronunciationAudio } from '../services/pronunciationAudio';
+import { logError } from '../utils/analytics';
 import { creditsForAction } from '../services/pricing';
 import { getSelectedVoice } from '../services/voicePreference';
 import { CreditNotice } from './ui/CreditNotice';
@@ -88,7 +89,7 @@ const renderInline = (s: string): React.ReactNode[] => {
     if (m.index > last) out.push(s.slice(last, m.index));
     const t = m[0];
     if (t.startsWith('**')) out.push(<strong key={k++} className="font-semibold text-zinc-100">{t.slice(2, -2)}</strong>);
-    else out.push(<code key={k++} className="px-1 py-0.5 rounded bg-black/50 text-neon-cyan">{t.slice(1, -1)}</code>);
+    else out.push(<code key={k++} className="px-1 py-0.5 rounded bg-void-0/60 text-neon-cyan">{t.slice(1, -1)}</code>);
     last = m.index + t.length;
   }
   if (last < s.length) out.push(s.slice(last));
@@ -138,7 +139,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [creditTier, setCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
 
   const checkChatQuota = async (): Promise<boolean> => {
     try {
@@ -481,7 +482,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                         setMessages(prev => [...prev, { role: 'model', text: response }]);
                     } catch(e: any) {
                          if (isInsufficientCreditsError(e)) {
-                            setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+                            setCreditTier(getCachedTier()?.tier ?? 'free');
                          } else if (controller.signal.aborted) {
                             setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
                          } else {
@@ -524,10 +525,11 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
         setMessages(prev => [...prev, { role: 'model', text: response }]);
     } catch (e: any) {
         if (isInsufficientCreditsError(e)) {
-            setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+            setCreditTier(getCachedTier()?.tier ?? 'free');
         } else if (controller.signal.aborted) {
             setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
         } else {
+            logError('chat', 'send', e);
             setMessages(prev => [...prev, { role: 'model', text: "Something went wrong. Please try again." }]);
         }
     } finally {
@@ -560,10 +562,11 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
         setMessages(prev => [...prev, { role: 'model', text: response }]);
     } catch (e: any) {
         if (isInsufficientCreditsError(e)) {
-            setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+            setCreditTier(getCachedTier()?.tier ?? 'free');
         } else if (controller.signal.aborted) {
             setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
         } else {
+            logError('chat', 'send', e);
             setMessages(prev => [...prev, { role: 'model', text: "Something went wrong. Please try again." }]);
         }
     } finally {
@@ -632,7 +635,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const handleReadAloudHD = async (idx: number, text: string) => {
     const clean = text.replace(/[*_`#>]/g, '');
     const voice = getSelectedVoice(); // same voice the reader (VOICE_SYNTH) uses
-    if (hdSpeakingIndex === idx) { stopPronunciationAudio(clean, voice); setHdSpeakingIndex(null); return; }
+    if (hdSpeakingIndex === idx) { stopPronunciationAudio(clean, voice, bookId); setHdSpeakingIndex(null); return; }
     // Exact pre-check: price this specific text so the "not enough credits" notice is accurate
     // before we call (the worker gate reserves the same amount server-side).
     const cost = creditsForAction('tts', 'gemini-3.1-flash-tts-preview', { chars: clean.length, cjkChars: countCjkChars(clean) });
@@ -643,9 +646,9 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
     setSpeakingIndex(null);
     setHdSpeakingIndex(idx);
     try {
-      await playPronunciationAudio(clean, voice, true, navigator.language || 'en-US');
+      await playPronunciationAudio(clean, voice, true, navigator.language || 'en-US', false, bookId);
     } catch (e) {
-      if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+      if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier ?? 'free');
     } finally {
       setHdSpeakingIndex(c => (c === idx ? null : c));
     }
@@ -751,10 +754,10 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                 onMouseDown={handleMouseDown}
                 onTouchStart={handleTouchStart}
                 onClick={handleClick}
-                className="w-16 h-16 rounded-full bg-black/80 backdrop-blur-sm border-2 border-neon-cyan shadow-[0_0_25px_rgba(0,243,255,0.6)] flex items-center justify-center cursor-grab active:cursor-grabbing group relative overflow-visible transition-transform hover:scale-110 animate-float touch-none"
+                className="w-16 h-16 rounded-full bg-void-0/80 backdrop-blur-sm border-2 border-neon-cyan shadow-glow-press flex items-center justify-center cursor-grab active:cursor-grabbing group relative overflow-visible transition-transform hover:scale-110 animate-float touch-none"
             >
                 <div className="absolute inset-0 bg-gradient-to-tr from-neon-cyan/40 to-transparent rounded-full animate-pulse-slow"></div>
-                <Cpu className="text-neon-cyan relative z-10 w-8 h-8 drop-shadow-[0_0_5px_rgba(0,243,255,1)]" />
+                <Cpu className="text-neon-cyan relative z-10 w-8 h-8 glow-core" />
                 <div className="absolute -inset-2 border border-dashed border-neon-cyan/30 rounded-full animate-spin-slow pointer-events-none"></div>
                 <div className="absolute -inset-1 border border-dotted border-neon-red/30 rounded-full animate-reverse-spin pointer-events-none opacity-50"></div>
             </div>
@@ -859,8 +862,8 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                 )}
                 <div className="flex flex-1 flex-col min-w-0">
                 {/* Messages Area */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-black/40 relative">
-                    <div className="absolute inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.1)_50%),linear-gradient(90deg,rgba(255,0,0,0.03),rgba(0,255,0,0.01),rgba(0,0,255,0.03))] z-0 pointer-events-none bg-[length:100%_4px,3px_100%]"></div>
+                <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-void-0/40 relative">
+                    <div className="ai-crt absolute inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.1)_50%),linear-gradient(90deg,rgba(255,0,0,0.03),rgba(0,255,0,0.01),rgba(0,0,255,0.03))] z-0 pointer-events-none bg-[length:100%_4px,3px_100%]"></div>
                     {messages.map((msg, idx) => {
                         const isUser = msg.role === 'user';
                         const isEditing = editingIndex === idx;
@@ -884,8 +887,8 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                             />
                                         </div>
                                         <div className="flex items-center justify-end gap-3 mt-1 px-1 h-7">
-                                            <button onClick={cancelEdit} className="text-[10px] font-mono text-zinc-400 hover:text-white transition-colors">Cancel</button>
-                                            <button onClick={() => submitEdit(idx)} disabled={!editText.trim() || isLoading} className="text-[10px] font-mono text-neon-cyan hover:text-white transition-colors disabled:opacity-40">Send</button>
+                                            <button onClick={cancelEdit} className="text-[10px] font-mono text-zinc-400 hover:text-fg-hi transition-colors">Cancel</button>
+                                            <button onClick={() => submitEdit(idx)} disabled={!editText.trim() || isLoading} className="text-[10px] font-mono text-neon-cyan hover:text-fg-hi transition-colors disabled:opacity-40">Send</button>
                                         </div>
                                     </>
                                 ) : (
@@ -894,7 +897,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                             p-3 text-[11px] leading-relaxed content-font tracking-wide shadow-lg
                                             ${isUser
                                                 ? 'bg-neon-cyan/10 text-neon-cyan border border-neon-cyan/40 rounded-t-lg rounded-bl-lg'
-                                                : 'bg-[#1a1a1c] text-zinc-300 border border-zinc-700 rounded-t-lg rounded-br-lg'
+                                                : 'bg-zinc-900 text-zinc-300 border border-zinc-700 rounded-t-lg rounded-br-lg'
                                             }
                                         `}>
                                             {msg.role === 'model' ? <MarkdownText text={msg.text} /> : msg.text}
@@ -932,7 +935,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                     })}
                     {isLoading && (
                         <div className="flex justify-start relative z-10">
-                            <div className="bg-[#1a1a1c] p-2 rounded rounded-bl-none flex items-center gap-2 border border-zinc-700">
+                            <div className="bg-zinc-900 p-2 rounded rounded-bl-none flex items-center gap-2 border border-zinc-700">
                                 <Loader2 size={12} className="animate-spin text-neon-cyan" />
                                 <span className="text-[10px] text-zinc-500 font-mono animate-pulse">PROCESSING_DATA...</span>
                             </div>
@@ -954,7 +957,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                     <button
                         onClick={(e) => { e.stopPropagation(); handleRecordToggle(); }}
                         onMouseDown={(e) => e.stopPropagation()}
-                        className={`p-2 !min-h-0 aspect-square border rounded-sm transition-all active:scale-95 ${isRecording ? 'bg-neon-red border-neon-red text-white animate-pulse' : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-black'}`}
+                        className={`p-2 !min-h-0 aspect-square border rounded-sm transition-all active:scale-95 ${isRecording ? 'bg-neon-red border-neon-red text-white animate-pulse' : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-[var(--on-accent)]'}`}
                         title={isRecording ? "Stop Recording" : "Voice Input"}
                     >
                         {isRecording ? <Square size={16} fill="currentColor" /> : <Mic size={16} />}
@@ -980,7 +983,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                         title={isLoading ? "Stop Generation" : "Send"}
                         className={`p-2 !min-h-0 aspect-square border rounded-sm transition-all active:scale-95 ${isLoading
                             ? 'bg-neon-red border-neon-red text-white hover:bg-neon-red/80'
-                            : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-black disabled:opacity-50 disabled:cursor-not-allowed'}`}
+                            : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-[var(--on-accent)] disabled:opacity-50 disabled:cursor-not-allowed'}`}
                     >
                         {isLoading ? <StopCircle size={16} fill="currentColor" /> : <Send size={16} />}
                     </button>

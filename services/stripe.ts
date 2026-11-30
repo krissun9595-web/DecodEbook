@@ -2,7 +2,7 @@ import { getSession } from './supabase';
 import { creditsForAction, gateCost } from './pricing';
 
 export interface UserTier {
-  tier: 'free' | 'pro';
+  tier: 'free' | 'plus' | 'pro';
   period_start: string;
   period_end: string | null;
   cancel_at_period_end: boolean;
@@ -13,7 +13,7 @@ export interface UserTier {
 }
 
 export const TIER_CREDITS: Record<string, number> = {
-  free: 100, pro: 1000,
+  free: 500, plus: 1000, pro: 5000,
 };
 
 // Displayed/pre-check credit cost per action for the DEFAULT models. The ACTUAL
@@ -38,7 +38,7 @@ export const CREDIT_COSTS: Record<string, number> = {
 };
 
 export function getAvailableCredits(tier: UserTier): number {
-  const monthly = TIER_CREDITS[tier.tier] || 100;
+  const monthly = TIER_CREDITS[tier.tier] ?? TIER_CREDITS.free;
   if (monthly === Infinity) return Infinity;
   // Backend (sql/018) caps credits_used at the monthly allowance and draws over-monthly
   // usage from bonus_credits then pack_credits, so both are true REMAINING balances here.
@@ -103,6 +103,19 @@ export async function createPackCheckout(priceId: string): Promise<string> {
     body: JSON.stringify({ priceId }),
   });
   return readCheckoutUrl(res);
+}
+
+// Switch an existing subscription to a new price IN PLACE (Plus↔Pro) — no new Checkout, no stacking.
+// The change is applied on Stripe + synced to our DB via webhook; the caller refetches/reloads after.
+export async function switchSubscription(priceId: string): Promise<void> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/stripe/switch', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ priceId }),
+  });
+  const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) throw new Error(data.error || `Plan switch failed (${res.status})`);
 }
 
 export async function openCustomerPortal(): Promise<string> {

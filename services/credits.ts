@@ -67,7 +67,7 @@ export function openAccount(section?: 'upgrade' | 'packs') {
 export interface CreditCheck {
   ok: boolean;                 // true → enough credits (or unknown/unmetered → allow)
   available: number;           // remaining balance (Infinity if unmetered)
-  tier: 'free' | 'pro';        // drives the CTA copy: free → upgrade, pro → buy pack
+  tier: 'free' | 'plus' | 'pro';        // drives the CTA copy: free → upgrade, pro → buy pack
 }
 
 // Fresh-fetch the tier (mirrors AIAssistant's per-action check) and decide if the
@@ -87,7 +87,7 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
     const cachedAvailable = getAvailableCredits(cachedTier);
     if (cachedAvailable !== Infinity && cachedAvailable < cost) {
       fetchUserTier().then(setCachedTier).catch(() => { /* keep cached */ });
-      return { ok: false, available: cachedAvailable, tier: (cachedTier.tier === 'pro' ? 'pro' : 'free') };
+      return { ok: false, available: cachedAvailable, tier: (cachedTier.tier) };
     }
   }
 
@@ -102,5 +102,5 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
   if (!tier) return { ok: true, available: Infinity, tier: 'free' };
   const available = getAvailableCredits(tier);
   const ok = available === Infinity || available >= cost;
-  return { ok, available, tier: (tier.tier === 'pro' ? 'pro' : 'free') };
+  return { ok, available, tier: (tier.tier) };
 }

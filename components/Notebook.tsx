@@ -18,7 +18,8 @@ import { playPronunciationAudio, stopPronunciationAudio } from '../services/pron
 import { guessSpeechLang } from '../utils/lang';
 import { shareFile } from '../utils/share';
 import { titleCase, formatDateTime } from '../utils/filename';
-import { trackNotebook } from '../utils/analytics';
+import { trackNotebook, logError } from '../utils/analytics';
+import { isInsufficientCreditsError } from '../services/credits';
 import { inkLineStyle } from '../utils/inkLine';
 
 // Raw ink-line colours (match the reader's INK_LINE_COLORS) so the notebook's inked underline uses
@@ -32,6 +33,17 @@ const INK_LINE_COLORS: Record<AppSettings['highlightColor'], string> = {
   pink: '#ff4fd8',
   yellow: '#FCEE0A',
 };
+// Resolve a highlight-slot hex from the ACTIVE theme's CSS vars (curvy underline embeds the color
+// in an SVG data-URI, so a concrete hex is required — var() is dead there).
+const SLOT_VAR: Record<AppSettings['highlightColor'], string> = {
+  indigo: '--neon-cyan', emerald: '--slot-green', rose: '--neon-red', amber: '--neon-amber',
+  violet: '--neon-violet', pink: '--neon-pink', yellow: '--neon-yellow',
+};
+const themeHex = (varName: string, fallback: string): string => {
+  try { return getComputedStyle(document.documentElement).getPropertyValue(varName).trim() || fallback; } catch { return fallback; }
+};
+const inkHex = (c: AppSettings['highlightColor']): string => themeHex(SLOT_VAR[c] || '--neon-cyan', INK_LINE_COLORS[c] || INK_LINE_COLORS.indigo);
+
 
 // iOS zooms the viewport when a field with font-size < 16px is focused. Pin maximum-scale=1 while the
 // (12px) annotation box is focused and restore it on blur — suppresses the zoom WITHOUT permanently
@@ -132,10 +144,10 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
   const lastMousePos = useRef({ x: 0, y: 0 });
   const abortMapRef = useRef<boolean>(false);
 
-  const NEON_BLUE = '#00f3ff';
-  const NEON_YELLOW = '#facc15';
-  const NEON_RED = '#ff003c';
-  const NEON_GREEN = '#39ff14';
+  const NEON_BLUE = themeHex('--neon-cyan', '#00f3ff');
+  const NEON_YELLOW = themeHex('--neon-yellow', '#facc15');
+  const NEON_RED = themeHex('--neon-red', '#ff003c');
+  const NEON_GREEN = themeHex('--slot-green', '#39ff14');
 
   const filteredItems = useMemo(() => {
       let result = [...items];
@@ -190,6 +202,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
           await playPronunciationAudio(text, "Puck", false, guessSpeechLang(text), true);
       } catch (e) {
           console.error("Playback failed:", e);
+          logError('notebook', 'pronounce_play', e);
       } finally {
           playingRef.current = null;
           setPlayingId(null);
@@ -197,7 +210,13 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
   };
 
 
-  const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => {
+  
+// Share-card linen: the SAME SVG tiles the upload screen uses (pixel-identical texture),
+// preloaded at module init so the sync canvas painter can pattern-fill them.
+const LINEN_TILE_URIS = ["data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='h'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.5' numOctaves='2' seed='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23h)' opacity='0.055'/%3E%3C/svg%3E", "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='v'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.5 0.012' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23v)' opacity='0.045'/%3E%3C/svg%3E"];
+let _linenTiles: HTMLImageElement[] | null = null;
+if (typeof Image !== 'undefined') { _linenTiles = LINEN_TILE_URIS.map(u => { const im = new Image(); im.src = u; return im; }); }
+const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => {
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
@@ -275,13 +294,55 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
       // --- Pass 2: draw ---
       canvas.width = W;
       canvas.height = H;
-      ctx.fillStyle = '#050505';
+      ctx.fillStyle = themeHex('--void-1', '#050505');
       ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 1;
-      for (let i = 0; i < W; i += 40) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, H); ctx.stroke(); }
-      for (let i = 0; i < H; i += 40) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(W, i); ctx.stroke(); }
+      // Theme-true card texture (per the proposal): paper=纸纹(grain) · sepia=斑驳(mottle+vignette) · midnight=星空(starfield)
+      { const t = document.documentElement.dataset.theme;
+        if (t === 'paper') {
+          // linen weave — same SVG tiles as the upload screen (createPattern); canvas-segment fallback if not yet loaded
+          if (_linenTiles && _linenTiles.every(im => im.complete && im.naturalWidth > 0)) {
+            for (const im of _linenTiles) {
+              const pat = ctx.createPattern(im, 'repeat');
+              if (pat) { ctx.fillStyle = pat; ctx.fillRect(0, 0, W, H); }
+            }
+          } else {
+            ctx.lineWidth = 1;
+            for (let i = 0; i < Math.floor((W * H) / 48); i++) {
+              const horiz = i % 2 === 0;
+              const x = Math.random() * W, y = Math.random() * H, len = 3 + Math.random() * 9;
+              ctx.strokeStyle = `rgba(0, 0, 0, ${0.02 + Math.random() * 0.035})`;
+              ctx.beginPath();
+              if (horiz) { ctx.moveTo(x, y); ctx.lineTo(x + len, y); } else { ctx.moveTo(x, y); ctx.lineTo(x, y + len); }
+              ctx.stroke();
+            }
+          }
+        } else if (t === 'sepia') {
+          for (let i = 0; i < 7; i++) { // large soft warm blotches (mottle)
+            const bx = Math.random() * W, by = Math.random() * H, br = Math.min(W, H) * (0.18 + Math.random() * 0.22);
+            const g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+            g.addColorStop(0, `rgba(133, 98, 48, ${0.06 + Math.random() * 0.06})`); g.addColorStop(1, 'rgba(133, 98, 48, 0)');
+            ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+          }
+          const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.4, W / 2, H / 2, Math.max(W, H) * 0.72);
+          vg.addColorStop(0, 'rgba(112, 80, 36, 0)'); vg.addColorStop(1, 'rgba(112, 80, 36, 0.13)');
+          ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+        } else if (t === 'midnight') {
+          const tints = ['226,232,240', '165,243,252', '167,139,250'];
+          for (let i = 0; i < 46; i++) { // sparse stars, three temperatures
+            ctx.fillStyle = `rgba(${tints[i % 3]}, ${0.3 + Math.random() * 0.45})`;
+            ctx.beginPath(); ctx.arc(Math.random() * W, Math.random() * H, 0.5 + Math.random() * 1.2, 0, Math.PI * 2); ctx.fill();
+          }
+          const ng = ctx.createRadialGradient(W * 0.8, 0, 0, W * 0.8, 0, Math.max(W, H) * 0.6);
+          ng.addColorStop(0, 'rgba(56, 189, 248, 0.07)'); ng.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = ng; ctx.fillRect(0, 0, W, H);
+        } }
+      if ((document.documentElement.dataset.theme || 'cyber') === 'cyber') { // grid = cyber-only; other themes carry their own texture
+        ctx.strokeStyle = themeHex('--void-2', '#1f2937'); ctx.lineWidth = 1;
+        for (let i = 0; i < W; i += 40) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, H); ctx.stroke(); }
+        for (let i = 0; i < H; i += 40) { ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(W, i); ctx.stroke(); }
+      }
 
-      ctx.fillStyle = '#00f3ff';
+      ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff');
       const cs = 8;
       ctx.fillRect(margin, margin, cs, cs);
       ctx.fillRect(W - margin - cs, margin, cs, cs);
@@ -290,11 +351,11 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
 
       let y = margin + 40;
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#ff003c'; ctx.font = 'bold 16px "Courier New", monospace';
+      ctx.fillStyle = themeHex('--neon-red', '#ff003c'); ctx.font = 'bold 16px "Courier New", monospace';
       ctx.fillText(`// LOG_DATE: ${new Date(item.timestamp).toISOString().split('T')[0]}`, margin, y);
       y += 25;
       if (item.bookTitle) {
-          ctx.fillStyle = '#00f3ff'; ctx.font = 'bold 20px "Courier New", monospace';
+          ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff'); ctx.font = 'bold 20px "Courier New", monospace';
           const authorText = item.bookAuthor ? ` | ${item.bookAuthor}` : '';
           const bookLines = clampLines(wrapLines(`BOOK: ${item.bookTitle.toUpperCase()}${authorText}`, 'bold 20px "Courier New", monospace'), 2);
           for (const bookLine of bookLines) {
@@ -302,20 +363,20 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
             y += 24;
           }
       }
-      ctx.strokeStyle = '#334155'; ctx.lineWidth = 1;
+      ctx.strokeStyle = themeHex('--fg-dim', '#334155'); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(margin, y); ctx.lineTo(W - margin, y); ctx.stroke();
       y += 40;
 
-      ctx.fillStyle = '#334155'; ctx.font = `${fontSize * 3}px ${mainFont}`;
+      ctx.fillStyle = themeHex('--fg-dim', '#334155'); ctx.font = `${fontSize * 3}px ${mainFont}`;
       ctx.fillText('"', margin - 20, y + fontSize);
-      ctx.fillStyle = '#e2e8f0'; ctx.font = `${fontSize}px ${mainFont}`;
+      ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.font = `${fontSize}px ${mainFont}`;
       for (let i = 0; i < lines.length && y < bodyBottom; i++) { ctx.fillText(lines[i], margin, y); y += lineHeight; }
       y += 30;
 
       if (item.definition && y < bodyBottom - 40) {
-          ctx.fillStyle = '#22d3ee'; ctx.font = 'bold 14px "Courier New", monospace';
+          ctx.fillStyle = themeHex('--neon-cyan', '#22d3ee'); ctx.font = 'bold 14px "Courier New", monospace';
           ctx.fillText(">> ANALYSIS_OUTPUT:", margin, y); y += 20;
-          ctx.fillStyle = '#94a3b8'; ctx.font = '14px "Courier New", monospace';
+          ctx.fillStyle = themeHex('--fg-mid', '#94a3b8'); ctx.font = '14px "Courier New", monospace';
           for (const dl of defLines) {
             if (y > bodyBottom) break;
             ctx.fillText(dl, margin, y);
@@ -324,9 +385,9 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
           y += 35;
       }
       if (item.comment && y < bodyBottom - 40) {
-          ctx.fillStyle = '#f59e0b'; ctx.font = 'bold 14px "Courier New", monospace';
+          ctx.fillStyle = themeHex('--neon-amber', '#f59e0b'); ctx.font = 'bold 14px "Courier New", monospace';
           ctx.fillText(">> USER_ANNOTATION:", margin, y); y += 20;
-          ctx.fillStyle = '#b45309'; ctx.font = 'italic 14px "Courier New", monospace';
+          ctx.fillStyle = themeHex('--neon-amber', '#b45309'); ctx.font = 'italic 14px "Courier New", monospace';
           for (const cl of commentLines) {
             if (y > bodyBottom) break;
             ctx.fillText(cl, margin, y);
@@ -336,15 +397,15 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
       }
 
       // Branding footer
-      ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 1;
+      ctx.strokeStyle = themeHex('--void-2', '#1a1a2e'); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(margin, H - FOOTER_HEIGHT); ctx.lineTo(W - margin, H - FOOTER_HEIGHT); ctx.stroke();
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#00f3ff'; ctx.font = 'bold 13px "Courier New", monospace';
+      ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff'); ctx.font = 'bold 13px "Courier New", monospace';
       ctx.fillText('DecodEbook', margin, H - 30);
-      ctx.fillStyle = '#4a4a5a'; ctx.font = '11px "Courier New", monospace';
+      ctx.fillStyle = themeHex('--fg-dim', '#4a4a5a'); ctx.font = '11px "Courier New", monospace';
       ctx.fillText('decodebook.app', margin, H - 14);
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#4a4a5a'; ctx.font = '11px "Courier New", monospace';
+      ctx.fillStyle = themeHex('--fg-dim', '#4a4a5a'); ctx.font = '11px "Courier New", monospace';
       ctx.fillText('Made with DecodEbook', W - margin, H - 22);
 
       return canvas;
@@ -480,7 +541,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
         setMindMapData(structure);
         setIsMindMapMode(true);
     } catch (e) {
-        if (!abortMapRef.current) { console.error("Failed to generate mind map:", e); setMapError("Failed to generate mind map, try again later."); }
+        if (!abortMapRef.current) { console.error("Failed to generate mind map:", e); if (!isInsufficientCreditsError(e)) logError('notebook', 'mindmap_generate', e); setMapError("Failed to generate mind map, try again later."); }
     } finally {
         if (!abortMapRef.current) setIsGeneratingMap(false);
     }
@@ -793,7 +854,16 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
     const childrenToParagraphs = (node: MindMapNode, level: number): Paragraph[] => {
         const paras = [
              new Paragraph({
-                text: node.label,
+                // 规格：章节标题(二号44hp)/分类(三号32hp)/items(四号28hp)/bullets(五号21hp)；
+                // 分类(WORDS/SENTENCES/PHRASES)=主题蓝，其余一律黑；标题+分类+items 加粗；
+                // definition/comment 斜体。Word 底色恒白。
+                children: [new TextRun({
+                  text: node.label,
+                  bold: level <= 1, // 标题+分类加粗；items 不加粗
+                  italics: node.type === 'definition' || node.type === 'note',
+                  size: level === 0 ? 44 : level === 1 ? 32 : level === 2 ? 28 : 21, // half-points: 二/三/四/五号
+                  color: level === 1 ? themeHex('--neon-cyan', '#00f3ff').replace('#', '').toUpperCase() : '000000',
+                })],
                 heading: level === 0 ? HeadingLevel.TITLE : level === 1 ? HeadingLevel.HEADING_1 : level === 2 ? HeadingLevel.HEADING_2 : undefined,
                 bullet: level > 2 ? { level: 0 } : undefined,
              })
@@ -909,10 +979,10 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
             }
         }
 
-        const NEON_BLUE_VAL = '#00f3ff';
-        const NEON_GREEN_VAL = '#39ff14';
-        const NEON_YELLOW_VAL = '#facc15';
-        const NEON_RED_VAL = '#ff003c';
+        const NEON_BLUE_VAL = themeHex('--neon-cyan', '#00f3ff');
+        const NEON_GREEN_VAL = themeHex('--slot-green', '#39ff14');
+        const NEON_YELLOW_VAL = themeHex('--neon-yellow', '#facc15');
+        const NEON_RED_VAL = themeHex('--neon-red', '#ff003c');
 
         const padding = 40;
         const fullW = maxX - minX + padding * 2;
@@ -920,7 +990,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
 
         let svgParts: string[] = [];
         svgParts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${fullW}" height="${fullH}" viewBox="${minX - padding} ${minY - padding} ${fullW} ${fullH}">`);
-        svgParts.push(`<rect x="${minX - padding}" y="${minY - padding}" width="${fullW}" height="${fullH}" fill="#050505"/>`);
+        svgParts.push(`<rect x="${minX - padding}" y="${minY - padding}" width="${fullW}" height="${fullH}" fill="${themeHex('--void-1', '#050505')}"/>`);
         svgParts.push(`<defs><filter id="neon-glow-pdf" x="-10000" y="-10000" width="20000" height="20000" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="3" result="coloredBlur"/><feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`);
 
         for (const link of layoutMap.links) {
@@ -941,13 +1011,13 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
             else if (node.data.type === 'note') { badgeText = "USER_NOTE"; badgeColor = NEON_RED_VAL; }
 
             if (isContainer) {
-                svgParts.push(`<rect x="${node.x}" y="${ty}" width="${node.width}" height="${node.height}" rx="8" ry="8" fill="#0a0a0c" stroke="${NEON_BLUE_VAL}50" stroke-width="1"/>`);
+                svgParts.push(`<rect x="${node.x}" y="${ty}" width="${node.width}" height="${node.height}" rx="8" ry="8" fill="${themeHex('--void-2', '#0a0a0c')}" stroke="${NEON_BLUE_VAL}50" stroke-width="1"/>`);
                 svgParts.push(`<rect x="${node.x}" y="${ty}" width="4" height="${node.height}" rx="2" fill="${NEON_BLUE_VAL}"/>`);
                 if (badgeText) {
                     svgParts.push(`<text x="${node.x + 16}" y="${ty + 16}" font-size="10" font-family="monospace" fill="${badgeColor}" letter-spacing="0.1em">${badgeText}</text>`);
                 }
                 const escapedLines = node.lines.map(l => l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
-                svgParts.push(`<text x="${node.x + 16}" y="${ty + 38}" font-size="13" font-family="sans-serif" fill="#d4d4d8">`);
+                svgParts.push(`<text x="${node.x + 16}" y="${ty + 38}" font-size="13" font-family="sans-serif" fill="${themeHex('--fg-hi', '#f4f4f5')}">`);
                 escapedLines.forEach((line, i) => {
                     svgParts.push(`<tspan x="${node.x + 16}" dy="${i === 0 ? 0 : 22}">${line}</tspan>`);
                 });
@@ -965,7 +1035,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                 if (node.hasChildren) {
                     const cx = node.x + node.width + 12;
                     const cy = node.y;
-                    svgParts.push(`<circle cx="${cx}" cy="${cy}" r="4" fill="#050505" stroke="${NEON_BLUE_VAL}" stroke-width="1.5"/>`);
+                    svgParts.push(`<circle cx="${cx}" cy="${cy}" r="4" fill="${themeHex('--void-1', '#050505')}" stroke="${NEON_BLUE_VAL}" stroke-width="1.5"/>`);
                     if (node.isCollapsed) {
                         svgParts.push(`<path d="M ${cx - 2} ${cy} L ${cx + 2} ${cy} M ${cx} ${cy - 2} L ${cx} ${cy + 2}" stroke="${NEON_BLUE_VAL}" stroke-width="1.5" stroke-linecap="round"/>`);
                     } else {
@@ -1010,6 +1080,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
         return { blob: pdfBlob, filename };
     } catch (e) {
         console.error("PDF generation failed:", e);
+        logError('notebook', 'export_pdf', e);
         return null;
     }
   };
@@ -1052,7 +1123,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
 
        <div className="hud-panel mb-1.5 md:mb-2 flex items-center justify-between shrink-0 w-full flex-wrap gap-2 z-20">
            <div className="hidden md:flex items-center gap-4">
-               <div className="flex items-center gap-2 text-white font-bold tracking-widest uppercase font-mono text-[11px]">
+               <div className="flex items-center gap-2 text-fg-hi font-bold tracking-widest uppercase font-mono text-[11px]">
                    <NotebookIcon size={16} className="text-neon-cyan" />
                    <span>Mem_Log</span>
                </div>
@@ -1199,7 +1270,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                                                     x={0} y={0}
                                                     width={node.width} height={node.height}
                                                     rx={8} ry={8}
-                                                    fill="#0a0a0c"
+                                                    fill="var(--void-2)"
                                                     stroke={`${NEON_BLUE}50`}
                                                     strokeWidth={1}
                                                 />
@@ -1220,7 +1291,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                                                     x={16} y={38}
                                                     fontSize={13}
                                                     fontFamily="sans-serif"
-                                                    fill="#d4d4d8"
+                                                    fill="var(--fg-hi)"
                                                 >
                                                     {node.lines.map((line, i) => (
                                                         <tspan x={16} dy={i === 0 ? 0 : 22} key={i}>{line}</tspan>
@@ -1266,7 +1337,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                                                 {/* Expansion Indicator */}
                                                 {node.hasChildren && (
                                                     <g transform={`translate(${node.width + 12}, ${node.height / 2})`}>
-                                                        <circle r="4" fill="#050505" stroke={NEON_BLUE} strokeWidth="1.5" />
+                                                        <circle r="4" fill="var(--void-1)" stroke={NEON_BLUE} strokeWidth="1.5" />
                                                         {node.isCollapsed ? (
                                                             <path d="M -2 0 L 2 0 M 0 -2 L 0 2" stroke={NEON_BLUE} strokeWidth="1.5" strokeLinecap="round" />
                                                         ) : (
@@ -1308,9 +1379,9 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                                    <button onClick={() => onDelete(item.id)} className="p-1.5 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-red bg-zinc-900/50 hover:bg-neon-red/10 rounded border border-transparent hover:border-neon-red/20 transition-all" title="Purge Entry"><Trash2 size={14} /></button>
                                </div>
                                <div className="flex items-start gap-4">
-                                   <div className="mt-1 shrink-0">{item.type === 'sentence' ? <Quote size={16} className="text-neon-cyan" /> : item.type === 'phrase' ? <Hash size={16} className="text-neon-cyan" style={{ transform: 'skewX(-12deg)' }} /> : <Type size={16} className="text-cyan-400" />}</div>
+                                   <div className="mt-1 shrink-0">{item.type === 'sentence' ? <Quote size={16} className="text-neon-cyan" /> : item.type === 'phrase' ? <Hash size={16} className="text-neon-cyan" style={{ transform: 'skewX(-12deg)' }} /> : <Type size={16} className="text-neon-cyan" />}</div>
                                    <div className="flex-1 min-w-0 space-y-3">
-                                       <div><p className="text-white text-base font-medium leading-relaxed font-serif break-words"><span style={item.inked ? inkLineStyle(settings.inkLine || 'full', INK_LINE_COLORS[settings.highlightColor] || INK_LINE_COLORS.indigo) : undefined}>{item.text}</span></p>
+                                       <div><p className="text-fg-hi text-base font-medium leading-relaxed font-serif break-words"><span style={item.inked ? inkLineStyle(settings.inkLine || 'full', inkHex(settings.highlightColor)) : undefined}>{item.text}</span></p>
                                            <div className="flex items-center gap-2 mt-2 flex-nowrap min-w-0 text-[10px] font-mono text-zinc-500">
                                                {/* Single-book app → the book is implied; show only chapter + time. */}
                                                {item.sourceChapter && <><span className="truncate shrink min-w-0">{item.sourceChapter}</span><span className="text-zinc-600 shrink-0">|</span></>}
@@ -1318,7 +1389,7 @@ export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpd
                                            </div>
                                        </div>
                                        {item.definition && (
-                                           <div className="bg-black/50 p-3 rounded border border-zinc-900"><p className="text-xs text-zinc-500 italic font-mono leading-relaxed whitespace-pre-line">{item.definition.replace(/:\s*\n+/g, ': ').replace(/\n{2,}/g, '\n')}</p></div>
+                                           <div className="bg-void-0/50 p-3 rounded border border-zinc-900"><p className="text-xs text-zinc-500 italic font-mono leading-relaxed whitespace-pre-line">{item.definition.replace(/:\s*\n+/g, ': ').replace(/\n{2,}/g, '\n').replace(/([.。!?？!])\s+([A-Z][A-Za-z() ]{2,28}):\s/g, '$1\n$2: ')}</p></div>
                                        )}
                                        <div className="mt-2"><textarea placeholder="Add annotations…" value={item.comment || ''} onChange={(e) => onUpdateComment(item.id, e.target.value)} onFocus={() => lockViewportZoom(true)} onBlur={() => lockViewportZoom(false)} className="annot-ta w-full bg-void-1 border border-zinc-800 rounded p-2 text-xs text-zinc-400 focus:border-neon-cyan focus:outline-none transition-colors min-h-[50px] resize-none font-mono" /></div>
                                    </div>

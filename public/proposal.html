@@ -736,5 +736,392 @@
 </div></section>
 
 <footer><div class="wrap">DECODΞBOOK · VISUAL SYSTEM v2 · PROPOSAL · CHROME‑ONLY · READING SURFACE PROTECTED</div></footer>
+
+<!-- ═══════════════════════════ ADDENDUM · INTERFACE THEMES (2026-11-14) ═══════════════════════════ -->
+<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  #tp{font-family:Inter,system-ui,sans-serif;border-top:2px solid rgba(0,243,255,.35)}
+  #tp,#tp *{box-sizing:border-box;margin:0;padding:0}
+  #tp .tp-mono{font-family:'Share Tech Mono',monospace}
+  #tp .tp-wrap{max-width:1060px;margin:0 auto;padding:0 20px}
+  #tp .tp-hero{padding:46px 0 12px;background:#020202;color:#f4f4f5}
+  #tp .tp-hero h1{font-size:23px;letter-spacing:.04em}
+  #tp .tp-hero h1 .x{color:#00f3ff}
+  #tp .tp-kicker{font-family:'Share Tech Mono',monospace;font-size:11px;letter-spacing:.22em;color:#00f3ff;margin-bottom:10px}
+  #tp .tp-hero p{margin-top:10px;color:#a1a1aa;font-size:13.5px;line-height:1.7;max-width:780px}
+  #tp .tp-hint{margin-top:6px;font-size:12px;color:#8b8b95}
+  #tp .tp-hint b{color:#00f3ff;font-weight:600}
+  #tp .tp-theme{border-top:1px solid rgba(255,255,255,.07)}
+  #tp .tp-inner{background:var(--tbg0);color:var(--ttxt);padding:34px 0 40px}
+  #tp .tp-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  #tp .tp-name{font-family:'Share Tech Mono',monospace;font-size:20px;letter-spacing:.18em;color:var(--taccent)}
+  #tp .tp-tag,#tp .tp-zh{font-size:12px;color:var(--ttxt-dim)}
+  #tp .tp-badge{font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.12em;border:1px solid var(--taccent);color:var(--taccent);border-radius:3px;padding:2px 8px;opacity:.85}
+  #tp .tp-grid{display:grid;grid-template-columns:400px 1fr;gap:22px;margin-top:22px}
+  @media(max-width:900px){#tp .tp-grid{grid-template-columns:1fr}}
+  #tp h3.tp-h{font-family:'Share Tech Mono',monospace;font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--ttxt-dim);margin-bottom:10px}
+  #tp .tp-chiprow{display:flex;gap:8px;margin-bottom:14px}
+  #tp .tp-chip{flex:1;border:1px solid var(--tline);border-radius:6px;overflow:hidden}
+  #tp .tp-chip .sw{height:44px}
+  #tp .tp-chip .cap{padding:5px 7px;font-family:'Share Tech Mono',monospace;font-size:9.5px;color:var(--ttxt-dim);background:var(--tbg1)}
+  #tp .tp-chip .cap b{display:block;color:var(--ttxt);font-size:10px}
+  #tp .tp-hl-list{display:flex;flex-direction:column;gap:6px}
+  #tp .tp-hl{display:flex;align-items:center;gap:10px;border:1px solid var(--tline);border-radius:6px;padding:7px 10px;background:var(--tbg1);cursor:pointer;transition:transform .12s,border-color .12s}
+  #tp .tp-hl:hover{transform:translateX(3px)}
+  #tp .tp-hl.active{border-color:var(--thl);box-shadow:0 0 0 1px var(--thl)}
+  #tp .tp-hl .dot{width:18px;height:18px;border-radius:50%;background:var(--thl);flex:none}
+  #tp .tp-hl .nm{font-size:12px;font-weight:600;color:var(--ttxt);width:118px}
+  #tp .tp-hl .hex{font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--ttxt-dim);width:76px}
+  #tp .tp-hl .demo{font-size:12.5px;font-weight:600;color:var(--thl);margin-left:auto}
+  #tp .tp-theme[data-tpglow="1"] .tp-hl .demo{text-shadow:0 0 6px var(--thl)}
+  #tp .tp-hl .idx{font-family:'Share Tech Mono',monospace;font-size:10px;color:var(--ttxt-dim);width:14px}
+  #tp .tp-reader{border:1px solid var(--tline);border-radius:10px;background:var(--tbg1);overflow:hidden}
+  #tp .tp-rbar{display:flex;align-items:center;gap:8px;background:var(--tbg2);border-bottom:1px solid var(--tline);padding:8px 14px}
+  #tp .tp-rbar .t{font-family:'Share Tech Mono',monospace;font-size:10.5px;letter-spacing:.14em;color:var(--taccent)}
+  #tp .tp-rbar .dots{margin-left:auto;display:flex;gap:5px}
+  #tp .tp-rbar .dots i{width:8px;height:8px;border-radius:50%;background:var(--ttxt-dim);opacity:.35}
+  #tp .tp-rbody{padding:22px 26px;font-family:Lora,Georgia,serif;font-size:15.5px;line-height:1.95;color:var(--ttxt)}
+  #tp .tp-rbody p+p{margin-top:14px}
+  #tp .tp-sent{padding:0 2px;transition:color .15s}
+  #tp .tp-sent.on{color:var(--thl);font-weight:600}
+  #tp .tp-theme[data-tpglow="1"] .tp-sent.on{text-shadow:0 0 3px var(--thl)}
+  #tp .tp-ink{text-decoration:underline;text-decoration-color:var(--thl);text-decoration-thickness:2px;text-underline-offset:5px}
+  #tp a.tp-link{color:var(--thl);text-decoration:underline;text-decoration-color:var(--thl);text-underline-offset:4px;font-weight:600}
+  #tp .tp-split{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--tline)}
+  #tp .tp-split>div{padding:14px 18px;font-size:12.5px;line-height:1.8}
+  #tp .tp-split>div+div{border-left:1px solid var(--tline);color:var(--ttxt-dim)}
+  #tp .tp-rfoot{display:flex;align-items:center;gap:10px;background:var(--tbg2);border-top:1px solid var(--tline);padding:9px 14px}
+  #tp .tp-btn{font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.12em;border:1px solid var(--taccent);color:var(--taccent);background:transparent;border-radius:4px;padding:5px 12px;cursor:pointer}
+  #tp .tp-btn.solid{background:var(--taccent);color:var(--tbg0);font-weight:700}
+  #tp .tp-note{margin-top:12px;font-size:12px;line-height:1.7;color:var(--ttxt-dim)}
+  #tp .tp-note b{color:var(--ttxt)}
+  #tp .tp-foot{padding:40px 0 56px;color:#8b8b95;font-size:12px;line-height:1.8;border-top:1px solid rgba(255,255,255,.07);background:#020202}
+  #tp .tp-foot b{color:#f4f4f5}
+  /* ── per-theme reader textures (pure CSS/SVG, no image assets) ── */
+  /* PAPER = Apple-clean（近乎无痕微粒）· SEPIA = VINTAGE（纯渐变大暖斑+狐斑+晕边，无 SVG 噪声 → 零线条伪影）· MIDNIGHT = DOTS（星点） */
+  #tp #tp-paper{--ttex:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)' opacity='0.03'/%3E%3C/svg%3E");--ttexsize:140px 140px}
+  #tp #tp-sepia{--ttex:radial-gradient(ellipse 120% 100% at 50% 45%, transparent 46%, rgba(112,80,36,.17) 100%),radial-gradient(ellipse 48% 36% at 15% 12%, rgba(139,106,52,.16), transparent 62%),radial-gradient(ellipse 52% 44% at 86% 74%, rgba(126,92,44,.15), transparent 60%),radial-gradient(ellipse 30% 24% at 60% 18%, rgba(146,110,56,.11), transparent 65%),radial-gradient(ellipse 36% 30% at 28% 85%, rgba(133,98,48,.13), transparent 62%),radial-gradient(3px 2.4px at 56px 88px, rgba(128,82,36,.22), transparent),radial-gradient(2px 2px at 300px 42px, rgba(128,82,36,.17), transparent),radial-gradient(2.6px 2.2px at 180px 300px, rgba(120,76,32,.19), transparent),radial-gradient(2px 1.8px at 384px 212px, rgba(128,82,36,.15), transparent);--ttexsize:auto,auto,auto,auto,auto,430px 430px,430px 430px,430px 430px,430px 430px}
+  #tp #tp-midnight{--ttex:radial-gradient(ellipse 70% 45% at 78% -8%, rgba(56,189,248,.09), transparent 62%),radial-gradient(1.4px 1.4px at 18px 32px, rgba(226,232,240,.7), transparent),radial-gradient(1px 1px at 92px 118px, rgba(226,232,240,.5), transparent),radial-gradient(1.6px 1.6px at 156px 58px, rgba(165,243,252,.6), transparent),radial-gradient(1px 1px at 204px 166px, rgba(226,232,240,.42), transparent),radial-gradient(1.1px 1.1px at 58px 200px, rgba(226,232,240,.55), transparent),radial-gradient(1.4px 1.4px at 130px 232px, rgba(167,139,250,.45), transparent),radial-gradient(1px 1px at 236px 84px, rgba(226,232,240,.4), transparent);--ttexsize:auto,260px 260px,260px 260px,260px 260px,260px 260px,260px 260px,260px 260px,260px 260px}
+  #tp .tp-inner{background-image:var(--ttex,none);background-size:var(--ttexsize,auto)}
+  #tp .tp-rbody{background-image:var(--ttex,none);background-size:var(--ttexsize,auto)}
+  #tp .tp-theme.notex .tp-inner,#tp .tp-theme.notex .tp-rbody{background-image:none}
+  #tp .tp-textoggle{margin-left:auto;font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.12em;border:1px solid var(--ttxt-dim);color:var(--ttxt-dim);background:transparent;border-radius:3px;padding:3px 10px;cursor:pointer}
+  #tp .tp-textoggle:hover{border-color:var(--taccent);color:var(--taccent)}
+  #tp .tp-texchip .sw{background-color:var(--tbg0);background-image:var(--ttex,none);background-size:var(--ttexsize,auto)}
+  /* ── full-app interface mock (.tpa) ── */
+  #tp .tpa{border:1px solid var(--tline);border-radius:10px;overflow:hidden;background:var(--tbg0);margin-top:4px}
+  #tp .tpa svg{stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+  #tp .tpa-top{display:flex;align-items:center;gap:12px;padding:8px 12px;background:var(--tbg2);border-bottom:1px solid var(--tline)}
+  #tp .tpa-logo{font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--taccent);letter-spacing:.08em;white-space:nowrap}
+  #tp .tpa-crumb{font-family:'Share Tech Mono',monospace;font-size:9px;color:var(--ttxt-dim);letter-spacing:.12em;white-space:nowrap}
+  #tp .tpa-tabs{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap}
+  #tp .tpa-tab{display:flex;align-items:center;gap:5px;font-family:'Share Tech Mono',monospace;font-size:8.5px;letter-spacing:.08em;color:var(--ttxt-dim);border:1px solid transparent;border-radius:3px;padding:4px 8px;white-space:nowrap}
+  #tp .tpa-tab svg{width:11px;height:11px}
+  #tp .tpa-tab.active{color:var(--taccent);border-color:var(--taccent)}
+  #tp .tp-theme[data-tpglow="1"] .tpa-tab.active{box-shadow:0 0 10px -3px var(--taccent)}
+  #tp .tpa-mid{display:flex;min-height:330px}
+  #tp .tpa-side{width:170px;flex:none;background:var(--tbg2);border-right:1px solid var(--tline);padding:10px 0 8px;display:flex;flex-direction:column}
+  #tp .tpa-book{padding:0 12px 8px;border-bottom:1px solid var(--tline);font-family:'Share Tech Mono',monospace;font-size:8.5px;color:var(--ttxt);letter-spacing:.05em}
+  #tp .tpa-book small{display:block;color:var(--ttxt-dim);font-size:7.5px;margin-top:2px;letter-spacing:.08em}
+  #tp .tpa-search{margin:8px 10px;display:flex;align-items:center;gap:6px;border:1px solid var(--tline);border-radius:3px;padding:4px 7px;font-family:'Share Tech Mono',monospace;font-size:8px;color:var(--ttxt-dim)}
+  #tp .tpa-search svg{width:9px;height:9px}
+  #tp .tpa-ch{padding:4px 12px;font-family:'Share Tech Mono',monospace;font-size:8.2px;letter-spacing:.07em;color:var(--ttxt-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #tp .tpa-ch.active{color:var(--taccent);border-left:2px solid var(--taccent);padding-left:10px}
+  #tp .tp-theme[data-tpglow="1"] .tpa-ch.active{text-shadow:0 0 6px var(--taccent)}
+  #tp .tpa-sidefoot{margin-top:auto;border-top:1px solid var(--tline);padding-top:6px}
+  #tp .tpa-sf{display:flex;align-items:center;gap:7px;padding:4px 12px;font-family:'Share Tech Mono',monospace;font-size:8.2px;letter-spacing:.09em;color:var(--ttxt-dim)}
+  #tp .tpa-sf svg{width:10px;height:10px}
+  #tp .tpa-sf .chip2{margin-left:auto;font-size:6.5px;border:1px solid var(--taccent);color:var(--taccent);border-radius:2px;padding:1px 4px;letter-spacing:.06em}
+  #tp .tpa-main{flex:1;min-width:0;background-color:var(--tbg0);background-image:var(--ttex,none);background-size:var(--ttexsize,auto);display:flex;flex-direction:column}
+  #tp .tp-theme.notex .tpa-main{background-image:none}
+  #tp .tpa-bar{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--tline);background:var(--tbg1)}
+  #tp .tpa-bar .mod{display:flex;align-items:center;gap:6px;font-family:'Share Tech Mono',monospace;font-size:9px;letter-spacing:.12em;color:var(--ttxt)}
+  #tp .tpa-bar svg{width:11px;height:11px}
+  #tp .tpa-sel{margin-left:auto;display:flex;gap:6px;align-items:center}
+  #tp .tpa-sel span{font-family:'Share Tech Mono',monospace;font-size:8px;letter-spacing:.06em;color:var(--taccent);border:1px solid var(--tline);border-radius:3px;padding:3px 8px}
+  #tp .tpa-regen{font-family:'Share Tech Mono',monospace;font-size:8px;letter-spacing:.09em;background:var(--taccent);color:var(--tbg0);border-radius:3px;padding:4px 9px;font-weight:700}
+  #tp .tpa-wave{position:relative;height:58px;background:var(--tbg1);border-bottom:1px solid var(--tline);display:flex;align-items:center;justify-content:center;overflow:hidden}
+  #tp .tpa-wave::before{content:"";position:absolute;inset:10px 12px;color:var(--taccent);background:repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 6px);opacity:.13;-webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 30%,#000 70%,transparent 100%);mask-image:linear-gradient(180deg,transparent 0%,#000 30%,#000 70%,transparent 100%)}
+  #tp .tpa-wave .lbl{position:relative;font-family:'Share Tech Mono',monospace;font-size:9px;letter-spacing:.22em;color:var(--thl)}
+  #tp .tp-theme[data-tpglow="1"] .tpa-wave .lbl{text-shadow:0 0 7px var(--thl)}
+  #tp .tpa-player{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--tline);background:var(--tbg1)}
+  #tp .tpa-player .sp{font-family:'Share Tech Mono',monospace;font-size:8px;color:var(--ttxt-dim)}
+  #tp .tpa-player .sp.on{color:var(--taccent);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+  #tp .tpa-play{width:22px;height:22px;border-radius:50%;background:var(--taccent);display:flex;align-items:center;justify-content:center;margin:0 4px;flex:none}
+  #tp .tpa-play svg{width:9px;height:9px;fill:var(--tbg0);stroke:none;margin-left:1px}
+  #tp .tpa-mini{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--ttxt-dim)}
+  #tp .tpa-mini svg{width:10px;height:10px}
+  #tp .tpa-time{font-family:'Share Tech Mono',monospace;font-size:8px;color:var(--ttxt-dim)}
+  #tp .tpa-read{padding:16px 20px 14px;font-family:Lora,Georgia,serif;font-size:12.5px;line-height:1.9;color:var(--ttxt)}
+  #tp .tpa-split{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--tline);margin-top:auto;background:var(--tbg1)}
+  #tp .tpa-split>div{padding:9px 14px;font-size:9.5px;line-height:1.7}
+  #tp .tpa-split>div+div{border-left:1px solid var(--tline);color:var(--ttxt-dim)}
+  .tp-jump{position:fixed;right:16px;bottom:16px;z-index:9000;font-family:'Share Tech Mono',monospace;font-size:10.5px;letter-spacing:.14em;color:#020202;background:#00f3ff;border-radius:4px;padding:8px 12px;text-decoration:none;box-shadow:0 0 15px rgba(0,243,255,.45)}
+</style>
+<a class="tp-jump" href="#tp">▼ THEMES · 主题配色</a>
+
+<section id="tp">
+  <div class="tp-hero"><div class="tp-wrap">
+    <div class="tp-kicker">ADDENDUM · V3 PROPOSAL</div>
+    <h1>Interface Themes <span class="x">/</span> 阅读主题配色提案</h1>
+    <p>Four reading themes, one per lighting context — night OLED (CYBER, current), bright day (PAPER), warm evening (SEPIA), dim room (MIDNIGHT). Every theme keeps the <b>same 7 highlight slots in the same order</b> (blue → green → red → amber → violet → pink → yellow); only the values re-map, so a user's chosen hue survives theme switches.</p>
+    <p class="tp-hint">▶ <b>点击任意主题里的色条</b>可切换该主题阅读样例中的高亮颜色（高亮 = 彩色文字；暗色主题带辉光，亮色主题不加辉光）。三个新增主题各带<b>专属背景纹理</b>（纸纹 / 羊皮纸斑驳 / 疏星夜空，纯 CSS/SVG 无图片资源），点各主题右上 <b>TEXTURE</b> 按钮可开关对比；CYBER 保持无纹理。</p>
+  </div></div>
+
+  <!-- CYBER -->
+  <div class="tp-theme" id="tp-cyber" data-tpglow="1" style="--tbg0:#020202;--tbg1:#0A0A0C;--tbg2:#050505;--ttxt:#f4f4f5;--ttxt-dim:#8b8b95;--tline:rgba(255,255,255,.1);--taccent:#00f3ff">
+  <div class="tp-inner"><div class="tp-wrap">
+    <div class="tp-head"><span class="tp-name">01 · CYBER</span><span class="tp-badge">CURRENT · 现行</span><span class="tp-tag">Night / OLED true-black</span><span class="tp-zh">夜间 · OLED 纯黑（现有方案，基准）· 无纹理：纯黑保持 OLED 省电与现行质感</span></div>
+    <div class="tp-grid">
+      <div>
+        <h3 class="tp-h">Base · 基底</h3>
+        <div class="tp-chiprow">
+          <div class="tp-chip"><div class="sw" style="background:#020202"></div><div class="cap"><b>#020202</b>background</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#0A0A0C"></div><div class="cap"><b>#0A0A0C</b>panel</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#f4f4f5"></div><div class="cap"><b>#F4F4F5</b>text</div></div>
+        </div>
+        <h3 class="tp-h">7 Highlights · 高亮（点击预览）</h3>
+        <div class="tp-hl-list" data-tpmock="tp-cyber"></div>
+      </div>
+      <div>
+        <h3 class="tp-h">Reader preview · 阅读效果</h3>
+        <div class="tp-reader">
+          <div class="tp-rbar"><span class="t">VOICE_SYNTH :: THE PARETO THEORY</span><span class="dots"><i></i><i></i><i></i></span></div>
+          <div class="tp-rbody">
+            <p><span class="tp-sent">In short, the type includes all those persons in any field who can not let well enough alone and who speculate on how to change it.</span> <span class="tp-sent on">The term used by Pareto to describe the other type, the rentier, is translated into English as the stockholder.</span> <span class="tp-sent">Such people are the routine, steady-going, unimaginative, conserving people, whom the speculator manipulates.</span></p>
+            <p><span class="tp-sent">Whether they were born that way is <span class="tp-ink">beside the point — they are</span>; see <a class="tp-link" href="javascript:void(0)">Mind and Society, ch. XI</a> for the full argument.</span></p>
+          </div>
+          <div class="tp-split"><div>Reading in a language that isn't yours, the meaning keeps slipping away.</div><div>用非母语读书，意义总是溜走。</div></div>
+          <div class="tp-rfoot"><button class="tp-btn solid">INITIATE</button><button class="tp-btn">SYNC</button></div>
+        </div>
+        <p class="tp-note"><b>Rendered values</b>（实际渲染值，取自 HIGHLIGHT_TEXT_COLORS）：高亮 = 彩色文字 + 辉光（drop-shadow），非背景色块。</p>
+      </div>
+    </div>
+    <h3 class="tp-h" style="margin-top:24px">Full interface preview · 整体界面效果（侧栏 / 模块页签 / 图标 / 播放器）</h3>
+    <div class="tpa-slot"></div>
+  </div></div>
+  </div>
+
+  <!-- PAPER -->
+  <div class="tp-theme" id="tp-paper" data-tpglow="0" style="--tbg0:#FFFFFF;--tbg1:#FFFFFF;--tbg2:#F2F2F7;--ttxt:#000000;--ttxt-dim:#6E6E73;--tline:rgba(0,0,0,.12);--taccent:#007AFF">
+  <div class="tp-inner"><div class="tp-wrap">
+    <div class="tp-head"><span class="tp-name">02 · PAPER</span><span class="tp-badge">NEW · 新增</span><span class="tp-tag">Bright day / Apple-clean white</span><span class="tp-zh">白昼 · Apple 风纸白（正文纯黑 · iOS 官方无障碍色板）</span><button class="tp-textoggle" data-tptex="tp-paper">TEXTURE: ON</button></div>
+    <div class="tp-grid">
+      <div>
+        <h3 class="tp-h">Base · 基底</h3>
+        <div class="tp-chiprow">
+          <div class="tp-chip"><div class="sw" style="background:#FFFFFF"></div><div class="cap"><b>#FFFFFF</b>background</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#F2F2F7"></div><div class="cap"><b>#F2F2F7</b>panel</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#000000"></div><div class="cap"><b>#000000</b>text · 纯黑</div></div>
+          <div class="tp-chip tp-texchip"><div class="sw"></div><div class="cap"><b>Micro Grain</b>texture · 微粒</div></div>
+        </div>
+        <h3 class="tp-h">7 Highlights · 高亮（点击预览）</h3>
+        <div class="tp-hl-list" data-tpmock="tp-paper"></div>
+      </div>
+      <div>
+        <h3 class="tp-h">Reader preview · 阅读效果</h3>
+        <div class="tp-reader">
+          <div class="tp-rbar"><span class="t">VOICE_SYNTH :: THE PARETO THEORY</span><span class="dots"><i></i><i></i><i></i></span></div>
+          <div class="tp-rbody">
+            <p><span class="tp-sent">In short, the type includes all those persons in any field who can not let well enough alone and who speculate on how to change it.</span> <span class="tp-sent on">The term used by Pareto to describe the other type, the rentier, is translated into English as the stockholder.</span> <span class="tp-sent">Such people are the routine, steady-going, unimaginative, conserving people, whom the speculator manipulates.</span></p>
+            <p><span class="tp-sent">Whether they were born that way is <span class="tp-ink">beside the point — they are</span>; see <a class="tp-link" href="javascript:void(0)">Mind and Society, ch. XI</a> for the full argument.</span></p>
+          </div>
+          <div class="tp-split"><div>Reading in a language that isn't yours, the meaning keeps slipping away.</div><div>用非母语读书，意义总是溜走。</div></div>
+          <div class="tp-rfoot"><button class="tp-btn solid">INITIATE</button><button class="tp-btn">SYNC</button></div>
+        </div>
+        <p class="tp-note">Palette = <b>Apple HIG accessible (light) 官方原值</b>——iOS 系统七色的无障碍深色变体，白底全部 ≥ 4.5:1；正文<b>纯黑 #000000</b>、背景纯白、面板 systemGray6（#F2F2F7）、UI 强调 #007AFF——整体即 Apple 质感。<br><b>Texture · Micro Grain 微粒</b>：仅 3% 超细噪点（Apple 式"近乎无痕"的克制），与 SEPIA 的重做旧形成两极。</p>
+      </div>
+    </div>
+    <h3 class="tp-h" style="margin-top:24px">Full interface preview · 整体界面效果（侧栏 / 模块页签 / 图标 / 播放器）</h3>
+    <div class="tpa-slot"></div>
+  </div></div>
+  </div>
+
+  <!-- SEPIA -->
+  <div class="tp-theme" id="tp-sepia" data-tpglow="0" style="--tbg0:#F4ECD8;--tbg1:#FBF5E6;--tbg2:#EBE1C9;--ttxt:#3B2F1E;--ttxt-dim:#7A6A50;--tline:rgba(59,47,30,.16);--taccent:#1D4E5F">
+  <div class="tp-inner"><div class="tp-wrap">
+    <div class="tp-head"><span class="tp-name">03 · SEPIA</span><span class="tp-badge">NEW · 新增</span><span class="tp-tag">Vintage / old-book parchment</span><span class="tp-zh">复古 · 旧书羊皮纸（Kindle 同款 #F4ECD8 基底 + 全套复古墨色 + 做旧质感）</span><button class="tp-textoggle" data-tptex="tp-sepia">TEXTURE: ON</button></div>
+    <div class="tp-grid">
+      <div>
+        <h3 class="tp-h">Base · 基底</h3>
+        <div class="tp-chiprow">
+          <div class="tp-chip"><div class="sw" style="background:#F4ECD8"></div><div class="cap"><b>#F4ECD8</b>background</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#EBE1C9"></div><div class="cap"><b>#EBE1C9</b>panel</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#3B2F1E"></div><div class="cap"><b>#3B2F1E</b>text</div></div>
+          <div class="tp-chip tp-texchip"><div class="sw"></div><div class="cap"><b>Aged Parchment</b>texture · 做旧</div></div>
+        </div>
+        <h3 class="tp-h">7 Highlights · 高亮（点击预览）</h3>
+        <div class="tp-hl-list" data-tpmock="tp-sepia"></div>
+      </div>
+      <div>
+        <h3 class="tp-h">Reader preview · 阅读效果</h3>
+        <div class="tp-reader">
+          <div class="tp-rbar"><span class="t">VOICE_SYNTH :: THE PARETO THEORY</span><span class="dots"><i></i><i></i><i></i></span></div>
+          <div class="tp-rbody">
+            <p><span class="tp-sent">In short, the type includes all those persons in any field who can not let well enough alone and who speculate on how to change it.</span> <span class="tp-sent on">The term used by Pareto to describe the other type, the rentier, is translated into English as the stockholder.</span> <span class="tp-sent">Such people are the routine, steady-going, unimaginative, conserving people, whom the speculator manipulates.</span></p>
+            <p><span class="tp-sent">Whether they were born that way is <span class="tp-ink">beside the point — they are</span>; see <a class="tp-link" href="javascript:void(0)">Mind and Society, ch. XI</a> for the full argument.</span></p>
+          </div>
+          <div class="tp-split"><div>Reading in a language that isn't yours, the meaning keeps slipping away.</div><div>用非母语读书，意义总是溜走。</div></div>
+          <div class="tp-rfoot"><button class="tp-btn solid">INITIATE</button><button class="tp-btn">SYNC</button></div>
+        </div>
+        <p class="tp-note">Palette = <b>vintage book inks 复古墨色</b> — Prussian ink 普鲁士墨蓝 · moss 苔藓绿 · oxblood 牛血红 · burnt sienna 熟赭 · aged plum 陈年李紫 · dusty rose 灰玫瑰 · old mustard 旧芥末——全套降饱和做旧，像旧书里的印刷墨。<br><b>Texture · Aged Parchment 做旧羊皮纸</b>：纯径向渐变<b>大暖斑</b>（无 SVG 噪声→零线条伪影）+ <b>狐斑 foxing</b>（旧纸岁月斑点，430px 稀疏平铺）+ <b>四周重晕边</b>——块状暖色包浆，与 PAPER 的"近乎无痕"两极分明。</p>
+      </div>
+    </div>
+    <h3 class="tp-h" style="margin-top:24px">Full interface preview · 整体界面效果（侧栏 / 模块页签 / 图标 / 播放器）</h3>
+    <div class="tpa-slot"></div>
+  </div></div>
+  </div>
+
+  <!-- MIDNIGHT -->
+  <div class="tp-theme" id="tp-midnight" data-tpglow="1" style="--tbg0:#0F172A;--tbg1:#1E293B;--tbg2:#162032;--ttxt:#E2E8F0;--ttxt-dim:#94A3B8;--tline:rgba(226,232,240,.12);--taccent:#38BDF8">
+  <div class="tp-inner"><div class="tp-wrap">
+    <div class="tp-head"><span class="tp-name">04 · MIDNIGHT</span><span class="tp-badge">NEW · 新增</span><span class="tp-tag">Dim room / soft dark</span><span class="tp-zh">昏暗环境 · 柔和深蓝灰（非纯黑，减少散光拖影；霓虹降一档亮度）</span><button class="tp-textoggle" data-tptex="tp-midnight">TEXTURE: ON</button></div>
+    <div class="tp-grid">
+      <div>
+        <h3 class="tp-h">Base · 基底</h3>
+        <div class="tp-chiprow">
+          <div class="tp-chip"><div class="sw" style="background:#0F172A"></div><div class="cap"><b>#0F172A</b>background</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#1E293B"></div><div class="cap"><b>#1E293B</b>panel</div></div>
+          <div class="tp-chip"><div class="sw" style="background:#E2E8F0"></div><div class="cap"><b>#E2E8F0</b>text</div></div>
+          <div class="tp-chip tp-texchip"><div class="sw"></div><div class="cap"><b>Starfield</b>texture · 疏星</div></div>
+        </div>
+        <h3 class="tp-h">7 Highlights · 高亮（点击预览）</h3>
+        <div class="tp-hl-list" data-tpmock="tp-midnight"></div>
+      </div>
+      <div>
+        <h3 class="tp-h">Reader preview · 阅读效果</h3>
+        <div class="tp-reader">
+          <div class="tp-rbar"><span class="t">VOICE_SYNTH :: THE PARETO THEORY</span><span class="dots"><i></i><i></i><i></i></span></div>
+          <div class="tp-rbody">
+            <p><span class="tp-sent">In short, the type includes all those persons in any field who can not let well enough alone and who speculate on how to change it.</span> <span class="tp-sent on">The term used by Pareto to describe the other type, the rentier, is translated into English as the stockholder.</span> <span class="tp-sent">Such people are the routine, steady-going, unimaginative, conserving people, whom the speculator manipulates.</span></p>
+            <p><span class="tp-sent">Whether they were born that way is <span class="tp-ink">beside the point — they are</span>; see <a class="tp-link" href="javascript:void(0)">Mind and Society, ch. XI</a> for the full argument.</span></p>
+          </div>
+          <div class="tp-split"><div>Reading in a language that isn't yours, the meaning keeps slipping away.</div><div>用非母语读书，意义总是溜走。</div></div>
+          <div class="tp-rfoot"><button class="tp-btn solid">INITIATE</button><button class="tp-btn">SYNC</button></div>
+        </div>
+        <p class="tp-note">Same hues as CYBER, one notch softer（与 CYBER 同色相、降一档亮度）— less glare on slate-blue; green/amber/violet shared with CYBER by design.<br><b>Texture · Starfield 疏星夜空</b>：稀疏星点（260px 平铺、亮度提升一档、白/冰蓝/淡紫三种色温、8 颗/铺）+ 右上冰蓝星云辉光——点状结构，密度仍低至不扰行文。</p>
+      </div>
+    </div>
+    <h3 class="tp-h" style="margin-top:24px">Full interface preview · 整体界面效果（侧栏 / 模块页签 / 图标 / 播放器）</h3>
+    <div class="tpa-slot"></div>
+  </div></div>
+  </div>
+
+  <div class="tp-foot"><div class="tp-wrap">
+    <p><b>Placement · 放置位置</b>：SYS_CONFIG（SettingsModal）新增 <span class="tp-mono" style="color:#00f3ff">Interface_Theme</span> 一行，位于 Highlight_Hue 正上方；主题决定背景 + 重映射下方 7 个色点。实现：根节点 <span class="tp-mono">data-theme</span> + CSS 变量接管现有 void/fg/neon tokens。</p>
+    <p style="margin-top:8px">Slot order is invariant across themes · 七个槽位次序恒定：blue → green → red → amber → violet → pink → yellow（id: indigo / emerald / rose / amber / violet / pink / yellow）。</p>
+  </div></div>
+</section>
+
+<script>
+(function(){
+  var TP_THEMES = {
+    'tp-cyber': [
+      ['Neon Blue','#00F3FF'],['Matrix Green','#34D399'],['Laser Red','#FF003C'],['Solar Amber','#FBBF24'],
+      ['Ultra Violet','#A78BFA'],['Neural Pink','#FF4FD8'],['Cyber Yellow','#FCEE0A']],
+    'tp-paper': [
+      ['Apple Blue','#0040DD'],['Apple Green','#248A3D'],['Apple Red','#D70015'],['Apple Orange','#C93400'],
+      ['Apple Purple','#8944AB'],['Apple Pink','#D30F45'],['Apple Yellow','#B25000']],
+    'tp-sepia': [
+      ['Prussian Ink','#1D4E5F'],['Moss Green','#556B2F'],['Oxblood','#8C2F39'],['Burnt Sienna','#A0522D'],
+      ['Aged Plum','#5E3A60'],['Dusty Rose','#A14D5A'],['Old Mustard','#8A6D1F']],
+    'tp-midnight': [
+      ['Ice Blue','#38BDF8'],['Mint Green','#34D399'],['Coral Red','#FB7185'],['Soft Amber','#FBBF24'],
+      ['Ultra Violet','#A78BFA'],['Orchid Pink','#F472B6'],['Pale Yellow','#FDE047']],
+  };
+  document.querySelectorAll('#tp .tp-hl-list').forEach(function(list){
+    var sectionId = list.getAttribute('data-tpmock');
+    var section = document.getElementById(sectionId);
+    var setHue = function(hex){ section.style.setProperty('--thl', hex); };
+    TP_THEMES[sectionId].forEach(function(entry, i){
+      var row = document.createElement('div');
+      row.className = 'tp-hl' + (i === 0 ? ' active' : '');
+      row.style.setProperty('--thl', entry[1]);
+      row.innerHTML = '<span class="idx">' + (i+1) + '</span><span class="dot"></span><span class="nm">' + entry[0] + '</span><span class="hex">' + entry[1] + '</span><span class="demo">Highlight</span>';
+      row.addEventListener('click', function(){
+        list.querySelectorAll('.tp-hl').forEach(function(r){ r.classList.remove('active'); });
+        row.classList.add('active');
+        setHue(entry[1]);
+      });
+      list.appendChild(row);
+    });
+    setHue(TP_THEMES[sectionId][0][1]);
+  });
+  document.querySelectorAll('#tp .tp-textoggle').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var sec = document.getElementById(btn.getAttribute('data-tptex'));
+      var off = sec.classList.toggle('notex');
+      btn.textContent = off ? 'TEXTURE: OFF' : 'TEXTURE: ON';
+    });
+  });
+
+  // ── full-app interface mock, injected per theme (colors/texture come from the section's CSS vars) ──
+  var IC = {
+    search:'<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>',
+    wave:'<svg viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-8 2 3h6"/></svg>',
+    cast:'<svg viewBox="0 0 24 24"><circle cx="8" cy="10" r="2.4"/><circle cx="16" cy="10" r="2.4"/><path d="M4.5 18a3.5 3.5 0 0 1 7 0M12.5 18a3.5 3.5 0 0 1 7 0"/></svg>',
+    img:'<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5"/><circle cx="9" cy="10" r="1.5"/><path d="M5 17l5-5 4 4 2-2 3 3"/></svg>',
+    film:'<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M4 9h16M4 15h16M9 5v14M15 5v14"/></svg>',
+    mem:'<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
+    gear:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 5V3M12 21v-2M5 12H3M21 12h-2M6.5 6.5L5 5M19 19l-1.5-1.5M6.5 17.5L5 19M19 5l-1.5 1.5"/></svg>',
+    folder:'<svg viewBox="0 0 24 24"><path d="M4 7h5l2 2h9v10H4z"/></svg>',
+    inbox:'<svg viewBox="0 0 24 24"><path d="M4 13l3-8h10l3 8v6H4z"/><path d="M4 13h5a3 3 0 0 0 6 0h5"/></svg>',
+    user:'<svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.2"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg>',
+    mic:'<svg viewBox="0 0 24 24"><rect x="9" y="4" width="6" height="10" rx="3"/><path d="M6.5 11a5.5 5.5 0 0 0 11 0M12 16.5V20"/></svg>',
+    play:'<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    dl:'<svg viewBox="0 0 24 24"><path d="M12 4v10M8 10.5l4 4 4-4M5 19h14"/></svg>',
+    share:'<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.2"/><circle cx="17" cy="6" r="2.2"/><circle cx="17" cy="18" r="2.2"/><path d="M8 11l7-4M8 13l7 4"/></svg>'
+  };
+  var APP_HTML =
+    '<div class="tpa">' +
+      '<div class="tpa-top">' +
+        '<span class="tpa-logo">&gt;_ DecodΞbook</span><span class="tpa-crumb">10 · THE PARETO THEORY</span>' +
+        '<div class="tpa-tabs">' +
+          '<span class="tpa-tab active">' + IC.wave + 'VOICE_SYNTH</span>' +
+          '<span class="tpa-tab">' + IC.cast + 'NET_CAST</span>' +
+          '<span class="tpa-tab">' + IC.img + 'VISUAL_CORE</span>' +
+          '<span class="tpa-tab">' + IC.film + 'CINE_RENDER</span>' +
+          '<span class="tpa-tab">' + IC.mem + 'MEM_LOG</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="tpa-mid">' +
+        '<aside class="tpa-side">' +
+          '<div class="tpa-book">A TECHNIQUE FOR PRODUCING IDE…<small>JAMES WEBB YOUNG</small></div>' +
+          '<div class="tpa-search">' + IC.search + 'SEARCH_FULLTEXT</div>' +
+          '<div class="tpa-ch">07 PREFATORY NOTE</div>' +
+          '<div class="tpa-ch">08 HOW IT STARTED</div>' +
+          '<div class="tpa-ch">09 THE FORMULA OF EXPERIE…</div>' +
+          '<div class="tpa-ch active">10 THE PARETO THEORY</div>' +
+          '<div class="tpa-ch">11 TRAINING THE MIND</div>' +
+          '<div class="tpa-ch">12 COMBINING OLD ELEMENTS</div>' +
+          '<div class="tpa-sidefoot">' +
+            '<div class="tpa-sf">' + IC.gear + 'SYS_CONFIG</div>' +
+            '<div class="tpa-sf">' + IC.folder + 'GEN_FILES</div>' +
+            '<div class="tpa-sf">' + IC.inbox + 'MY_INBOX</div>' +
+            '<div class="tpa-sf">' + IC.user + 'MY_ACCOUNT<span class="chip2">PREMIUM</span></div>' +
+          '</div>' +
+        '</aside>' +
+        '<main class="tpa-main">' +
+          '<div class="tpa-bar"><span class="mod">' + IC.mic + 'VOICE_SYNTH</span>' +
+            '<div class="tpa-sel"><span>PUCK ▾</span><span>ORIGINAL ▾</span><span class="tpa-regen">⟳ REGENERATE</span></div>' +
+          '</div>' +
+          '<div class="tpa-wave"><span class="lbl">● THE PARETO THEORY — 03:12</span></div>' +
+          '<div class="tpa-player">' +
+            '<span class="sp">0.50x</span><span class="sp">0.75x</span><span class="sp on">1.00x</span><span class="sp">1.25x</span><span class="sp">1.50x</span><span class="sp">2.00x</span>' +
+            '<span class="tpa-play">' + IC.play + '</span>' +
+            '<div class="tpa-mini">' + IC.dl + IC.share + '<span class="tpa-time">00:36/02:23</span></div>' +
+          '</div>' +
+          '<div class="tpa-read">' +
+            '<span class="tp-sent">In short, the type includes all those persons who can not let well enough alone.</span> ' +
+            '<span class="tp-sent on">The term used by Pareto to describe the other type is translated as the stockholder.</span> ' +
+            '<span class="tp-sent">Such people are the routine, conserving people, whom the <span class="tp-ink">speculator manipulates</span>; see <a class="tp-link" href="javascript:void(0)">ch. XI</a>.</span>' +
+          '</div>' +
+          '<div class="tpa-split"><div>Reading in a language that isn\'t yours, the meaning keeps slipping away.</div><div>用非母语读书，意义总是溜走。</div></div>' +
+        '</main>' +
+      '</div>' +
+    '</div>';
+  document.querySelectorAll('#tp .tpa-slot').forEach(function(slot){ slot.innerHTML = APP_HTML; });
+})();
+</script>
 </body>
 </html>

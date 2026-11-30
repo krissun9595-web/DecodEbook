@@ -91,5 +91,13 @@ delete from public.subscriptions s
  where s.id = r.id and r.rn > 1;
 
 -- Enforce one row per user so the webhook upsert (?on_conflict=user_id) MERGES onto it.
-alter table public.subscriptions
-  add constraint subscriptions_user_id_key unique (user_id);
+-- Guarded: prod's original baseline may already carry this unique key (42P07 otherwise).
+do $$ begin
+  if not exists (
+    select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = 'subscriptions_user_id_key'
+  ) then
+    alter table public.subscriptions
+      add constraint subscriptions_user_id_key unique (user_id);
+  end if;
+end $$;

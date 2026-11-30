@@ -16,7 +16,9 @@ import { getFileOrCloud } from '../services/figureSync';
 import { shareFile } from '../utils/share';
 import { titleCase, chapterFileLabel } from '../utils/filename';
 import { trackGeneration, trackShare, trackError } from '../utils/analytics';
+import { scrubVendor } from '../utils/scrubVendor';
 import { isIOS } from '../utils/device';
+import { canvasFade, vizL, isLightTheme, vizHue, vizSat, accentRgb, canvasFadeFor } from '../utils/themeCanvas';
 
 interface Props {
   chapter: Chapter;
@@ -114,19 +116,19 @@ const initialPodcastPlayerMinimized = (): boolean => {
   return lastPodcastPlayerMinimized;
 };
 
-const HOST_CONFIG: Record<string, { host1: string, voice1: string, desc1: string, host2: string, voice2: string, desc2: string }> = {
-  'Engaging': { host1: 'Alex', voice1: 'Puck', desc1: 'warm male narrator, curious and enthusiastic', host2: 'Jordan', voice2: 'Kore', desc2: 'sharp female analyst, adds depth and counterpoints' },
-  'Aggressive': { host1: 'Titan', voice1: 'Fenrir', desc1: 'intense male commander, speaks with raw energy', host2: 'Viper', voice2: 'Kore', desc2: 'calculating female operative, cold precision in every word' },
-  'Incisive': { host1: 'Cipher', voice1: 'Puck', desc1: 'quick-witted male investigator, asks piercing questions', host2: 'Oracle', voice2: 'Kore', desc2: 'all-knowing female oracle, delivers insights melodically' },
-  'Humorous': { host1: 'Jester', voice1: 'Fenrir', desc1: 'bold male comedian, delivers punchlines with gravel voice', host2: 'Pixel', voice2: 'Kore', desc2: 'witty female sidekick, quick comebacks and wordplay' },
-  'Instructive': { host1: 'Professor', voice1: 'Charon', desc1: 'authoritative male professor, explains with deep resonant voice', host2: 'Student', voice2: 'Zephyr', desc2: 'eager female learner, asks thoughtful questions softly' },
-  'Cyber-Noir': { host1: 'Detective', voice1: 'Fenrir', desc1: 'gruff male private eye, speaks in short hard-boiled sentences', host2: 'Client', voice2: 'Kore', desc2: 'mysterious female informant, speaks smoothly with hidden motives' },
-  'Sarcastic': { host1: 'Glitch', voice1: 'Puck', desc1: 'sardonic male hacker, dripping with irony', host2: 'System', voice2: 'Kore', desc2: 'deadpan female AI, responds literally to sarcasm' },
-  'Philosophical': { host1: 'Sage', voice1: 'Charon', desc1: 'deep-voiced male elder, speaks in measured profound statements', host2: 'Seeker', voice2: 'Zephyr', desc2: 'gentle female questioner, probes with calm curiosity' },
-  'Debate': { host1: 'Pro', voice1: 'Puck', desc1: 'confident male advocate, builds arguments persuasively', host2: 'Con', voice2: 'Kore', desc2: 'fierce female challenger, dismantles arguments with eloquence' },
-  'Street-Samurai': { host1: 'Ronin', voice1: 'Fenrir', desc1: 'battle-hardened male warrior, speaks with gruff authority', host2: 'Katana', voice2: 'Kore', desc2: 'elegant female strategist, precise and melodic' },
-  'Corpo-Rat': { host1: 'Exec', voice1: 'Charon', desc1: 'deep-voiced male executive, speaks with boardroom authority', host2: 'Assistant', voice2: 'Kore', desc2: 'sharp female corporate climber, energetic and agreeable' },
-  'Netrunner': { host1: 'Zero', voice1: 'Puck', desc1: 'fast-talking male hacker, excited about data', host2: 'One', voice2: 'Kore', desc2: 'cool female AI companion, responds with smooth precision' },
+const HOST_CONFIG: Record<string, { host1: string, voice1: string, host2: string, voice2: string }> = {
+  'Engaging': { host1: 'Alex', voice1: 'Puck', host2: 'Jordan', voice2: 'Kore' },
+  'Aggressive': { host1: 'Titan', voice1: 'Fenrir', host2: 'Viper', voice2: 'Kore' },
+  'Incisive': { host1: 'Cipher', voice1: 'Puck', host2: 'Oracle', voice2: 'Kore' },
+  'Humorous': { host1: 'Jester', voice1: 'Fenrir', host2: 'Pixel', voice2: 'Kore' },
+  'Instructive': { host1: 'Professor', voice1: 'Charon', host2: 'Student', voice2: 'Zephyr' },
+  'Cyber-Noir': { host1: 'Detective', voice1: 'Fenrir', host2: 'Client', voice2: 'Kore' },
+  'Sarcastic': { host1: 'Glitch', voice1: 'Puck', host2: 'System', voice2: 'Kore' },
+  'Philosophical': { host1: 'Sage', voice1: 'Charon', host2: 'Seeker', voice2: 'Zephyr' },
+  'Debate': { host1: 'Pro', voice1: 'Puck', host2: 'Con', voice2: 'Kore' },
+  'Street-Samurai': { host1: 'Ronin', voice1: 'Fenrir', host2: 'Katana', voice2: 'Kore' },
+  'Corpo-Rat': { host1: 'Exec', voice1: 'Charon', host2: 'Assistant', voice2: 'Kore' },
+  'Netrunner': { host1: 'Zero', voice1: 'Puck', host2: 'One', voice2: 'Kore' },
 };
 
 export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileContext, bookId, bookTitle }) => {
@@ -141,11 +143,11 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
   const genAbortRef = useRef<AbortController | null>(null); // STOP aborts live per-line TTS
   const [isPlaying, setIsPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [creditTier, setCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [podProgress, setPodProgress] = useState('WRITING_SCRIPT...'); // 2-phase loader: script → audio
   const [selectedTone, setSelectedTone] = useState(lastPodcastTone || 'Engaging');
   const [selectedLanguage, setSelectedLanguage] = useState(initialPodcastLanguage);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [playbackRate, setPlaybackRate] = useState<number>(() => { const v = Number(readStoredValue('podcast_playback_rate')); return SPEEDS.includes(v) ? v : 1; });
   const [isPlayerMinimized, setIsPlayerMinimized] = useState(initialPodcastPlayerMinimized);
   
   // Progress State
@@ -279,11 +281,24 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
     const key = buildCacheKey(bookId, chapter.id, 'podcast-audio', selectedTone, selectedLanguage);
     podcastGenKeyRef.current = key;
 
+    // Switching tone/language while a podcast is PLAYING must STOP the element. Setting audioSrc=null
+    // alone doesn't stop an already-playing MediaElement — it keeps playing the buffered audio, the
+    // progress bar keeps advancing (onTimeUpdate overwrites the resets below), and the play button
+    // desyncs with no way to stop it. Pause + detach the source first.
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      try { audioRef.current.load(); } catch { /* ignore */ }
+    }
     // Clear previous state so old script with different host names doesn't linger
     setScript(null);
     setSegments([]);
     setActiveIndex(-1);
     setPartial(false);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setPlaybackProgress(0);
     if (audioSrc) { URL.revokeObjectURL(audioSrc); setAudioSrc(null); }
 
     const load = async () => {
@@ -331,7 +346,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
           }
         } catch (e: any) {
           if (!cancelled) {
-            if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+            if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier ?? 'free');
             else setError("Failed to generate podcast, try again later.");
           }
         } finally {
@@ -369,6 +384,17 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
     const gate = await ensureCredits('podcastAudio');
     if (!gate.ok) { setCreditTier(gate.tier); return; }
 
+    // Only a RESUME (stopped mid-generation) reuses the paid script + finished lines. A REGENERATE must
+    // drop the finished episode + its saved playback position so the player doesn't keep showing the old
+    // podcast's progress, AND must force a FRESH script (see `resuming` gate on cachedScript below) —
+    // otherwise it just replays the old/broken script and the cached lines flash by instantly.
+    const resuming = partial;
+    if (!resuming) {
+      if (audioSrc) { URL.revokeObjectURL(audioSrc); setAudioSrc(null); }
+      setCurrentTime(0); setDuration(0); setPlaybackProgress(0); setIsPlaying(false); setActiveIndex(-1);
+      podcastPlaybackPositions.delete(genKey);
+    }
+
     setIsLoading(true);
     setHasInitiated(true);
     setError(null);
@@ -393,7 +419,8 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
         const scriptKey = buildCacheKey(capturedBookId, capturedChapter.id, 'podcast-script', capturedTone, capturedLanguage);
         // RESUME: reuse a cached script (from a prior partial) so the dialogue + per-line keys match → no script re-charge.
         let cachedScript: { script: string; episodeTitle: string } | undefined;
-        try { const sf = await getFileOrCloud(scriptKey); if (sf) cachedScript = { script: await sf.blob.text(), episodeTitle: readPodcastTitle(genKey) || '' }; } catch {}
+        // RESUME reuses the paid script; REGENERATE/INITIATE force a fresh one.
+        if (resuming) { try { const sf = await getFileOrCloud(scriptKey); if (sf) cachedScript = { script: await sf.blob.text(), episodeTitle: readPodcastTitle(genKey) || '' }; } catch {} }
         const lineKey = (voice: string, text: string) => buildCacheKey(capturedBookId, capturedChapter.id, 'podcast-line', capturedTone, capturedLanguage, voice, hashLine(text));
         const lineCache = {
           get: async (voice: string, text: string) => { try { const f = await getFile(lineKey(voice, text)); return f ? await f.blob.text() : null; } catch { return null; } },
@@ -464,8 +491,8 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
       }
     } catch (e: any) {
       if (!abortRef.current) {
-        if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
-        else setError(e.message || "Failed to generate podcast. Please try again.");
+        if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier ?? 'free');
+        else setError(e.message ? scrubVendor(e.message) : "Failed to generate podcast. Please try again.");
       }
     } finally {
       if (!abortRef.current && podcastGenKeyRef.current === genKey) {
@@ -586,6 +613,8 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
       audioRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, audioSrc]);
+  // Persist the chosen speed per-module → survives style/language changes AND remounts (module switch).
+  useEffect(() => { writeStoredValue('podcast_playback_rate', String(playbackRate)); }, [playbackRate]);
 
   useEffect(() => {
     if (!isPlaying || !audioRef.current) {
@@ -639,19 +668,19 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
           mid = (mid / (split2 - split1)) / 255;
           high = (high / (bufferLength - split2)) / 255;
 
-          ctx.fillStyle = 'rgba(2, 4, 8, 0.2)';
+          ctx.fillStyle = canvasFadeFor(ctx, 0.2);
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           
           const centerX = canvas.width / 2;
           const centerY = canvas.height / 2;
 
           ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalCompositeOperation = isLightTheme() ? 'source-over' : 'lighter';
           const waveCount = 3;
           for (let w = 0; w < waveCount; w++) {
             ctx.beginPath();
             ctx.lineWidth = 1.5 + (w * 0.5);
-            ctx.strokeStyle = `hsla(${180 + w * 20}, 100%, 70%, ${0.2 + mid * 0.5})`;
+            ctx.strokeStyle = `hsla(${vizHue(w * 20)}, ${vizSat()}%, ${vizL(70)}%, ${0.2 + mid * 0.5})`;
             
             const amplitude = (60 + w * 20) * (bass + mid * 0.5);
             const freq = 0.005 + (w * 0.002);
@@ -664,22 +693,22 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
             }
             ctx.stroke();
             ctx.shadowBlur = 10 * bass;
-            ctx.shadowColor = `rgba(0, 243, 255, 0.8)`;
+            ctx.shadowColor = `rgba(${accentRgb()}, 0.8)`;
           }
           ctx.restore();
 
           const barWidth = (canvas.width / bufferLength) * 2.5;
           let barX = 0;
           ctx.save();
-          ctx.globalCompositeOperation = 'screen';
+          ctx.globalCompositeOperation = isLightTheme() ? 'source-over' : 'screen';
           for (let i = 0; i < bufferLength / 2; i++) {
             const barHeight = (dataArray[i] / 255) * 120;
             const hue = 180 + (i / bufferLength) * 100;
             const drawBar = (x: number) => {
               const grad = ctx.createLinearGradient(x, centerY - barHeight/2, x, centerY + barHeight/2);
-              grad.addColorStop(0, `hsla(${hue}, 100%, 50%, 0)`);
-              grad.addColorStop(0.5, `hsla(${hue}, 100%, 70%, ${0.6 * mid})`);
-              grad.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
+              grad.addColorStop(0, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, 50%, 0)`);
+              grad.addColorStop(0.5, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, ${vizL(70)}%, ${0.6 * mid})`);
+              grad.addColorStop(1, `hsla(${vizHue(hue - 180)}, ${vizSat()}%, 50%, 0)`);
               ctx.fillStyle = grad;
               ctx.fillRect(x, centerY - barHeight/2, barWidth - 1, barHeight);
             };
@@ -704,7 +733,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
             p.x += p.vx;
             p.y += p.vy;
             const alpha = p.life * (0.1 + high * 0.8);
-            ctx.fillStyle = `hsla(${p.hue}, 100%, 80%, ${alpha})`;
+            ctx.fillStyle = `hsla(${vizHue(p.hue - 180)}, ${vizSat()}%, ${vizL(80)}%, ${alpha})`;
             if (p.type === 'data') {
                 ctx.font = '6px monospace';
                 ctx.fillText(Math.random() > 0.5 ? '1' : '0', p.x, p.y);
@@ -720,8 +749,8 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
           });
           const coreSize = 30 + (bass * 60);
           const coreGradient = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, coreSize);
-          coreGradient.addColorStop(0, `rgba(255, 255, 255, ${0.4 * bass})`);
-          coreGradient.addColorStop(0.3, `rgba(0, 243, 255, ${0.2 * mid})`);
+          coreGradient.addColorStop(0, isLightTheme() ? `rgba(${accentRgb()}, ${0.15 * bass})` : `rgba(255, 255, 255, ${0.4 * bass})`);
+          coreGradient.addColorStop(0.3, `rgba(${accentRgb()}, ${0.2 * mid})`);
           coreGradient.addColorStop(1, 'transparent');
           ctx.fillStyle = coreGradient;
           ctx.beginPath();
@@ -751,7 +780,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
     <div className="h-full flex flex-col font-sans text-zinc-100 overflow-hidden text-left">
        <div className="hud-panel mb-1.5 md:mb-2 flex items-center justify-between shrink-0 w-full flex-wrap gap-2">
           <div className="hidden md:flex items-center gap-4">
-              <div className="flex items-center gap-2 text-white font-bold tracking-widest uppercase font-mono text-[11px]">
+              <div className="flex items-center gap-2 text-fg-hi font-bold tracking-widest uppercase font-mono text-[11px]">
                  <Mic2 size={16} className="text-neon-cyan" />
                  <span>NET_CAST</span>
               </div>
@@ -778,14 +807,14 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
        <div className="flex-1 flex flex-col gap-1.5 md:gap-2 overflow-hidden w-full">
            <div className={`content-panel rounded-lg p-0 relative overflow-hidden shrink-0 flex flex-col shadow-2xl transition-all duration-300 ease-in-out ${isPlayerMinimized ? 'h-[42px] md:h-[50px]' : 'aspect-[2/1] md:aspect-auto md:h-[277px]'}`}>
                {!isPlayerMinimized && (
-                   <div className="flex-1 bg-[#010102] w-full flex items-center justify-center overflow-hidden relative group border-b border-zinc-900">
+                   <div className="flex-1 bg-void-0 w-full flex items-center justify-center overflow-hidden relative group border-b border-zinc-900">
                       <div className="absolute inset-0 bg-[linear-gradient(rgba(0,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(0,255,255,0.02)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none"></div>
                       
                       {audioSrc && !isLoading && episodeTitle && (
-                        <div className="absolute inset-0 flex items-center justify-center z-50 pointer-events-none animate-fade-in">
+                        <div className="absolute inset-0 flex items-center justify-center z-50 pointer-events-none isolate">
                             <div className="relative max-w-[90%] px-8 py-4 overflow-hidden">
-                               <span className="content-font font-black text-neon-red uppercase drop-shadow-glow-red italic flex items-center gap-4 justify-center text-center leading-tight whitespace-nowrap" style={{ fontSize: 'clamp(10px, 2.5vw, 16px)', letterSpacing: '0.2em' }}>
-                                  <div className="w-3 h-3 rounded-full bg-neon-red shadow-[0_0_10px_#ff003c] animate-pulse shrink-0"></div>
+                               <span className="content-font font-black text-neon-red uppercase italic flex items-center gap-4 justify-center text-center leading-tight whitespace-nowrap" style={{ fontSize: 'clamp(10px, 2.5vw, 16px)', letterSpacing: '0.2em' }}>
+                                  <div className="w-3 h-3 rounded-full bg-neon-red shadow-glow-red animate-pulse shrink-0"></div>
                                   {episodeTitle.toUpperCase()}
                                </span>
                             </div>
@@ -810,7 +839,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                           disabled={!audioSrc} 
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-40" 
                         />
-                        <div className="h-full bg-neon-cyan relative transition-none shadow-[0_0_10px_#00f3ff]" style={{ width: `${playbackProgress}%` }} />
+                        <div className="h-full bg-neon-cyan relative transition-none shadow-glow-sm" style={{ width: `${playbackProgress}%` }} />
                       </div>
                    </div>
                )}
@@ -831,9 +860,9 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                        </div>
                    </div>
                    <div className="flex items-center justify-center gap-2 md:gap-5 shrink-0">
-                       <button onClick={() => { if(audioRef.current) audioRef.current.currentTime -= 15; }} disabled={!audioSrc} aria-label="Rewind 15 seconds" className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCcw size={14} /></button>
-                       <button onClick={togglePlay} disabled={!audioSrc} aria-label="Play/pause" className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full transition-all flex items-center justify-center border-2 shrink-0 active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-black shadow-glow-press hover:scale-105'}`}>{isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}</button>
-                       <button onClick={() => { if(audioRef.current) audioRef.current.currentTime += 15; }} disabled={!audioSrc} aria-label="Forward 15 seconds" className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-cyan-400 transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCw size={14} /></button>
+                       <button onClick={() => { if(audioRef.current) audioRef.current.currentTime -= 15; }} disabled={!audioSrc} aria-label="Rewind 15 seconds" className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCcw size={14} /></button>
+                       <button onClick={togglePlay} disabled={!audioSrc} aria-label="Play/pause" className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full transition-all flex items-center justify-center border-2 shrink-0 active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-[var(--on-accent)] shadow-glow-press hover:scale-105'}`}>{isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}</button>
+                       <button onClick={() => { if(audioRef.current) audioRef.current.currentTime += 15; }} disabled={!audioSrc} aria-label="Forward 15 seconds" className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full disabled:opacity-30 active:scale-90"><RotateCw size={14} /></button>
                    </div>
                    <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                        <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
@@ -869,10 +898,10 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                       const leftAligned = cur === h1 || cur.includes(h1);
                       return (
                         <div key={idx} ref={el => { segmentRefs.current[idx] = el; }} className={`flex w-full ${leftAligned ? 'justify-start' : 'justify-end'} animate-fade-in`}>
-                            <div onClick={() => seekToSegment(idx)} className={`relative max-w-[85%] rounded-sm p-4 pt-5 border transition-all duration-300 cursor-pointer ${isActive ? (leftAligned ? 'bg-cyan-950/20 border-cyan-500 shadow-[0_0_20px_rgba(6,182,212,0.3)] scale-[1.02]' : 'bg-rose-950/20 border-neon-red shadow-[0_0_20px_rgba(255,0,60,0.3)] scale-[1.02]') : 'bg-zinc-900/30 border-zinc-800 hover:border-zinc-700'}`}>
-                                <div className={`absolute -top-2.5 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider border ${leftAligned ? 'left-4 bg-cyan-900 border-cyan-500/50 text-cyan-200' : 'right-4 bg-rose-900 border-neon-red/50 text-rose-200'}`}>{seg.speaker}</div>
-                                <p className={`leading-relaxed transition-colors duration-300 ${isActive ? 'text-white font-medium' : 'text-zinc-400'}`}>{seg.text}</p>
-                                {isActive && <div className={`absolute top-1/2 -translate-y-1/2 w-1.5 h-1/2 rounded-full ${leftAligned ? '-left-0.5 bg-cyan-500 shadow-[0_0_10px_#00f3ff]' : '-right-0.5 bg-neon-red shadow-[0_0_10px_#ff003c]'}`}></div>}
+                            <div onClick={() => seekToSegment(idx)} className={`relative max-w-[85%] rounded-sm p-4 pt-5 border transition-all duration-300 cursor-pointer ${isActive ? (leftAligned ? 'bg-neon-cyan/10 border-neon-cyan shadow-[0_0_20px_rgb(var(--neon-cyan-rgb)/0.3)] scale-[1.02]' : 'bg-neon-red/10 border-neon-red shadow-[0_0_20px_rgb(var(--neon-red-rgb)/0.3)] scale-[1.02]') : 'bg-zinc-900/30 border-zinc-800 hover:border-zinc-700'}`}>
+                                <div className={`absolute -top-2.5 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider border ${leftAligned ? 'left-4 bg-void-1 border-neon-cyan/60 text-neon-cyan' : 'right-4 bg-void-1 border-neon-red/60 text-neon-red'}`}>{seg.speaker}</div>
+                                <p className={`leading-relaxed transition-colors duration-300 ${isActive ? 'text-fg-hi font-medium' : 'text-zinc-400'}`}>{seg.text}</p>
+                                {isActive && <div className={`absolute top-1/2 -translate-y-1/2 w-1.5 h-1/2 rounded-full ${leftAligned ? '-left-0.5 bg-neon-cyan shadow-glow-sm' : '-right-0.5 bg-neon-red shadow-[0_0_10px_#ff003c]'}`}></div>}
                             </div>
                         </div>
                       );
@@ -880,7 +909,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                   </div>
                </div>
            ) : !isLoading && !error && !creditTier && (
-               <EmptyState icon={Mic2} label="Ready_to_Stream" iconClassName="animate-pulse" className="flex-1 content-panel rounded-lg shadow-lg min-h-[200px]" />
+               <EmptyState icon={Mic2} label="Ready_to_Stream" className="flex-1 rounded-lg shadow-lg min-h-[200px] border border-zinc-800 bg-void-0" />
            )}
            {creditTier && (
                <div className="flex-1 content-panel rounded-lg flex items-center justify-center min-h-[200px]">

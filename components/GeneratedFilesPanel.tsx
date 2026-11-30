@@ -1,11 +1,12 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { HardDrive, Headphones, Mic2, Film, Image as ImageIcon, Download, Trash2, AlertTriangle, FileText, Notebook as NotebookIcon, Map, FileDown, Save, Share2, Languages, File as FileIcon, Check, Minus, Archive, Cloud, RefreshCw, Database, CloudDownload, Filter, BookOpen, Folders } from 'lucide-react';
+import { HardDrive, Headphones, Mic2, Film, Image as ImageIcon, Download, Trash2, AlertTriangle, FileText, Notebook as NotebookIcon, Map as MapIcon, FileDown, Save, Share2, Languages, File as FileIcon, Check, Minus, Archive, Cloud, RefreshCw, Database, CloudDownload, Filter, BookOpen, Folders } from 'lucide-react';
 import { CachedFileMetadata, LibraryItem } from '../types';
 import { EmptyState } from './ui/EmptyState';
-import { listFiles, deleteFile, getFile, saveFile, buildCacheKey } from '../services/fileCache';
-import { uploadGenFileToCloud, removeGenFileFromCloud, fetchGenFileFromCloud, listSyncedFileIndex, reconcileCloudFiles, SyncedFileRow, STORAGE_QUOTA_BYTES } from '../services/supabase';
+import { listFiles, deleteFile, getFile, saveFile, buildCacheKey, MAX_CACHE_BYTES } from '../services/fileCache';
+import { uploadGenFileToCloud, removeGenFileFromCloud, fetchGenFileFromCloud, listSyncedFileIndex, reconcileCloudFiles, SyncedFileRow, storageQuotaBytes } from '../services/supabase';
 import { syncSidecarFor } from '../services/figureSync';
+import { getCachedTier } from '../services/credits';
 import { shareFile } from '../utils/share';
 import { titleCase, formatDateTime } from '../utils/filename';
 import SwipeRow from './SwipeRow';
@@ -30,9 +31,9 @@ const FILE_TYPE_CONFIG: Record<string, { icon: React.ReactNode; label: string; c
   'video': { icon: <Film size={14} />, label: 'CINE_RENDER', color: 'text-neon-pink' },
   'sticky-note': { icon: <NotebookIcon size={14} />, label: 'MEM_LOG', color: 'text-neon-yellow' },
   'notebook-figure': { icon: <ImageIcon size={14} />, label: 'FIGURE', color: 'text-neon-yellow' },
-  'mind-map-pdf': { icon: <Map size={14} />, label: 'MAP_PDF', color: 'text-neon-yellow' },
+  'mind-map-pdf': { icon: <MapIcon size={14} />, label: 'MAP_PDF', color: 'text-neon-yellow' },
   'mind-map-docx': { icon: <FileDown size={14} />, label: 'MAP_DOCX', color: 'text-neon-yellow' },
-  'mind-map-xmind': { icon: <Map size={14} />, label: 'MAP_XMIND', color: 'text-neon-yellow' },
+  'mind-map-xmind': { icon: <MapIcon size={14} />, label: 'MAP_XMIND', color: 'text-neon-yellow' },
 };
 
 // Fallback for any type without a config — a generic file glyph, NOT the audio headphones.
@@ -117,6 +118,14 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
   const [cloudBytes, setCloudBytes] = useState(0);
   const [syncing, setSyncing] = useState<Set<string>>(new Set());
   const [limitNotice, setLimitNotice] = useState(false);
+  // Browser per-origin storage headroom for the LOCAL meter. Local is NOT tier-gated — its real bound is
+  // the browser's allowance (navigator.storage.estimate), auto-managed by the cache LRU (MAX_CACHE_BYTES).
+  const [estimate, setEstimate] = useState<{ usage: number; quota: number } | null>(null);
+  useEffect(() => {
+    (navigator.storage?.estimate ? navigator.storage.estimate() : Promise.resolve(null as any))
+      .then((e: any) => { if (e && typeof e.quota === 'number' && e.quota > 0) setEstimate({ usage: e.usage ?? 0, quota: e.quota }); })
+      .catch(() => {});
+  }, [localBytes]);
   const [saving, setSaving] = useState(false);   // zip export in progress
   const [deleting, setDeleting] = useState(false); // batch delete in progress
   // At most ONE batch operation runs at a time. While a sync/unsync upload, a zip export, or a delete
@@ -208,14 +217,22 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
   const allSelected = filteredFiles.length > 0 && selectedFiles.length === filteredFiles.length;
   const someSelected = selectedFiles.length > 0 && !allSelected;
   const sumSelected = selectedFiles.reduce((s, f) => s + (f.size || 0), 0);
-  const localPct = Math.min((localBytes / STORAGE_QUOTA_BYTES) * 100, 100);
-  const cloudPct = Math.min((cloudBytes / STORAGE_QUOTA_BYTES) * 100, 100);
-  const activeBytes = mode === 'cloud' ? cloudBytes : localBytes;
+  // CLOUD is the per-tier quota (sql/039). LOCAL is NOT tier-gated — its only bound is the browser
+  // IndexedDB cache's LRU soft-cap (MAX_CACHE_BYTES), which auto-evicts the oldest files when exceeded.
+  const cloudQuota = storageQuotaBytes(getCachedTier()?.tier);
+  // Local meter = the BROWSER's real per-origin allowance (navigator.storage.estimate), falling back to
+  // the cache LRU soft-cap if the API is unavailable. `localUsed` is the browser's whole-origin usage.
+  const localQuota = estimate?.quota || MAX_CACHE_BYTES;
+  const localUsed = estimate?.usage ?? localBytes;
+  const localPct = Math.min((localUsed / localQuota) * 100, 100);
+  const cloudPct = Math.min((cloudBytes / cloudQuota) * 100, 100);
+  const activeBytes = mode === 'cloud' ? cloudBytes : localUsed;
+  const activeQuota = mode === 'cloud' ? cloudQuota : localQuota;
   const activePct = mode === 'cloud' ? cloudPct : localPct;
   // gen-file portion of the active side (LOCAL: the listed gen files vs the whole device cache;
   // CLOUD: the synced gen files, which are the whole cloud total for now).
   const genBytes = mode === 'cloud' ? cloudVisibleBytes : totalSize;
-  const genPct = Math.min((genBytes / STORAGE_QUOTA_BYTES) * 100, 100);
+  const genPct = Math.min((genBytes / activeQuota) * 100, 100);
   // Batch buttons appear only for a MULTI-selection (or select-all); a single file is acted on via its
   // own always-visible row icons.
   const showBatch = selectedFiles.length > 1 || allSelected;
@@ -317,7 +334,6 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
     if (selectedFiles.length === 0 || busy) return;
     if (!confirmClear) {
       setConfirmClear(true);
-      setConfirmUnsync(false); // arming one 2-click action disarms the other
       setTimeout(() => setConfirmClear(false), 3000);
       return;
     }
@@ -372,7 +388,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
     const sibFile = sib ? files.find(f => f.key === sib) : undefined; // only if it's on THIS device
     const group = [file, ...(sibFile ? [sibFile] : [])];
     const addBytes = group.filter(f => !syncedKeys.has(f.key)).reduce((s, f) => s + (f.size || 0), 0);
-    if (cloudBytes + addBytes > STORAGE_QUOTA_BYTES) { setLimitNotice(true); return; }
+    if (cloudBytes + addBytes > storageQuotaBytes(getCachedTier()?.tier)) { setLimitNotice(true); return; }
     setSyncing(prev => { const n = new Set(prev); group.forEach(f => n.add(f.key)); return n; });
     try {
       for (const f of group) {
@@ -404,7 +420,8 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
   // Each checked podcast file drags in its local sibling (audio+script travel together). Quota counts
   // only the NOT-yet-synced bytes; if they'd exceed 1 GB, upload NONE.
   const handleSyncSelected = async () => {
-    if (busy) return;
+    console.info('[genfiles] SYNC click', { sel: selectedFiles.length, showBatch, busy, syncing: syncing.size, mode, cloudBytes });
+    if (busy) { console.info('[genfiles] SYNC blocked: busy'); return; }
     const wanted = new Map<string, CachedFileMetadata>();
     for (const f of selectedFiles) {
       wanted.set(f.key, f);
@@ -413,9 +430,10 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
       if (sibFile) wanted.set(sibFile.key, sibFile);
     }
     const toSync = [...wanted.values()];
-    if (toSync.length === 0) return;
+    if (toSync.length === 0) { console.info('[genfiles] SYNC blocked: empty selection'); return; }
     const addBytes = toSync.filter(f => !syncedKeys.has(f.key)).reduce((s, f) => s + (f.size || 0), 0);
-    if (cloudBytes + addBytes > STORAGE_QUOTA_BYTES) { setLimitNotice(true); return; }
+    if (cloudBytes + addBytes > storageQuotaBytes(getCachedTier()?.tier)) { console.info('[genfiles] SYNC blocked: quota', { cloudBytes, addBytes }); setLimitNotice(true); return; }
+    console.info('[genfiles] SYNC starting', toSync.length, 'files');
     setConfirmClear(false); // starting a batch op clears any pending delete arm
     setSyncing(prev => { const n = new Set(prev); toSync.forEach(f => n.add(f.key)); return n; });
     for (const f of toSync) {
@@ -424,7 +442,13 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
         if (cached && await uploadGenFileToCloud(f.key, cached.blob, syncMeta(f))) {
           syncSidecarFor(f.key); // upload timings / episode title alongside audio/podcast
         }
-      } catch {}
+      } catch (e) {
+        if (String((e as any)?.message || '').includes('STORAGE_QUOTA_EXCEEDED')) {
+          setSyncing(prev => { const n = new Set(prev); toSync.forEach(x => n.delete(x.key)); return n; });
+          setLimitNotice(true);
+          return; // over the server quota — stop and prompt
+        }
+      }
       setSyncing(prev => { const n = new Set(prev); n.delete(f.key); return n; });
     }
     await refreshCloudIndex();
@@ -432,9 +456,11 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
 
   // CLOUD batch DOWNLOAD (pull the checked files to this device).
   const handleDownloadSelected = async () => {
-    if (busy) return;
+    console.info('[genfiles] DOWNLOAD click', { sel: selectedFiles.length, showBatch, busy, syncing: syncing.size, mode });
+    if (busy) { console.info('[genfiles] DOWNLOAD blocked: busy'); return; }
     const toGet = selectedFiles.filter(f => !localKeys.has(f.key));
-    if (toGet.length === 0) return;
+    if (toGet.length === 0) { console.info('[genfiles] DOWNLOAD blocked: all already local'); return; }
+    console.info('[genfiles] DOWNLOAD starting', toGet.length, 'files');
     setSyncing(prev => { const n = new Set(prev); toGet.forEach(f => n.add(f.key)); return n; });
     for (const f of toGet) {
       try { const blob = await fetchGenFileFromCloud(f.key); if (blob) { await cacheCloudBlob(f, blob); setLocalKeys(prev => new Set(prev).add(f.key)); } } catch {}
@@ -473,27 +499,34 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
               <span className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-neon-cyan transition-transform ${mode === 'cloud' ? 'translate-x-4' : ''}`} />
             </button>
           </div>
-          {/* Left: generated-files portion / total used. Right: total used / quota. */}
+          {/* Left: generated-files portion / total used. Right: total used / quota (CLOUD = per-tier limit,
+              LOCAL = the browser's per-origin allowance via navigator.storage.estimate). */}
           <div className="flex items-center justify-between text-xs">
             <span className={`font-mono font-bold ${barText(activePct)}`}>{formatFileSize(genBytes)} / {formatFileSize(activeBytes)}</span>
-            <span className="font-mono font-bold text-zinc-400">{formatFileSize(activeBytes)} / 1 GB</span>
+            <span className="font-mono font-bold text-zinc-400">{formatFileSize(activeBytes)} / {formatFileSize(activeQuota)}</span>
           </div>
-          {/* Bar: proposal "03 · Hazard" SLASH-STRIPE pattern, but in the theme threshold colour (cyan →
-              amber → red). TOTAL USED = diagonal stripes; the GENERATED-FILES sub-portion = a SOLID fill
-              on top. Hover any part for its size. */}
-          <div
-            className="relative h-2 bg-zinc-800 rounded-full overflow-hidden"
-            title={`Free: ${formatFileSize(Math.max(0, STORAGE_QUOTA_BYTES - activeBytes))}`}
-          >
-            <div
-              className="absolute inset-y-0 left-0 transition-all"
-              style={{ width: `${activePct}%`, background: `repeating-linear-gradient(-45deg, ${barColorVar(activePct)} 0 5px, transparent 5px 10px)` }}
-              title={`Other files (source books, caches, figures): ${formatFileSize(Math.max(0, activeBytes - genBytes))}`}
-            />
+          {/* SLASH-STRIPE bar: total used = stripes, generated-files sub-portion = solid fill. */}
+          <div className="relative h-2 bg-zinc-800 rounded-full overflow-hidden" title={`Free: ${formatFileSize(Math.max(0, activeQuota - activeBytes))}`}>
+            <div className="absolute inset-y-0 left-0 transition-all" style={{ width: `${activePct}%`, background: `repeating-linear-gradient(-45deg, ${barColorVar(activePct)} 0 5px, transparent 5px 10px)` }} title={`Other files (source books, caches, figures): ${formatFileSize(Math.max(0, activeBytes - genBytes))}`} />
             {genPct > 0 && (
               <div className={`absolute inset-y-0 left-0 transition-all ${barBg(activePct)}`} style={{ width: `${genPct}%` }} title={`Generated files: ${formatFileSize(genBytes)}`} />
             )}
           </div>
+          {/* Over-quota notice — persists after a downgrade (e.g. Pro→Plus leaves you above the 1 GB
+              cap). New uploads are rejected server-side (sql/039); existing cloud files are untouched. */}
+          {mode === 'cloud' && cloudBytes > cloudQuota && (
+            <p className="flex items-start gap-1.5 text-[10px] font-mono text-neon-red/90">
+              <AlertTriangle size={11} className="mt-px shrink-0" />
+              <span>Over your cloud limit ({formatFileSize(cloudBytes)} / {formatFileSize(cloudQuota)}). New files won&apos;t sync until you free up cloud space{getCachedTier()?.tier === 'plus' ? ' or upgrade to Pro' : ''}.</span>
+            </p>
+          )}
+          {/* Local (browser) storage nearly full — the browser will start refusing writes. */}
+          {mode === 'local' && localPct >= 90 && (
+            <p className="flex items-start gap-1.5 text-[10px] font-mono text-neon-red/90">
+              <AlertTriangle size={11} className="mt-px shrink-0" />
+              <span>Browser storage is nearly full ({formatFileSize(localUsed)} / {formatFileSize(localQuota)}). Clear your browser cache or delete local files to keep caching on this device.</span>
+            </p>
+          )}
         </div>
       </div>
 
@@ -696,7 +729,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
             onClick={handleSyncSelected}
             disabled={!showBatch || busy}
             className="btn-action btn-go disabled:opacity-40"
-            title="Sync the checked files to the cloud (1 GB quota). To take a file off the cloud, switch to Cloud mode and delete it there."
+            title="Sync the checked files to the cloud (per-tier quota). To take a file off the cloud, switch to Cloud mode and delete it there."
           >
             {syncing.size > 0 ? <RefreshCw size={13} className="animate-spin" /> : <Cloud size={13} />} SYNC
           </button>

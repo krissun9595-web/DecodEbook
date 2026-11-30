@@ -31,12 +31,29 @@
   // and WEBHOOK secret stay as encrypted Worker secrets (never put those here). Named envs (staging)
   // do NOT inherit these — staging keeps its own test price IDs.
   "vars": {
-    "STRIPE_PRO_PRICE_ID": "price_1UMKhHC4Xp42vcb2L9Ja1erD",
-    "STRIPE_PACK_S_PRICE_ID": "price_1UMKhIC4Xp42vcb26QnZKWi2",
-    "STRIPE_PACK_M_PRICE_ID": "price_1UMKhIC4Xp42vcb22jxyN9aY",
-    "STRIPE_PACK_L_PRICE_ID": "price_1UMKhIC4Xp42vcb2NHsf4FKv"
+    // PRODUCTION (live-mode) Stripe price IDs. Plus = old Pro price (grandfathers existing subs).
+    "STRIPE_PLUS_PRICE_ID": "price_1UMKhHC4Xp42vcb2L9Ja1erD",
+    "STRIPE_PRO_PRICE_ID": "price_1UfFNFC4Xp42vcb2zrB4MTre",
+    "STRIPE_PACK_PLUS_S_PRICE_ID": "price_1UMKhIC4Xp42vcb26QnZKWi2",
+    "STRIPE_PACK_PLUS_M_PRICE_ID": "price_1UMKhIC4Xp42vcb22jxyN9aY",
+    "STRIPE_PACK_PLUS_L_PRICE_ID": "price_1UMKhIC4Xp42vcb2NHsf4FKv",
+    "STRIPE_PACK_PRO_S_PRICE_ID": "price_1UfFMXC4Xp42vcb2R4JKq8TQ",
+    "STRIPE_PACK_PRO_M_PRICE_ID": "price_1UfFMXC4Xp42vcb2S1yfHIiS",
+    "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFMXC4Xp42vcb2LCau666P"
   },
   "env": {
+    // Design-preview worker (decodebook0219-preview.krissun9595.workers.dev): serves the same
+    // dist for landing/UI review. No secrets are provisioned — auth/AI calls are non-functional
+    // here by design; it exists to LOOK at UI variants (App renders landing variant H on this host).
+    "preview": {
+      "workers_dev": true,
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "run_worker_first": true
+      },
+      "vars": { "ENVIRONMENT": "preview" }
+    },
     "staging": {
       "workers_dev": true,
       "assets": {
@@ -48,10 +65,16 @@
         "ENVIRONMENT": "staging",
         // Stripe TEST-mode price IDs (public — also surfaced via /api/config). Named envs do
         // NOT inherit the top-level (live) vars, so staging keeps its own here.
-        "STRIPE_PRO_PRICE_ID": "price_1TgRkHFqmNp5yslBaez0dGoc",
-        "STRIPE_PACK_S_PRICE_ID": "price_1TgRjgFqmNp5yslBZZF7Cu0G",
-        "STRIPE_PACK_M_PRICE_ID": "price_1TgRjhFqmNp5yslB2my4g59y",
-        "STRIPE_PACK_L_PRICE_ID": "price_1TgRjhFqmNp5yslBJqdtirGx"
+        // The old test "Pro" + packs become the Plus tier; Pro-tier test prices are TODO (create
+        // a test-mode $29.99 Pro sub + Pro S/M/L packs to exercise the Pro flow on staging).
+        "STRIPE_PLUS_PRICE_ID": "price_1TgRkHFqmNp5yslBaez0dGoc",
+        "STRIPE_PRO_PRICE_ID": "price_1UfFu1FqmNp5yslBMcOzPCb4",
+        "STRIPE_PACK_PLUS_S_PRICE_ID": "price_1TgRjgFqmNp5yslBZZF7Cu0G",
+        "STRIPE_PACK_PLUS_M_PRICE_ID": "price_1TgRjhFqmNp5yslB2my4g59y",
+        "STRIPE_PACK_PLUS_L_PRICE_ID": "price_1TgRjhFqmNp5yslBJqdtirGx",
+        "STRIPE_PACK_PRO_S_PRICE_ID": "price_1UfFsvFqmNp5yslBbkAQKxXu",
+        "STRIPE_PACK_PRO_M_PRICE_ID": "price_1UfFsvFqmNp5yslBvMpqYJ0x",
+        "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFsvFqmNp5yslB9mzc2bC2"
       },
       "kv_namespaces": [
         { "binding": "RATE_LIMIT", "id": "7a30e45009e14647922ca96a562ea2c8" }

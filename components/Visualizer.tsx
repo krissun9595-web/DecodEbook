@@ -55,10 +55,10 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
   const abortRef = useRef<boolean>(false);
   const generatingRef = useRef<boolean>(false); // true during an INITIATE/generate cycle — pauses the cache-load effect so it can't clobber in-progress results
   // Non-null → the user ran out of credits; render the HAZARD notice instead of charging.
-  const [creditTier, setCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   // Non-null → a non-credit image failure (transient); shown in the viewer.
   const [imgError, setImgError] = useState<string | null>(null);
-  const outOfCredits = () => setCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+  const outOfCredits = () => setCreditTier(getCachedTier()?.tier ?? 'free');
 
   const mountedRef = useRef(true);
   const conceptsKey = () => buildCacheKey(bookId, chapter.id, 'concepts', 'v1');
@@ -277,7 +277,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
   return (
     <div className="h-full flex flex-col font-sans text-zinc-100 text-left overflow-hidden">
        <div className="hud-panel mb-1.5 md:mb-2 flex items-center justify-between shrink-0 animate-fade-in w-full flex-wrap gap-2 z-20">
-          <div className="hidden md:flex items-center gap-2 text-white font-bold tracking-widest uppercase font-mono text-[11px]">
+          <div className="hidden md:flex items-center gap-2 text-fg-hi font-bold tracking-widest uppercase font-mono text-[11px]">
              <ImageIcon size={16} className="text-neon-cyan" />
              <span>Visual_Core</span>
           </div>
@@ -303,7 +303,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                 </div>
             ) : ((concepts.length === 0 || !hasInitiated) && !isGeneratingAll) ? (
                 <div className="flex-1 h-full w-full relative content-panel rounded-lg overflow-hidden flex flex-col shadow-lg">
-                    <EmptyState icon={ImageIcon} label="Visual_Core_Idle" className="flex-1 min-h-0 bg-void-2" />
+                    <EmptyState icon={ImageIcon} label="Visual_Core_Idle" className="flex-1 min-h-0 bg-void-0" />
                 </div>
             ) : currentConcept ? (
                 <div className="flex-1 h-full w-full relative group/container content-panel rounded-lg overflow-hidden flex flex-col shadow-lg transition-all">
@@ -313,11 +313,11 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                         {/* Information Overlay: Top Center (Title + Definition) */}
                         <div className="absolute top-6 left-0 w-full flex flex-col items-center gap-2 z-30 pointer-events-none px-4">
                             {/* Title */}
-                            <div className="bg-black/60 backdrop-blur-md border border-white/10 px-6 py-2 rounded-full shadow-[0_4px_20px_rgba(0,0,0,0.5)]">
+                            <div className="bg-void-1/80 backdrop-blur-md border border-zinc-800 px-6 py-2 rounded-full shadow-[0_4px_20px_rgba(0,0,0,0.25)]">
                                 <h3 className="text-xs font-bold text-neon-red content-font uppercase tracking-widest flex items-center gap-3 drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
-                                    <span className="w-1.5 h-1.5 bg-neon-red rounded-full shadow-[0_0_8px_#ff003c]"></span>
+                                    <span className="w-1.5 h-1.5 bg-neon-red rounded-full shadow-glow-red"></span>
                                     {currentConcept.term}
-                                    <span className="w-1.5 h-1.5 bg-neon-red rounded-full shadow-[0_0_8px_#ff003c]"></span>
+                                    <span className="w-1.5 h-1.5 bg-neon-red rounded-full shadow-glow-red"></span>
                                 </h3>
                             </div>
                             {/* Definition */}
@@ -332,7 +332,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                         <button
                             aria-label="Previous concept"
                             onClick={handlePrev}
-                            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-black/60 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
+                            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
                         >
                             <ChevronLeft size={24} className="group-hover/btn:-translate-x-0.5 transition-transform" />
                         </button>
@@ -340,7 +340,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                         <button
                             aria-label="Next concept"
                             onClick={handleNext}
-                            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-black/60 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
+                            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
                         >
                             <ChevronRight size={24} className="group-hover/btn:translate-x-0.5 transition-transform" />
                         </button>
@@ -353,9 +353,9 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                                 className={`absolute inset-0 bg-black/70 transition-all duration-300 flex items-center justify-center gap-3 backdrop-blur-sm z-20 ${touch ? (showImgActions ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none') : 'opacity-0 group-hover/image:opacity-100 pointer-events-none'}`}
                             >
                                 <div className="pointer-events-auto flex gap-3" onClick={e => e.stopPropagation()}>
-                                    <a href={images[currentConcept.term]} download={`Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`} className="p-3 bg-zinc-900 text-cyan-400 rounded-sm hover:bg-cyan-500 hover:text-black transition-all border border-cyan-500/30" title="Download"><Download size={20} /></a>
-                                    <button onClick={async () => { const r = await fetch(images[currentConcept.term]); const b = await r.blob(); const fn = `Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`; shareFile(b, fn, `${chapter.title} - ${currentConcept.term}`); }} className="p-3 bg-zinc-900 text-cyan-400 rounded-sm hover:bg-cyan-500 hover:text-black transition-all border border-cyan-500/30" title="Share"><Share2 size={20} /></button>
-                                    <button onClick={handleCopyPrompt} className="p-3 bg-zinc-900 text-cyan-400 rounded-sm hover:bg-cyan-500 hover:text-black transition-all border border-cyan-500/30" title="Copy Prompt"><Copy size={20} /></button>
+                                    <a href={images[currentConcept.term]} download={`Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Download"><Download size={20} /></a>
+                                    <button onClick={async () => { const r = await fetch(images[currentConcept.term]); const b = await r.blob(); const fn = `Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`; shareFile(b, fn, `${chapter.title} - ${currentConcept.term}`); }} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Share"><Share2 size={20} /></button>
+                                    <button onClick={handleCopyPrompt} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Copy Prompt"><Copy size={20} /></button>
                                     <button onClick={() => handleGenerateImage(currentConcept, true)} className="p-3 bg-zinc-900 text-neon-red rounded-sm hover:bg-neon-red hover:text-white transition-all border border-neon-red/30" title="Regenerate"><RefreshCw size={20} /></button>
                                 </div>
                             </div>

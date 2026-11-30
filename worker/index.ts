@@ -1,4 +1,5 @@
 import { gateCost, creditsForAction, costCentsForAction, VIDEO_SECONDS_DEFAULT } from '../services/pricing';
+import { maybeExpandRequestPrompts } from './prompts';
 
 interface Env {
   GEMINI_API_KEY: string;
@@ -9,11 +10,15 @@ interface Env {
   FAL_API_KEY: string;
   STRIPE_SECRET_KEY: string;
   STRIPE_WEBHOOK_SECRET: string;
+  STRIPE_PLUS_PRICE_ID: string;
   STRIPE_PRO_PRICE_ID: string;
-  STRIPE_PRO_ANNUAL_PRICE_ID: string;
-  STRIPE_PACK_S_PRICE_ID: string;
-  STRIPE_PACK_M_PRICE_ID: string;
-  STRIPE_PACK_L_PRICE_ID: string;
+  STRIPE_PRO_ANNUAL_PRICE_ID?: string;
+  STRIPE_PACK_PLUS_S_PRICE_ID: string;
+  STRIPE_PACK_PLUS_M_PRICE_ID: string;
+  STRIPE_PACK_PLUS_L_PRICE_ID: string;
+  STRIPE_PACK_PRO_S_PRICE_ID: string;
+  STRIPE_PACK_PRO_M_PRICE_ID: string;
+  STRIPE_PACK_PRO_L_PRICE_ID: string;
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
@@ -30,7 +35,7 @@ const GEMINI_BASE = 'https://generativelanguage.googleapis.com';
 const BYTEPLUS_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3';
 
 const TIER_CREDITS: Record<string, number> = {
-  free: 100, pro: 1000,
+  free: 500, plus: 1000, pro: 5000,
 };
 
 // Credit gate costs come from the shared GATE_COSTS in services/pricing.ts (via
@@ -38,7 +43,20 @@ const TIER_CREDITS: Record<string, number> = {
 // so they can't drift. (The old hardcoded table here under-gated media/measured
 // actions by 3–12x, letting low-balance users start unaffordable generations.)
 
-const PACK_CREDITS: Record<string, number> = { S: 1000, M: 2500, L: 4000 };
+// Resolve a Stripe price ID to its credit pack: which tier may buy it + how many credits it grants.
+// Packs are TIER-GATED — only an active subscriber of that tier can purchase. null = unknown price.
+function resolvePack(priceId: string, env: Env): { tier: 'plus' | 'pro'; packType: string; credits: number } | null {
+  if (!priceId) return null;
+  switch (priceId) {
+    case env.STRIPE_PACK_PLUS_S_PRICE_ID: return { tier: 'plus', packType: 'S', credits: 1000 };
+    case env.STRIPE_PACK_PLUS_M_PRICE_ID: return { tier: 'plus', packType: 'M', credits: 2500 };
+    case env.STRIPE_PACK_PLUS_L_PRICE_ID: return { tier: 'plus', packType: 'L', credits: 4000 };
+    case env.STRIPE_PACK_PRO_S_PRICE_ID:  return { tier: 'pro',  packType: 'S', credits: 5000 };
+    case env.STRIPE_PACK_PRO_M_PRICE_ID:  return { tier: 'pro',  packType: 'M', credits: 12500 };
+    case env.STRIPE_PACK_PRO_L_PRICE_ID:  return { tier: 'pro',  packType: 'L', credits: 20000 };
+    default: return null;
+  }
+}
 
 // --- SSRF guards for the two user-supplied-URL download proxies ---
 // A logged-in user controls the download URL, so we must restrict where the worker will fetch —
@@ -117,11 +135,14 @@ export default {
       return new Response(JSON.stringify({
         supabaseUrl: env.SUPABASE_URL || '',
         supabaseAnonKey: env.SUPABASE_ANON_KEY || '',
+        stripePlusPriceId: env.STRIPE_PLUS_PRICE_ID || '',
         stripeProPriceId: env.STRIPE_PRO_PRICE_ID || '',
-        stripeProAnnualPriceId: env.STRIPE_PRO_ANNUAL_PRICE_ID || '',
-        stripePackSPriceId: env.STRIPE_PACK_S_PRICE_ID || '',
-        stripePackMPriceId: env.STRIPE_PACK_M_PRICE_ID || '',
-        stripePackLPriceId: env.STRIPE_PACK_L_PRICE_ID || '',
+        stripePackPlusSPriceId: env.STRIPE_PACK_PLUS_S_PRICE_ID || '',
+        stripePackPlusMPriceId: env.STRIPE_PACK_PLUS_M_PRICE_ID || '',
+        stripePackPlusLPriceId: env.STRIPE_PACK_PLUS_L_PRICE_ID || '',
+        stripePackProSPriceId: env.STRIPE_PACK_PRO_S_PRICE_ID || '',
+        stripePackProMPriceId: env.STRIPE_PACK_PRO_M_PRICE_ID || '',
+        stripePackProLPriceId: env.STRIPE_PACK_PRO_L_PRICE_ID || '',
         country: (request as any).cf?.country || null, // Cloudflare geo-IP, for model routing
       }), { headers: { 'Content-Type': 'application/json' } });
     }
@@ -138,6 +159,9 @@ export default {
     }
     if (url.pathname === '/api/stripe/pack-checkout' && request.method === 'POST') {
       return handlePackCheckout(request, env);
+    }
+    if (url.pathname === '/api/stripe/switch' && request.method === 'POST') {
+      return handleStripeSwitch(request, env);
     }
     if (url.pathname === '/api/user/tier') {
       const auth = await getUserIdFromAuth(request, env);
@@ -172,6 +196,8 @@ export default {
       if (auth instanceof Response) return auth;
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
+      // Server-side prompt expansion: the client ships sentinels, never prompt text.
+      request = await maybeExpandRequestPrompts(request);
       const body = await request.clone().json() as any;
       const creditAction = body.creditAction || 'translate';
       const check = await checkCreditBalance(auth.userId, creditAction, env);
@@ -265,7 +291,16 @@ export default {
         request = await injectVideoBilling(request, p.match(/models\/([^:]+):/)?.[1] || '');
         const check = await checkCreditBalance(auth.userId, 'videoVeo', env, request);
         if (check) return check;
+      } else if (/\/interactions\b/.test(p)) {
+        // Gemini 3.8 TTS uses the Interactions API (POST /v1beta/interactions), NOT generateContent.
+        // Gate + meter it as 'tts' (chars/CJK parsed from the interactions body, model from the body).
+        request = await withServerMediaBilling(request, p);
+        const check = await reserveMedia(auth.userId, 'tts', env, request);
+        if (check) return check;
+        releaseHold = true;
       } else if (/:generateContent/.test(p)) {
+        // Server-side prompt expansion for the SDK path (text/image/tts generateContent bodies).
+        request = await maybeExpandRequestPrompts(request);
         if (/image/i.test(p)) {
           request = await withServerMediaBilling(request, p); // server-authoritative units/model/usage-id
           const check = await reserveMedia(auth.userId, 'generateImage', env, request);
@@ -276,6 +311,12 @@ export default {
           const check = await reserveMedia(auth.userId, 'tts', env, request);
           if (check) return check;
           releaseHold = true;
+        } else {
+          // TEXT generateContent: pre-call balance gate (product promise: generations pause at 0
+          // balance — FAQ). Metering was already server-authoritative; this closes the free-run gap.
+          const metaAction = usageMetaFromHeaders(request).action || 'translate';
+          const check = await checkCreditBalance(auth.userId, metaAction, env, request);
+          if (check) return check;
         }
       }
       const resp = await handleGeminiProxy(request, url, env, auth.userId, ctx);
@@ -536,12 +577,15 @@ async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: 
   // client). Everything else streams through unchanged — tts/veo/ops responses are large and priced
   // from the request, not the body — and with no usage id it's pure passthrough (no regression).
   const isGenerate = /:generateContent/.test(path);
+  // 3.8 TTS goes to /v1beta/interactions (not generateContent) and returns a large audio body — treat
+  // it as media (metered from headers), and keep it out of the veo-completion JSON parse below.
+  const isInteractions = /\/interactions\b/.test(path);
 
   // Veo completion: the client polls the operation through this proxy with X-Db-Action=videoVeo.
   // CLONE the response to read `done` while the ORIGINAL body streams back UNTOUCHED (buffering +
   // re-returning it previously corrupted the SDK's operation parse → unplayable video). Meter once,
   // at completion (done=true); idempotent on usage_id handles repeated polls.
-  if (response.ok && !isGenerate && userId && ctx) {
+  if (response.ok && !isGenerate && !isInteractions && userId && ctx) {
     const clone = response.clone();
     ctx.waitUntil((async () => {
       try {
@@ -566,7 +610,7 @@ async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: 
 
   // TTS + image generateContent return LARGE bodies and are priced from request units, not tokens —
   // meter them from headers without buffering. Only genuine TEXT generateContent gets buffered.
-  const isMedia = isGenerate && (/tts/i.test(path) || /image/i.test(meta.model || '') || meta.action === 'generateImage' || meta.action === 'redrawFigureTranslated');
+  const isMedia = isInteractions || (isGenerate && (/tts/i.test(path) || /image/i.test(meta.model || '') || meta.action === 'generateImage' || meta.action === 'redrawFigureTranslated'));
   // Server-AUTHORITATIVE text metering: buffer the small JSON + record UNCONDITIONALLY on success.
   // Never gate on the client-sent usage id — under Phase B the client can't write a credit row, so a
   // request that dropped X-Db-Usage-Id would run FREE otherwise. Mint our own id when absent; cost is
@@ -692,11 +736,15 @@ async function withServerMediaBilling(request: Request, path: string): Promise<R
   if (!h.get('X-Db-Usage-Id')) h.set('X-Db-Usage-Id', crypto.randomUUID());
   const pathModel = path.match(/models\/([^:]+):/)?.[1];
   if (pathModel) h.set('X-Db-Model', pathModel);
-  if (/tts/i.test(path)) {
+  if (/tts/i.test(path) || /\/interactions\b/.test(path)) {
     try {
       const b = await request.clone().json() as any;
       let text = '';
+      // generateContent TTS shape: contents[].parts[].text
       for (const c of b?.contents || []) for (const part of c?.parts || []) if (typeof part?.text === 'string') text += part.text;
+      // Interactions API TTS shape: input[].content[].text — and the model lives in the body, not the path.
+      for (const inp of b?.input || []) for (const c of inp?.content || []) if (typeof c?.text === 'string') text += c.text;
+      if (b?.model) h.set('X-Db-Model', String(b.model));
       h.set('X-Db-Chars', String(text.length));
       // Same CJK/Kana/Hangul class the client uses (services/gemini.ts countCjkChars) — these expand
       // into far more audio tokens, so TTS pricing is script-aware.
@@ -1106,11 +1154,19 @@ async function handleStripeCheckout(request: Request, env: Env): Promise<Respons
 
   let stripeCustomerId: string | null = null;
   if (env.SUPABASE_SERVICE_ROLE_KEY) {
-    const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=stripe_customer_id&limit=1`, {
+    const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=stripe_customer_id,status,stripe_subscription_id,tier&order=created_at.desc&limit=1`, {
       method: 'GET', headers: { 'Prefer': '' },
     });
     const subs = await subRes.json() as any[];
-    if (subs?.length > 0) stripeCustomerId = subs[0].stripe_customer_id;
+    if (subs?.length > 0) {
+      stripeCustomerId = subs[0].stripe_customer_id;
+      // GUARD: a user with a LIVE paid subscription must switch plans IN PLACE (/api/stripe/switch),
+      // never open a second Checkout — Stripe stacks concurrent subscriptions on one customer and
+      // bills them all (the duplicate Plus/Pro rows we saw in the portal).
+      if (subs[0].stripe_subscription_id && ['active', 'trialing'].includes(subs[0].status) && ['plus', 'pro'].includes(subs[0].tier)) {
+        return jsonError('You already have an active subscription. Switch plans from your account instead of starting a new checkout.', 409);
+      }
+    }
   }
 
   const userRes = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
@@ -1145,6 +1201,50 @@ async function handleStripeCheckout(request: Request, env: Env): Promise<Respons
   }
   if (session.error) return jsonError(session.error.message, 400);
   return jsonResponse({ url: session.url });
+}
+
+// Switch an EXISTING subscription to a new price IN PLACE (Plus↔Pro) instead of opening a second
+// Checkout (which would stack a concurrent subscription + double-bill). Changes the sole item's price
+// with proration; the customer.subscription.updated webhook then syncs tier/price to our DB. The row
+// is the same (same stripe_subscription_id), so purchased pack credits are preserved.
+async function handleStripeSwitch(request: Request, env: Env): Promise<Response> {
+  if (!env.STRIPE_SECRET_KEY) return jsonError('Stripe not configured', 500);
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) return jsonError('Billing not configured', 503);
+  const auth = await getUserIdFromAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const { userId } = auth;
+  const { priceId } = await request.json() as { priceId: string };
+  if (!priceId) return jsonError('Missing priceId', 400);
+
+  const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=stripe_subscription_id,status,stripe_price_id&order=created_at.desc&limit=1`, {
+    method: 'GET', headers: { 'Prefer': '' },
+  });
+  const row = (await subRes.json() as any[])?.[0];
+  if (!row?.stripe_subscription_id || !['active', 'trialing'].includes(row.status)) {
+    return jsonError('No active subscription to switch. Start a checkout instead.', 409);
+  }
+  if (row.stripe_price_id === priceId) return jsonResponse({ ok: true, unchanged: true });
+
+  const stripeAuth = { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' };
+  const subGet = await fetch(`https://api.stripe.com/v1/subscriptions/${row.stripe_subscription_id}`, { headers: stripeAuth });
+  const sub = await subGet.json() as any;
+  const itemId = sub?.items?.data?.[0]?.id;
+  if (!itemId) return jsonError('Subscription item not found', 500);
+
+  const upd = await fetch(`https://api.stripe.com/v1/subscriptions/${row.stripe_subscription_id}`, {
+    method: 'POST',
+    headers: { ...stripeAuth, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      'items[0][id]': itemId,
+      'items[0][price]': priceId,
+      // Invoice the prorated difference IMMEDIATELY and charge the saved card now (no payment page),
+      // instead of deferring it to the next billing date.
+      'proration_behavior': 'always_invoice',
+    }).toString(),
+  });
+  const updData = await upd.json() as any;
+  if (updData.error) return jsonError(updData.error.message || 'Plan switch failed', 400);
+  return jsonResponse({ ok: true });
 }
 
 async function handleStripePortal(request: Request, env: Env): Promise<Response> {
@@ -1187,21 +1287,26 @@ async function handlePackCheckout(request: Request, env: Env): Promise<Response>
   const auth = await getUserIdFromAuth(request, env);
   if (auth instanceof Response) return auth;
 
-  // BYOK is retired. Select the newest eligible Pro subscription explicitly;
-  // without tier/order filters, a stale active BYOK row can be returned first
-  // and incorrectly reject a real Pro subscriber.
-  const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${auth.userId}&select=stripe_customer_id,tier,status,created_at&status=in.(active,trialing)&tier=eq.pro&order=created_at.desc&limit=1`, {
+  const { priceId } = await request.json() as { priceId: string };
+  // Identify the pack (its tier + credit grant). Packs are TIER-GATED: the buyer must hold an ACTIVE
+  // subscription of the SAME tier (Plus packs ⇒ Plus sub, Pro packs ⇒ Pro sub; Free can't buy any).
+  const pack = resolvePack(priceId, env);
+  if (!pack) return jsonError('Unknown credit pack', 400);
+
+  // Newest active PAID subscription (any tier), then require it match the pack's tier.
+  const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${auth.userId}&select=stripe_customer_id,tier,status,created_at&status=in.(active,trialing)&tier=in.(plus,pro)&order=created_at.desc&limit=1`, {
     method: 'GET', headers: { 'Prefer': '' },
   });
   const subs = await subRes.json() as any[];
-  if (!subs?.length) return jsonError('Pro subscription required to buy credit packs', 403);
-  if (subs[0].tier !== 'pro') return jsonError('Credit packs are available for Pro subscribers only', 403);
+  if (!subs?.length) return jsonError('A paid subscription is required to buy credit packs', 403);
+  if (subs[0].tier !== pack.tier) {
+    return jsonError(pack.tier === 'pro'
+      ? 'This pack is for Pro subscribers — upgrade to Pro to buy it'
+      : 'This pack is for Plus subscribers only', 403);
+  }
 
-  const { priceId } = await request.json() as { priceId: string };
-  let packType = 'S';
-  let credits = 1000;
-  if (priceId === env.STRIPE_PACK_M_PRICE_ID) { packType = 'M'; credits = 2500; }
-  else if (priceId === env.STRIPE_PACK_L_PRICE_ID) { packType = 'L'; credits = 4000; }
+  const packType = pack.packType;
+  const credits = pack.credits;
 
   const params: Record<string, string> = {
     'mode': 'payment',
@@ -1372,7 +1477,7 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
       // PERMANENT bonus balance so upgrading never forfeits them (Pro's 1000 then stacks on top).
       // Done atomically in SQL (claim-once flag + grant + consume) so it fires at most ONCE per user
       // ever and can't half-finish or re-accumulate across upgrade/cancel cycles. See sql/038.
-      if (tier === 'pro') {
+      if (tier !== 'free') {
         const coRes = await supabaseAdmin(env, '/rpc/carry_over_free_credits', {
           method: 'POST', headers: { 'Prefer': 'return=representation' },
           body: JSON.stringify({ p_user_id: userId }),
@@ -1406,8 +1511,8 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
 
       // Pro START note (delta-0 'subscription' ledger row) so the client derives a "Welcome to Pro"
       // billing notification — the cancel/ended counterparts are written in subscription.updated/deleted.
-      if (tier === 'pro') {
-        await addCreditNote(env, userId, 'Welcome to Pro — your plan is active').catch(() => {});
+      if (tier !== 'free') {
+        await addCreditNote(env, userId, `Welcome to ${tier === 'pro' ? 'Pro' : 'Plus'} — your plan is active`).catch(() => {});
       }
 
       // Referral reward is handled by a DB trigger on engagement (sql/019), not here.
@@ -1423,6 +1528,13 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
       const status = event.type === 'customer.subscription.deleted' ? 'canceled' : sub.status;
       const pStart = sub.current_period_start || subItem?.current_period_start || sub.start_date;
       const pEnd = sub.current_period_end || subItem?.current_period_end;
+
+      // Old tier (pre-PATCH) so we can detect an in-place plan change (Plus↔Pro via /api/stripe/switch,
+      // which arrives as subscription.updated, not .created) and post a "Welcome" note to the inbox.
+      const priorRow = await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${sub.id}&select=tier`, {
+        method: 'GET', headers: { 'Prefer': '' },
+      }).then(r => (r.ok ? r.json() : [])).catch(() => []) as any[];
+      const oldTier = Array.isArray(priorRow) ? priorRow[0]?.tier : undefined;
 
       const patched = await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${sub.id}&select=user_id`, {
         method: 'PATCH',
@@ -1444,11 +1556,17 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
           await addCreditNote(env, subUserId, 'Subscription ended — reverted to Free');
         } else {
           const prev = (event.data as any).previous_attributes || {};
+          const tierLabel = tier === 'pro' ? 'Pro' : 'Plus';
+          // In-place plan change (Plus↔Pro) → same "Welcome" note as a new subscription, so the inbox
+          // reflects the switch. Only when the tier actually changed (not a renewal / card update).
+          if (tier !== 'free' && oldTier && oldTier !== tier) {
+            await addCreditNote(env, subUserId, `Switched to ${tierLabel} — plan updated`);
+          }
           if (prev.cancel_at_period_end !== undefined && sub.cancel_at_period_end === true) {
             const until = pEnd ? new Date(pEnd * 1000).toISOString().slice(0, 10) : 'the period end';
-            await addCreditNote(env, subUserId, `Pro set to cancel — active until ${until}`);
+            await addCreditNote(env, subUserId, `${tierLabel} set to cancel — active until ${until}`);
           } else if (prev.cancel_at_period_end === true && sub.cancel_at_period_end === false) {
-            await addCreditNote(env, subUserId, 'Pro cancellation reverted — subscription continues');
+            await addCreditNote(env, subUserId, `${tierLabel} cancellation reverted — subscription continues`);
           }
         }
       }
@@ -1596,9 +1714,14 @@ async function handleRefund(env: Env, charge: any, isDispute: boolean): Promise<
 }
 
 function mapPriceToTier(priceId: string, env: Env): string {
-  if (env.STRIPE_PRO_PRICE_ID && priceId === env.STRIPE_PRO_PRICE_ID) return 'pro';
+  if (!priceId) return 'free';
+  if (priceId === env.STRIPE_PRO_PRICE_ID) return 'pro';
   if (env.STRIPE_PRO_ANNUAL_PRICE_ID && priceId === env.STRIPE_PRO_ANNUAL_PRICE_ID) return 'pro';
-  return 'pro';
+  if (priceId === env.STRIPE_PLUS_PRICE_ID) return 'plus';
+  // Any OTHER (legacy) subscription price grandfathers to Plus — the pre-v2 Pro ($9.99 / 1,000 / 1 GB)
+  // == new Plus, so old subscribers keep working. A truly unexpected price is logged for visibility.
+  console.warn('[stripe] unmapped subscription price', priceId, '→ defaulting to plus');
+  return 'plus';
 }
 
 async function verifyStripeSignature(payload: string, header: string, secret: string): Promise<boolean> {
@@ -1722,8 +1845,11 @@ async function handleSeedanceDownload(request: Request, env: Env, userId?: strin
   });
 }
 
+// Client-visible error text must never name an upstream vendor/model (mirrors
+// utils/scrubVendor.ts). Covers raw upstream messages passed into jsonError.
+const VENDOR_RE = /gemini[a-z0-9.\-]*|googleapis|google ai|veo[-\s]?[0-9.]*|seedance[a-z0-9.\-]*|dreamina[a-z0-9.\-]*|byteplus|doubao[a-z0-9.\-]*|deepseek[a-z0-9.\-]*|openai|gpt-[a-z0-9.\-]+|anthropic|claude[a-z0-9.\-]*|fal\.ai|generativelanguage|vertex ai/gi;
 function jsonError(message: string, status: number): Response {
-  return new Response(JSON.stringify({ error: message }), {
+  return new Response(JSON.stringify({ error: String(message).replace(VENDOR_RE, 'AI engine') }), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });

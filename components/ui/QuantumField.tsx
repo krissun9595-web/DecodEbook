@@ -1,5 +1,6 @@
 
 import React, { useEffect, useRef } from 'react';
+import { canvasFade, vizL, vizHue, vizSat, canvasFadeFor } from '../../utils/themeCanvas';
 
 /**
  * Full-bleed replica of the VOICE_SYNTH / NET_CAST playing visualizer — same
@@ -67,7 +68,7 @@ export const QuantumField: React.FC<{ className?: string }> = ({ className = '' 
       mid = (mid / (split2 - split1)) / 255;
       high = (high / (bufferLength - split2)) / 255;
 
-      ctx.fillStyle = 'rgba(2, 4, 8, 0.2)';
+      ctx.fillStyle = canvasFadeFor(ctx, 0.2);
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       particlesRef.current.forEach((p) => {
@@ -77,7 +78,7 @@ export const QuantumField: React.FC<{ className?: string }> = ({ className = '' 
         p.vx += (Math.random() - 0.5) * driftForce; p.vy += (Math.random() - 0.5) * driftForce;
         p.vx *= 0.98; p.vy *= 0.98; p.x += p.vx; p.y += p.vy;
         const alpha = p.life * (0.1 + high * 0.8);
-        ctx.fillStyle = `hsla(${p.hue}, 100%, 80%, ${alpha})`;
+        ctx.fillStyle = `hsla(${vizHue(p.hue - 180)}, ${vizSat()}%, ${vizL(80)}%, ${alpha})`;
         if (p.type === 'data') { ctx.font = '6px monospace'; ctx.fillText(Math.random() > 0.5 ? '1' : '0', p.x, p.y); }
         else { ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); }
       });

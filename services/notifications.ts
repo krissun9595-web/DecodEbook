@@ -91,7 +91,14 @@ function notifForLedgerRow(h: CreditHistoryEntry): Notif | null {
   if (h.type === 'refund')
     return { id, type: 'billing', title: 'Pack refunded', preview: `${n} pack credits were refunded.`, ts };
   if (h.type === 'subscription') {
-    const title = /ended|revert/.test(r) ? 'Subscription ended' : /cancel/.test(r) ? 'Pro set to cancel' : 'Welcome to Pro';
+    // Tier label is derived from the note body (worker writes "Welcome to Plus/Pro",
+    // "Plus/Pro set to cancel", etc.) so Plus never shows as Pro.
+    const tierName = /\bpro\b/.test(r) ? 'Pro' : 'Plus';
+    const title = /cancellation reverted|continues/.test(r) ? 'Subscription resumed'
+      : /ended|reverted to free/.test(r) ? 'Subscription ended'
+      : /set to cancel/.test(r) ? `${tierName} set to cancel`
+      : /switched to/.test(r) ? `Switched to ${tierName}`
+      : `Welcome to ${tierName}`;
     return { id, type: 'billing', title, preview: h.reason || 'Your subscription was updated.', ts };
   }
   return null;

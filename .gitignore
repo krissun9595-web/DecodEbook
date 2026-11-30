@@ -30,3 +30,15 @@ package-lock.json
 tests/fixtures/chapters/*.json
 tests/golden/chapters/real__*.json
 tests/golden/reader/real__*.json
+
+# Marketing/brand source assets (1.9GB) — never in git
+brand/
+
+# Landing media ships via dist/deploy only (deliberately untracked — see memory: landing assets)
+public/*.mp4
+public/*.webm
+public/*-poster.jpg
+
+# Local session artifacts
+transcripts/
+截屏*.png

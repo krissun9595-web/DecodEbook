@@ -150,7 +150,7 @@ export interface Units { inTok?: number; outTok?: number; cachedTok?: number; ch
 // CJK characters ~= one token each and expand ~7x into audio tokens; Latin runs ~4
 // chars/token → ~2.65 audio-tok/char. Costing by the source text's script keeps TTS
 // both predictable (known before synthesis) and accurate across languages.
-const GEMINI_TTS_AUDIO_CENTS_PER_M = 2835; // $28.35 / M audio-output-tokens
+const GEMINI_TTS_AUDIO_CENTS_PER_M = 1800; // $18.00 / M audio-output-tokens (gemini-3.8-flash-tts; was $28.35 for the retired 2.5/3.1 TTS). Using the 2027 rate flat so the 2026→2027 price step never under-charges.
 const AUDIO_TOK_PER_CJK_CHAR = 7.1;
 const AUDIO_TOK_PER_LATIN_CHAR = 2.65;
 

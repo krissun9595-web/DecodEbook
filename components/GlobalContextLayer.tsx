@@ -7,11 +7,12 @@ import { CreditNotice } from './ui/CreditNotice';
 import { NotebookItem } from '../types';
 import { playPronunciationAudio, prefetchPronunciation, stopPronunciationAudio } from '../services/pronunciationAudio';
 import { guessSpeechLang } from '../utils/lang';
-import { trackEvent, trackNotebook } from '../utils/analytics';
+import { trackEvent, trackNotebook, logError } from '../utils/analytics';
 
 interface Props {
   onAddToNotebook: (item: Omit<NotebookItem, 'id' | 'timestamp'>) => void;
   activeLanguage: string;
+  bookId?: string;
 }
 
 interface ContextMenuState {
@@ -219,7 +220,7 @@ const getSelectionPosition = (selection: Selection): { x: number; y: number } =>
   return { x, y };
 };
 
-export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLanguage }) => {
+export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLanguage, bookId }) => {
   const [menu, setMenu] = useState<ContextMenuState>({ visible: false, x: 0, y: 0, text: '', source: 'Input_Stream' });
   const [commentComposer, setCommentComposer] = useState<CommentComposerState>({ visible: false, x: 0, y: 0, text: '', source: 'Input_Stream', draft: '' });
   const [definition, setDefinition] = useState<DefinitionState>({
@@ -236,7 +237,7 @@ export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLan
   const [isPlaying, setIsPlaying] = useState(false);
   const [hdPlaying, setHdPlaying] = useState(false); // true while an HD (Gemini) clip is playing
   // Non-null → the Define lookup was blocked for lack of credits; show the HAZARD notice in the popup.
-  const [defineCreditTier, setDefineCreditTier] = useState<'free' | 'pro' | null>(null);
+  const [defineCreditTier, setDefineCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [mobileBar, setMobileBar] = useState<{ visible: boolean; x: number; y: number; text: string; source: string; sentenceIndex?: number; startOffset?: number; isInked?: boolean; selectionFragments?: SelectionFragment[] }>({ visible: false, x: 0, y: 0, text: '', source: 'Input_Stream' });
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -505,9 +506,10 @@ export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLan
         trackEvent('ai', 'define_word', { word: text, source: fromMobile ? 'mobile_toolbar' : 'context_menu' });
     } catch (e) {
         if (isInsufficientCreditsError(e)) {
-            setDefineCreditTier(getCachedTier()?.tier === 'pro' ? 'pro' : 'free');
+            setDefineCreditTier(getCachedTier()?.tier ?? 'free');
             setDefinition(prev => ({ ...prev, loading: false }));
         } else {
+            logError('definition', 'define_word', e);
             setDefinition(prev => ({ ...prev, loading: false, text: "Could not retrieve definition. Please try again." }));
         }
     }
@@ -517,7 +519,7 @@ export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLan
       const textToSpeak = fromMobile ? mobileBar.text : (menu.visible ? menu.text : definition.selectionText || activeText);
       if (!textToSpeak) return;
       if (isPlaying) {
-          if (stopPronunciationAudio(textToSpeak, "Puck")) setIsPlaying(false);
+          if (stopPronunciationAudio(textToSpeak, "Puck", bookId)) setIsPlaying(false);
           return;
       }
       // Language hint for the free (Web Speech) voice: non-Latin scripts are detected
@@ -527,9 +529,10 @@ export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLan
       setIsPlaying(true);
       setHdPlaying(hd);
       try {
-          await playPronunciationAudio(textToSpeak, "Puck", hd, lang);
+          await playPronunciationAudio(textToSpeak, "Puck", hd, lang, false, bookId);
       } catch (e) {
           console.error(e);
+          if (!isInsufficientCreditsError(e)) logError('pronounce', 'play', e);
       } finally {
           setIsPlaying(false);
           setHdPlaying(false);
@@ -541,11 +544,11 @@ export const GlobalContextLayer: React.FC<Props> = ({ onAddToNotebook, activeLan
       if (!textToSpeak || isPlaying) return;
       if (pronunciationPrefetchTimer.current !== null) window.clearTimeout(pronunciationPrefetchTimer.current);
       if (immediate) {
-          prefetchPronunciation(textToSpeak, "Puck");
+          prefetchPronunciation(textToSpeak, "Puck", bookId);
           return;
       }
       pronunciationPrefetchTimer.current = window.setTimeout(() => {
-          prefetchPronunciation(textToSpeak, "Puck");
+          prefetchPronunciation(textToSpeak, "Puck", bookId);
       }, 120);
   };
 

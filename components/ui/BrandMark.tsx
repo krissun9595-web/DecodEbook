@@ -43,7 +43,7 @@ function Glyph({ heightEm, color, blink, glow, breathe }: {
 }
 
 export function BrandMark({
-  color = '#00f3ff',
+  color = 'var(--neon-cyan)', // themed brand accent (cyber #00f3ff, paper deep blue, …)
   className = '',
   wordmark = true,
   blink = true,
@@ -64,11 +64,11 @@ export function BrandMark({
 
   const wordmarkEl = wordmark && (
     <span
-      className="font-tech text-white tracking-tighter"
+      className="font-tech text-fg-hi tracking-tighter"
       style={{
         marginLeft: stacked ? undefined : '0.34em',
         marginTop: stacked ? '0.14em' : undefined,
-        textShadow: glow ? '0 0 0.6em rgba(0, 243, 255, 0.28)' : undefined,
+        textShadow: glow ? '0 0 0.6em rgb(var(--neon-cyan-rgb) / 0.28)' : undefined,
         // Even weight matched to prod's synthetic-bold stem via a centered stroke.
         WebkitTextStrokeWidth: '0.027em',
         WebkitTextStrokeColor: 'currentColor',

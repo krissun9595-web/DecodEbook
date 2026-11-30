@@ -1,6 +1,6 @@
 
 import React, { useState } from 'react';
-import { LogIn, UserPlus, Github, Mail, Key, Loader2, Eye, EyeOff } from 'lucide-react';
+import { LogIn, UserPlus, Github, Mail, Key, Loader2, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { Privacy } from './ui/glyphs';
 import { StatusMessage } from './ui/StatusMessage';
 import BrandMark from './ui/BrandMark';
@@ -22,9 +22,11 @@ function isInAppBrowser(): boolean {
 interface AuthGateProps {
   onAuthChange: (user: User | null) => void;
   initialMode?: 'login' | 'signup';
+  /** Escape hatch back to the landing page (renders a ← Back button). */
+  onBack?: () => void;
 }
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 'login' }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 'login', onBack }) => {
   const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -69,7 +71,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
 
   return (
     <div className="fixed inset-0 z-[300] flex justify-center overflow-y-auto bg-void-0">
-      <div className="absolute inset-0 bg-[linear-gradient(rgba(0,243,255,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(0,243,255,0.03)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none"></div>
+      <div className="absolute inset-0 bg-grid opacity-20 pointer-events-none"></div>
+      {onBack && (
+        <button type="button" onClick={onBack}
+          className="absolute left-4 top-4 z-20 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-zinc-500 transition-colors hover:text-neon-cyan">
+          <ArrowLeft size={13} /> Back
+        </button>
+      )}
 
       <div className="w-full max-w-[25rem] p-8 relative z-10 my-auto">
         <div className="text-center mb-8">
@@ -100,7 +108,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
               <Mail size={14} className="text-zinc-600 shrink-0" />
               <input id="gate-reset-email" name="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} type="email" placeholder="email@example.com" className="bg-transparent text-xs text-zinc-300 outline-none w-full font-mono" onKeyDown={e => e.key === 'Enter' && handleForgotPassword()} />
             </div>
-            <button onClick={handleForgotPassword} disabled={loading} className="w-full min-h-[2.75rem] py-2.5 bg-neon-cyan text-black font-bold rounded text-xs font-mono uppercase tracking-widest hover:bg-[#00c2cc] transition-all disabled:opacity-50 flex items-center justify-center gap-2">
+            <button onClick={handleForgotPassword} disabled={loading} className="w-full min-h-[2.75rem] py-2.5 bg-neon-cyan text-[var(--on-accent)] font-bold rounded text-xs font-mono uppercase tracking-widest hover:brightness-110 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
               {loading && <Loader2 size={14} className="animate-spin" />}
               Send Reset Link
             </button>
@@ -159,7 +167,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
               )}
             </div>
 
-            <button onClick={handleAuth} disabled={loading || (mode === 'signup' && !agreedToTerms)} className="w-full min-h-[2.75rem] py-2.5 bg-neon-cyan text-black font-bold rounded text-xs font-mono uppercase tracking-widest hover:bg-[#00c2cc] transition-all disabled:opacity-50 flex items-center justify-center gap-2 !mt-3">
+            <button onClick={handleAuth} disabled={loading || (mode === 'signup' && !agreedToTerms)} className="w-full min-h-[2.75rem] py-2.5 bg-neon-cyan text-[var(--on-accent)] font-bold rounded text-xs font-mono uppercase tracking-widest hover:brightness-110 transition-all disabled:opacity-50 flex items-center justify-center gap-2 !mt-3">
               {loading ? <Loader2 size={14} className="animate-spin" /> : mode === 'login' ? <LogIn size={14} /> : <UserPlus size={14} />}
               {mode === 'login' ? 'Sign In' : 'Create Account'}
             </button>

@@ -50,11 +50,14 @@ export async function bootstrapSupabase(): Promise<boolean> {
     if (!res.ok) return alreadyConfigured;
     const data = await res.json();
     if (data.country) _detectedCountry = data.country;
+    if (data.stripePlusPriceId) localStorage.setItem('stripe_plus_price_id', data.stripePlusPriceId);
     if (data.stripeProPriceId) localStorage.setItem('stripe_pro_price_id', data.stripeProPriceId);
-    if (data.stripeProAnnualPriceId) localStorage.setItem('stripe_pro_annual_price_id', data.stripeProAnnualPriceId);
-    if (data.stripePackSPriceId) localStorage.setItem('stripe_pack_s_price_id', data.stripePackSPriceId);
-    if (data.stripePackMPriceId) localStorage.setItem('stripe_pack_m_price_id', data.stripePackMPriceId);
-    if (data.stripePackLPriceId) localStorage.setItem('stripe_pack_l_price_id', data.stripePackLPriceId);
+    if (data.stripePackPlusSPriceId) localStorage.setItem('stripe_pack_plus_s_price_id', data.stripePackPlusSPriceId);
+    if (data.stripePackPlusMPriceId) localStorage.setItem('stripe_pack_plus_m_price_id', data.stripePackPlusMPriceId);
+    if (data.stripePackPlusLPriceId) localStorage.setItem('stripe_pack_plus_l_price_id', data.stripePackPlusLPriceId);
+    if (data.stripePackProSPriceId) localStorage.setItem('stripe_pack_pro_s_price_id', data.stripePackProSPriceId);
+    if (data.stripePackProMPriceId) localStorage.setItem('stripe_pack_pro_m_price_id', data.stripePackProMPriceId);
+    if (data.stripePackProLPriceId) localStorage.setItem('stripe_pack_pro_l_price_id', data.stripePackProLPriceId);
     if (data.supabaseUrl && data.supabaseAnonKey) {
       // /api/config is authoritative per environment. If it differs from what this
       // browser cached (e.g. it previously used a different env), re-point — otherwise
@@ -434,8 +437,17 @@ export async function fetchFigureFromCloud(bookId: string, figId: string): Promi
 // The GEN_FILES panel lets a user mirror selected generated deliverables (translations, audio,
 // podcasts, images, videos, mind-maps) to the same private 'book-media' bucket so they're
 // available on every device. Path {user_id}/genfile/{encoded fileCache key}; RLS (sql/026)
-// already scopes it to the caller's own folder. Bounded by a per-user quota (1 GB for now).
-export const STORAGE_QUOTA_BYTES = 1024 * 1024 * 1024; // 1 GB
+// already scopes it to the caller's own folder. Bounded by a per-TIER cloud quota (sql/039
+// tier_storage_bytes, enforced server-side by the storage.objects trigger): Free 200 MB, Plus 1 GB,
+// Pro 5 GB. Local device cache is unlimited and not counted.
+export function storageQuotaBytes(tier: string | undefined): number {
+  return tier === 'pro' ? 5 * 1024 * 1024 * 1024
+    : tier === 'plus' ? 1024 * 1024 * 1024
+    : 200 * 1024 * 1024;
+}
+// Back-compat default (free quota) for any caller not yet tier-aware; the GEN_FILES panel passes
+// the real tier to storageQuotaBytes().
+export const STORAGE_QUOTA_BYTES = storageQuotaBytes('free');
 const GENFILE_PREFIX = 'genfile';
 function genFilePath(userId: string, key: string): string {
   return `${userId}/${GENFILE_PREFIX}/${encodeURIComponent(key)}`;
@@ -481,7 +493,13 @@ export async function uploadGenFileToCloud(key: string, blob: Blob, meta?: Synce
     if (!user) return false;
     const { error } = await client.storage.from(MEDIA_BUCKET)
       .upload(genFilePath(user.id, key), blob, { upsert: true, contentType: blob.type || 'application/octet-stream' });
-    if (error) return false;
+    if (error) {
+      // The sql/039 trigger rejects an over-quota upload with this message — propagate it so the
+      // caller can show the "out of space" prompt (the client meter can undercount: the server also
+      // counts source/figure bytes). Any other error is a best-effort no-op (returns false).
+      if (/STORAGE_QUOTA_EXCEEDED/i.test(error.message || '')) throw new Error('STORAGE_QUOTA_EXCEEDED');
+      return false;
+    }
     // Index the file so CLOUD mode can list it with real metadata (best-effort — the blob is the
     // source of truth; a missing index row just hides it from CLOUD mode until re-synced).
     if (meta) {

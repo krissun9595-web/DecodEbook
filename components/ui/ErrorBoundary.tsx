@@ -32,7 +32,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
           <p className="text-zinc-400 text-sm">{this.state.error?.message}</p>
           <button
             onClick={() => this.setState({ hasError: false, error: null })}
-            className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white rounded-md transition-colors"
+            className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-fg-hi rounded-md transition-colors"
           >
             Try Again
           </button>

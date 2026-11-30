@@ -1,5 +1,5 @@
 
-import { GoogleGenAI, Type, Modality, Content, Part } from "@google/genai";
+import { GoogleGenAI, Type, Content, Part } from "@google/genai";
 import { BookStructure, Chapter, Concept, DictionaryEntry, FileContext, MindMapNode, NotebookItem } from "../types";
 import { getSession, getUser, logUsage } from "./supabase";
 import { creditsForAction, costCentsForAction, VIDEO_SECONDS_DEFAULT } from "./pricing";
@@ -11,12 +11,17 @@ import { PDF_TEXT_EXTRACTION_VERSION } from "../utils/sourceVersion";
 let _userApiKey: string | null = null;
 const DEFAULT_TEXT_MODEL = 'gemini-3-flash-preview'; // translate default; geo-routed to deepseek-v4-pro for CN via setLLMModel
 let _selectedModel: string = 'gemini-3-flash-preview';
-let _ttsModel: string = 'gemini-3.1-flash-tts-preview';
+// gemini-3.1-flash-tts-preview 500-flapped and returned oversized, unrelated clips (an ~11s blob for a
+// single word) — reverted to the stable TTS model. See the pron-audit (bytes wildly > input length).
+let _ttsModel: string = 'gemini-3.8-flash-tts';
 let _imageModel: string = 'gemini-3-pro-image-preview';
 // Figure REDRAW (the "Translate · HD" action) always uses the premium image model regardless of the
 // user's generation mode — the Balanced model (Nano Banana) can't reliably translate dense diagram
 // labels or hold the art. This is the GA Pro name (see services/pricing.ts "current default"); it
 // prices the redraw higher accordingly. The cheap "Overlay" path stays on the text model.
+// Prompt sentinel: the worker expands these server-side (worker/prompts.ts); the client ships no prompt text.
+const pref = (k: string, v: Record<string, any> = {}) => '@@DBP@@' + JSON.stringify({ k, v });
+
 export const FIGURE_REDRAW_MODEL = 'gemini-3-pro-image';
 let _videoModel: string = 'veo-3.1-fast-generate-preview';
 let _currentBook = ''; // active book title, for usage attribution in credit history
@@ -57,7 +62,7 @@ export const resolveModel = (fn?: string, mode: GenMode = _genMode): string =>
 const applyMediaMode = (mode: GenMode) => {
   _imageModel = mode === 'premium' ? 'gemini-3-pro-image-preview' : 'gemini-2.5-flash-image';
   _videoModel = mode === 'premium' ? 'veo-3.1-fast-generate-preview' : 'dreamina-seedance-2-0-mini-260615';
-  _ttsModel   = 'gemini-3.1-flash-tts-preview';
+  _ttsModel   = 'gemini-3.8-flash-tts'; // Interactions API (generateContent TTS retired; 2.5/3.1 preview shut down 2026-11-17)
 };
 applyMediaMode(_genMode); // apply the persisted mode's media models on load
 
@@ -131,13 +136,7 @@ const prepSession = (label: string): string | undefined => {
 // steer it to symbolic/conceptual visuals. Seedance (BytePlus) doesn't apply that block, so don't
 // needlessly abstract it. Keyed by the active model → add a model's rule here as policies are learned.
 // The "no on-screen text" base applies to every model.
-const videoPromptGuidance = (model: string): string => {
-  const base = 'The output video MUST NOT contain any text, subtitles, captions, or watermarks. Focus entirely on purely visual storytelling and atmosphere.';
-  if (/^veo/i.test(model)) {
-    return `Depict ideas SYMBOLICALLY and CONCEPTUALLY — do NOT depict or name real, identifiable public figures or specific real individuals (this model rejects them, so the whole generation fails after a long wait); use representative scenes, anonymous silhouettes, environments, objects, and abstract imagery instead. ${base}`;
-  }
-  return base;
-};
+// (video prompt guidance moved server-side: worker/prompts.ts videoScene)
 
 // A unique idempotency key per charge, so the durable client write (supabase.ts) can re-send a
 // row after a tab-close / crash without double-charging (ON CONFLICT DO NOTHING on usage_id).
@@ -430,7 +429,7 @@ export const translateFigureText = async (
         contents: {
           parts: [
             { inlineData: { mimeType: mimeType?.startsWith('image/') ? mimeType : 'image/jpeg', data: imageBase64 } },
-            { text: `This image is a figure/diagram from a book. Find EVERY piece of text rendered inside it (node/box labels, axis labels, captions drawn on the image) and translate each into ${targetLanguage}. Return {"labels": [...]} where each label is {"box":[ymin,xmin,ymax,xmax] as INTEGERS 0–1000 normalized to the image height/width (ymin,xmin = top-left; ymax,xmax = bottom-right — the TIGHT rectangle around exactly that text run), "original": the source text, "translated": the ${targetLanguage} text}. Give one label per distinct text run; make each box tight. Keep acronyms and untranslatable proper nouns as-is. Return {"labels": []} if the image has no text.` },
+            { text: pref('figureLabels', { lang: targetLanguage }) },
           ],
         },
         config: {
@@ -500,7 +499,7 @@ export const redrawFigureTranslated = async (
         contents: {
           parts: [
             { inlineData: { mimeType: mimeType?.startsWith('image/') ? mimeType : 'image/jpeg', data: imageBase64 } },
-            { text: `You are editing this existing diagram image. Output an image with the EXACT SAME pixel dimensions${width && height ? ` (${width}×${height} pixels)` : ''}, aspect ratio, and framing as the input, with the diagram filling the whole frame edge-to-edge just like the input (no added margin, padding, border, or background bars). Translate ONLY the text into ${targetLanguage}. CRITICAL: keep every box, rectangle, circle, arrow, connector, line, icon, colour, and their SIZES and POSITIONS pixel-for-pixel identical to the input. Do NOT resize, shrink, enlarge, re-space, move, or re-layout any box or element to fit the translated text — even when the translation is shorter or longer than the original, the box stays the exact same size and place; fit the translated text inside the original box, shrinking the font if needed. Only the text characters change; the geometry is frozen. Keep acronyms and untranslatable proper nouns as-is. Output only the edited image.` },
+            { text: pref('figureRedraw', { lang: targetLanguage, width, height }) },
           ],
         },
         config: { abortSignal: signal, ...(ratio ? { imageConfig: { aspectRatio: ratio } } : {}) } as any,
@@ -533,11 +532,11 @@ export const analyzeBookStructure = async (file: FileContext): Promise<BookStruc
         contents: {
           parts: [
             getStructureFilePart(file),
-            { text: "Analyze the document structure. Return a valid JSON object with 'title', 'author', and 'chapters' (an array of ordered readable sections with 'id' (number), 'title' (string), 'description' (string), optional 'sourceHeading' with the exact visible heading text, and optional 'pageStart'/'pageEnd' numbers if page markers like [[PAGE N]] are present). Include readable front/back matter such as foreword, preface, introduction, prologue, epilogue, afterword, appendices, notes, and bibliography when they appear as substantial sections. Do NOT include title page, cover page, copyright page, contents, or table of contents as chapters. Ensure the JSON is clean and strictly follows this schema." }
+            { text: pref('docStructure') }
           ]
         },
         config: {
-          systemInstruction: "You are a specialized document parser. Your output must be ONLY a valid JSON object. Do not include markdown code blocks (```json), conversational text, or introductions. If the document is large or represented by a LONG_SOURCE_OUTLINE, identify ordered readable sections from the heading candidates, including foreword and afterword pages, and preserve exact headings in sourceHeading. Never return title page, cover page, copyright page, contents, or table of contents as chapters.",
+          systemInstruction: pref('docStructureSys'),
           responseMimeType: "application/json",
           thinkingConfig: { thinkingBudget: 0 },
           responseSchema: {
@@ -677,7 +676,7 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
   const translateShortFragment = async (fragment: string): Promise<string> => {
     const text = await callUnifiedLLM({
       contents: {
-        parts: [{ text: `Translate this short phrase to ${targetLanguage}. Return ONLY the translation, no added context.\n\n${fragment}` }]
+        parts: [{ text: pref('phrase', { lang: targetLanguage, fragment }) }]
       },
       creditAction: 'translate',
       creditSession,
@@ -765,7 +764,7 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
     const protectedPassage = protectNameListItems(sentence);
     const text = await callUnifiedLLM({
       contents: {
-        parts: [{ text: `Translate this single complete passage to ${targetLanguage}. Return ONLY the translated passage as one string. Do not split semicolon-separated names into separate list items. Tokens like [[${NAME_TOKEN_PREFIX}_0]] are protected personal names: copy every token exactly, keep each token in its original position, and do not translate or alter tokens. Preserve the paragraph meaning.\n\nPassage:\n${protectedPassage.text}` }]
+        parts: [{ text: pref('passage', { lang: targetLanguage, tokenPrefix: NAME_TOKEN_PREFIX, passage: protectedPassage.text }) }]
       },
       creditAction: 'translate',
       creditSession,
@@ -789,7 +788,7 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
     const batchResult = await withRetry(async () => {
       const text = await callUnifiedLLM({
         contents: {
-          parts: [{ text: `Translate these source segments to ${targetLanguage}.\n\nReturn ONLY a JSON array of objects. Every output object MUST have exactly these fields:\n- "id": copy the input id exactly\n- "translation": the translation for only that same input segment\n\nHard alignment rules:\n- Return exactly ${batch.length} objects.\n- Copy every id exactly once. Do not invent, omit, rename, sort, merge, or split ids.\n- Translate each segment independently. Never attach translation from a previous or later segment.\n- If a segment is a sentence fragment, translate only that fragment; do not complete it from surrounding context.\n- Preserve personal names exactly, including initials and generational suffixes such as "V. Harwood Bocker, III" and "Robert Lawrence, III".\n- Do not treat "III" or a single-letter initial period as a sentence boundary.\n\nInput segments:\n${JSON.stringify(batch)}` }]
+          parts: [{ text: pref('segments', { lang: targetLanguage, count: batch.length, batchJson: JSON.stringify(batch) }) }]
         },
         creditAction: 'translate',
         creditSession,
@@ -837,6 +836,23 @@ export const extractChapterText = async (file: FileContext, chapter: Chapter, al
   throw new Error(`Could not locate the verbatim text for "${chapter.title}" in the extracted source. Try a text-based EPUB/TXT, or check that the detected chapter titles match the book.`);
 };
 
+// Script models (e.g. gemini-3-flash-preview) occasionally omit the FIRST "Host:" label despite the
+// prompt. The dialogue parser skips any line without a host prefix, so a label-less opening line both
+// renders bare AND is dropped from the audio. host1 always opens, so default a label-less first line to
+// it. Only the FIRST line is inferred (a mid-script label-less line is ambiguous → left to the parser).
+const ensureFirstSpeakerLabeled = (script: string, host1: string, host2: string): string => {
+  const lines = script.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const bare = lines[i].replace(/\*\*/g, '');
+    if (!new RegExp(`^\\s*(?:${host1}|${host2})\\s*:`, 'i').test(bare)) {
+      lines[i] = `${host1}: ${lines[i].trim()}`;
+    }
+    break; // first non-empty line only
+  }
+  return lines.join('\n');
+};
+
 export const generatePodcastAudio = async (
   file: FileContext,
   chapter: Chapter,
@@ -862,6 +878,7 @@ export const generatePodcastAudio = async (
     let parsedResponse: { script: string, episodeTitle: string };
     if (opts?.cachedScript?.script) {
       parsedResponse = opts.cachedScript; // RESUME: reuse the already-paid script (same dialogue → line cache keys match)
+      parsedResponse.script = ensureFirstSpeakerLabeled(parsedResponse.script, hosts.host1, hosts.host2); // also fix a pre-fix cached script
     } else {
     onPhase?.('script');
     const scriptModel = resolveModel('podcastScript');
@@ -872,7 +889,7 @@ export const generatePodcastAudio = async (
       contents: {
         parts: [
           getChapterPart(file, chapter), // only THIS chapter — not the whole book (the podcast is per-chapter); huge saving on large books
-          { text: `Create a ${tone} podcast dialogue about the chapter "${chapter.title}" in ${language}. Keep the conversation concise (max 600 words). Use EXACTLY these two hosts:\n\n- ${hosts.host1}: ${hosts.desc1 || 'leads the discussion'}\n- ${hosts.host2}: ${hosts.desc2 || 'responds and adds counterpoints'}\n\nCHARACTER CONSISTENCY RULES (CRITICAL):\n- ${hosts.host1} speaks with the SAME energy, vocabulary, and attitude in EVERY single line. If they are gruff, they are gruff even when agreeing. If they are enthusiastic, they stay enthusiastic even when confused. NEVER let a character become generic or neutral.\n- ${hosts.host2} speaks with the SAME energy, vocabulary, and attitude in EVERY single line. Their style must be distinctly DIFFERENT from ${hosts.host1} in sentence length, word choice, and tone.\n- Write each line so it could ONLY have been said by that character. A reader should identify the speaker without seeing the name prefix.\n- Alternate speakers frequently. Never have the same speaker talk for more than 3 consecutive lines.\n\nFORMAT RULES:\n- Output JSON with 'episodeTitle' and 'script'.\n- The 'script' MUST be formatted as lines of dialogue, one per line.\n- Each line MUST start with EXACTLY "${hosts.host1}:" or "${hosts.host2}:" (no bold, no brackets, no variations).\n- Example:\n${hosts.host1}: Welcome to the show!\n${hosts.host2}: Thanks for having me.` }
+          { text: pref('podcastScript', { tone, lang: language, title: chapter.title, host1: hosts.host1, host2: hosts.host2, desc1: hosts.desc1, desc2: hosts.desc2 }) }
         ]
       },
       config: {
@@ -892,7 +909,8 @@ export const generatePodcastAudio = async (
     trackUsage('podcastScript', extractTokens(scriptResponse), scriptModel, undefined, undefined, usageId);
     parsedResponse = safeJsonParse<{ script: string, episodeTitle: string }>(scriptResponse.text || "{}");
     if (!parsedResponse.script) throw new Error("Script generation failed");
-    opts?.onScript?.(parsedResponse.script, parsedResponse.episodeTitle); // cache the fresh script NOW so a partial stop can resume
+    parsedResponse.script = ensureFirstSpeakerLabeled(parsedResponse.script, hosts.host1, hosts.host2); // model sometimes drops the first "Alex:"
+    opts?.onScript?.(parsedResponse.script, parsedResponse.episodeTitle); // cache the fresh (normalized) script NOW so a partial stop can resume
     }
 
     // Parse script into speaker/text lines
@@ -998,7 +1016,7 @@ export const extractConcepts = async (file: FileContext, chapter: Chapter): Prom
       contents: {
         parts: [
           getChapterPart(file, chapter),
-          { text: `Identify 3 key concepts from "${chapter.title}". Return as JSON array of objects with 'term', 'definition', and 'visualPrompt'.` }
+          { text: pref('concepts', { title: chapter.title }) }
         ]
       },
       config: {
@@ -1107,30 +1125,91 @@ export const translateDictionary = async (entries: DictionaryEntry[], targetLang
 };
 
 // TTS uses Gemini flash TTS in BOTH modes.
+// ── Gemini 3.8 TTS via the Interactions API ──────────────────────────────────────────────────────
+// The legacy generateContent TTS path is retired (all 2.5/3.1-preview TTS models shut down 2026-11-17).
+// gemini-3.8-flash-tts is served by POST /v1beta/interactions. We ask for headerless PCM (audio/l16)
+// and, defensively, strip a RIFF/WAV header if the preview API hands back a full WAV — so this ALWAYS
+// returns raw 24 kHz PCM base64, exactly what every caller already wraps with pcmToWav (no caller change).
+const TTS_INTERACTIONS_PATH = '/v1beta/interactions';
+
+// Decode ONE base64 audio block to raw PCM bytes, stripping a RIFF/WAV header if present.
+const pcmBytesFromAudioBase64 = (b64: string): Uint8Array => {
+  const bin = atob(b64);
+  const n = bin.length;
+  let start = 0, end = n;
+  if (n >= 12 && bin.slice(0, 4) === 'RIFF' && bin.slice(8, 12) === 'WAVE') {
+    let off = 12;
+    while (off + 8 <= n) {
+      const id = bin.slice(off, off + 4);
+      const size = bin.charCodeAt(off + 4) | (bin.charCodeAt(off + 5) << 8) | (bin.charCodeAt(off + 6) << 16) | (bin.charCodeAt(off + 7) << 24);
+      if (id === 'data') { start = off + 8; end = Math.min(n, off + 8 + size); break; }
+      off += 8 + size + (size & 1); // chunks are word-aligned
+    }
+  }
+  const out = new Uint8Array(end - start);
+  for (let i = start; i < end; i++) out[i - start] = bin.charCodeAt(i);
+  return out;
+};
+
+// 3.8 Interactions returns audio across `steps[].content[].data` blocks (one per generated chunk), and
+// `output_audio.data` is ONLY THE LAST block. Preferring it truncated every multi-sentence TTS batch to
+// its final sentence (dropping the rest + wrecking the reader timings; a single word worked because it's
+// one block). Concatenate EVERY audio block's PCM, in order, into one raw-PCM base64.
+const extractInteractionPcmBase64 = (data: any): string | null => {
+  const blocks: string[] = [];
+  for (const step of data?.steps || []) {
+    for (const c of step?.content || []) {
+      if (c && typeof c.data === 'string' && c.data &&
+          (c.type === 'audio' || (typeof c.mime_type === 'string' && c.mime_type.startsWith('audio')) || c.type === undefined)) {
+        blocks.push(c.data);
+      }
+    }
+  }
+  // Fall back to output_audio.data ONLY if steps carried no audio — it is just the LAST block (truncated).
+  if (blocks.length === 0 && typeof data?.output_audio?.data === 'string' && data.output_audio.data) blocks.push(data.output_audio.data);
+  if (blocks.length === 0) return null;
+  const parts = blocks.map(pcmBytesFromAudioBase64);
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { merged.set(p, off); off += p.length; }
+  let out = '';
+  for (let i = 0; i < merged.length; i += 0x8000) out += String.fromCharCode(...merged.subarray(i, i + 0x8000));
+  return btoa(out);
+};
+
 export const generateSpeech = async (text: string, voiceName: string = 'Kore', signal?: AbortSignal): Promise<string> => {
   return withRetry(async () => {
     const usageId = newUsageId();
     const cjk = countCjkChars(text);
-    const ai = await getAi({ usageId, action: 'tts', model: _ttsModel, book: _currentBook || undefined, session: _usageSession || undefined, chars: text.length, cjkChars: cjk });
-    const response = await ai.models.generateContent({
+    const meta: UsageMeta = { usageId, action: 'tts', model: _ttsModel, book: _currentBook || undefined, session: _usageSession || undefined, chars: text.length, cjkChars: cjk };
+    const body = JSON.stringify({
       model: _ttsModel,
-      contents: [{ parts: [{ text }] }],
-      config: {
-        responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
-          },
-        },
-        // Cancels the in-flight request when the user hits STOP → the promise rejects BEFORE
-        // trackUsage below, so a stopped batch isn't billed.
-        abortSignal: signal,
-      },
+      input: [{ type: 'user_input', content: [{ type: 'text', text }] }],
+      response_format: { type: 'audio', mime_type: 'audio/l16' }, // headerless 24 kHz PCM
+      generation_config: { speech_config: [{ voice: voiceName }] },
     });
-    trackUsage('tts', extractTokens(response), _ttsModel, { chars: text.length, cjkChars: cjk }, undefined, usageId);
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) throw new Error("Failed to generate audio");
-    return base64Audio;
+    const proxied = useProxy();
+    const url = proxied
+      ? `${window.location.origin}/api/gemini${TTS_INTERACTIONS_PATH}`
+      : `https://generativelanguage.googleapis.com${TTS_INTERACTIONS_PATH}`;
+    const headers: Record<string, string> = proxied
+      ? { ...(await getAuthHeaders()), ...usageHeaders(meta), 'Content-Type': 'application/json' }
+      : { 'Content-Type': 'application/json', 'x-goog-api-key': getDirectKey() };
+    // STOP cancels the in-flight request → fetch rejects BEFORE trackUsage, so a stopped batch isn't billed.
+    const res = await fetch(url, { method: 'POST', headers, body, signal });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      if (/insufficient credits/i.test(errText)) throw new Error(INSUFFICIENT_CREDITS);
+      const err: any = new Error(`TTS request failed [${res.status}]: ${errText.slice(0, 200)}`);
+      err.status = res.status; // lets withRetry retry transient 5xx
+      throw err;
+    }
+    const data = await res.json();
+    const audioB64 = extractInteractionPcmBase64(data);
+    if (!audioB64) throw new Error('Failed to generate audio');
+    trackUsage('tts', 0, _ttsModel, { chars: text.length, cjkChars: cjk }, undefined, usageId);
+    return audioB64;
   }, 3, 2000, signal);
 };
 
@@ -1138,7 +1217,7 @@ export const translateText = async (text: string, targetLanguage: string): Promi
   return withRetry(async () => {
     return callUnifiedLLM({
       contents: {
-        parts: [{ text: `Translate the following to ${targetLanguage}. Return ONLY translation.\n\n${text}` }]
+        parts: [{ text: pref('translate', { lang: targetLanguage, text }) }]
       },
       creditAction: 'translate',
     });
@@ -1149,7 +1228,7 @@ export const getQuickDefinition = async (text: string, language: string): Promis
   return withRetry(async () => {
     const result = await callUnifiedLLM({
       contents: {
-        parts: [{ text: `Act as a reading assistant. Analyze and define this text in ${language}: "${text}". Output strictly a concise, insightful definition or explanation. No introductory phrases.` }]
+        parts: [{ text: pref('defineIn', { lang: language, text }) }]
       },
       creditAction: 'quickDefinition',
     });
@@ -1169,14 +1248,14 @@ export const getBilingualDefinition = async (
   return withRetry(async () => {
     if (!targetLanguage) {
       const result = await callUnifiedLLM({
-        contents: { parts: [{ text: `Act as a reading assistant. Analyze and define this text in its own language: "${text}". Output strictly a concise, insightful definition or explanation. No introductory phrases.` }] },
+        contents: { parts: [{ text: pref('defineOwn', { text }) }] },
         creditAction: 'quickDefinition',
       });
       if (!result?.trim()) throw new Error("Empty definition generated");
       return { original: result.trim(), translated: null };
     }
     const result = await callUnifiedLLM({
-      contents: { parts: [{ text: `Act as a reading assistant. For the text "${text}", give two concise, insightful definitions: "original" in the text's own language, and "translated" in ${targetLanguage}. No introductory phrases.` }] },
+      contents: { parts: [{ text: pref('defineBoth', { lang: targetLanguage, text }) }] },
       creditAction: 'quickDefinition',
       generationConfig: {
         responseMimeType: "application/json",
@@ -1278,7 +1357,7 @@ export const generateSummaryVideo = async (
       contents: {
         parts: [
           getChapterPart(file, chapter),
-          { text: `Create a cinematic visual description for a summary of "${chapter.title}" in ${style} style. IMPORTANT: ${videoPromptGuidance(_videoModel)}` }
+          { text: pref('videoScene', { title: chapter.title, style, videoModel: _videoModel }) }
         ]
       },
       config: {
@@ -1290,7 +1369,7 @@ export const generateSummaryVideo = async (
     onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
     }
 
-    onStatus("Transmitting to Veo Core...");
+    onStatus("Transmitting to Cine Core...");
     // Meter Veo at COMPLETION: poll the operation on a metered client so the worker records the
     // charge when the operation reports done. The worker reads `done` from a CLONE and streams the
     // original body untouched (safe — unlike the earlier buffer-and-return that broke playback).
@@ -1367,7 +1446,7 @@ export const generateSeedanceVideo = async (
     contents: {
       parts: [
         getChapterPart(file, chapter),
-        { text: `Create a cinematic visual description for a summary of "${chapter.title}" in ${style} style. IMPORTANT: ${videoPromptGuidance(_videoModel)}` }
+        { text: pref('videoScene', { title: chapter.title, style, videoModel: _videoModel }) }
       ]
     },
     config: { thinkingConfig: { thinkingBudget: 0 } }
@@ -1377,7 +1456,7 @@ export const generateSeedanceVideo = async (
   onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
   }
 
-  onStatus("Transmitting to Seedance Core...");
+  onStatus("Transmitting to Cine Core...");
   const authHeaders = await getAuthHeaders();
   const createRes = await fetch('/api/seedance/generate', {
     method: 'POST',
@@ -1394,7 +1473,7 @@ export const generateSeedanceVideo = async (
   const { taskId, error } = await createRes.json() as any;
   if (/insufficient credits/i.test(error || '')) throw new Error(INSUFFICIENT_CREDITS);
   if (createRes.status === 429) throw new Error('The AI service is busy right now — please wait a moment and try again.');
-  if (!createRes.ok || !taskId) throw new Error(error || 'Failed to create Seedance task');
+  if (!createRes.ok || !taskId) throw new Error('Failed to start video generation');
 
   // Meter at COMPLETION: the poll requests carry the metering headers so the worker records the
   // charge on the poll that reports 'succeeded' (not on download). Same usageId as the client's
@@ -1421,7 +1500,7 @@ export const generateSeedanceVideo = async (
     if (pollData.tokensUsed) tokensUsed = pollData.tokensUsed;
   }
 
-  if (status === 'failed' || !videoUrl) throw new Error('Seedance video generation failed');
+  if (status === 'failed' || !videoUrl) throw new Error('Video generation failed');
   trackUsage(seedanceAction, { total: tokensUsed, input: videoPrompt.length, output: 0 }, _videoModel, undefined, undefined, usageId);
 
   onStatus("Finalizing transmission...");
@@ -1441,7 +1520,7 @@ export const generateSeedanceVideo = async (
 // old ai.chats.sendMessage) — which means every message gets its own usage_id and is worker-metered
 // like every other generation (needed for server-authoritative billing). Same external interface as
 // before, so AIAssistant only changes the state type.
-const CHAT_SYSTEM_INSTRUCTION = "You are a reading assistant. Answer strictly based on the provided document. Format replies in clean Markdown so they're easy to scan: use short paragraphs, bullet points or numbered lists when listing multiple items or steps, and **bold** for key terms. Never dump everything into one dense block.";
+const CHAT_SYSTEM_INSTRUCTION = pref('chatSys');
 export interface ChatSession { docParts: Part[]; history: Content[]; }
 
 export const createChatSession = async (file: FileContext, history: Content[] = []): Promise<ChatSession> => {

@@ -40,7 +40,7 @@ const labelKeyFor = (action: string): string => {
   return ACTION_LABELS[key] || action || 'Usage';
 };
 
-interface DisplayRow { created_at: string; label: string; book?: string; delta: number; type: string; mode?: string; }
+interface DisplayRow { created_at: string; label: string; book?: string; delta: number; type: string; mode?: string; balance?: number; }
 
 // Balanced vs Premium — only for functions the mode toggle actually switches. Fixed internal steps
 // (book analysis, concept extraction, video prompt) and TTS always use the same model regardless of
@@ -53,7 +53,7 @@ function modeForRow(action?: string, model?: string): string {
   if (!MODE_SWITCHED.has(key)) return '';
   const m = model.toLowerCase();
   if (/tts/.test(m)) return '';
-  if (/gemini[-\d.]*pro|pro-image|veo/.test(m)) return 'Premium';
+  if (/gemini[-\d.]*pro|pro-image|veo/.test(m)) return 'Ultra';
   return 'Balanced';
 }
 
@@ -124,11 +124,87 @@ export function fmtTimestamp(ts: string | number): string {
 
 const monthKey = (d: Date) => d.getFullYear() * 12 + d.getMonth();
 
+// Monthly allowance per tier for the derivation (free's 500 is one-time → carried to bonus on upgrade,
+// not a monthly). NOTE: uses CURRENT amounts; pre-pricing-v2 "pro" periods (old 1,000) may be off — a
+// display-only nicety, the current/top balance is anchored to truth regardless.
+const MONTHLY_N = (tier: string): number => (tier === 'pro' ? 5000 : tier === 'plus' ? 1000 : 0);
+const tierLabel = (t: string) => (t === 'pro' ? 'Pro' : 'Plus');
+const addMonths = (ms: number, n: number): number => { const d = new Date(ms); d.setMonth(d.getMonth() + n); return d.getTime(); };
+
+// Increment ③: derive the monthly grant / renewal / expiry / switch-adjustment rows across every PAID
+// stretch, from the subscription-note timeline + raw consumption. The billing anchor resets at each
+// free→paid "Welcome" (new subscription) but NOT at a mid-stretch Plus↔Pro switch. Each closed period
+// expires its unused monthly; the current OPEN period gets a grant but no expiry yet.
+function deriveMonthlyRows(notes: CreditHistoryEntry[], consumption: CreditHistoryEntry[]): CreditHistoryEntry[] {
+  const out: CreditHistoryEntry[] = [];
+  const events = notes.map(n => {
+    const r = (n.reason || '').toLowerCase();
+    const m = /(?:welcome to|switched to)\s+(plus|pro)/.exec(r);
+    const tier = m ? m[1] : (/ended|reverted to free/.test(r) ? 'free' : null);
+    return tier ? { t: new Date(n.created_at).getTime(), tier } : null;
+  }).filter(Boolean).sort((a, b) => a!.t - b!.t) as { t: number; tier: string }[];
+  if (!events.length) return out;
+
+  const tierAt = (t: number) => { let cur = 'free'; for (const e of events) { if (e.t <= t) cur = e.tier; else break; } return cur; };
+  const consIn = (a: number, b: number) => consumption.reduce((s, c) => {
+    const t = new Date(c.created_at).getTime(); return (t >= a && t < b) ? s + (-c.delta) : s;
+  }, 0);
+  const nowMs = Date.now();
+
+  let i = 0;
+  while (i < events.length) {
+    if (events[i].tier === 'free') { i++; continue; }
+    const stretchStart = events[i].t;
+    let j = i + 1;
+    while (j < events.length && events[j].tier !== 'free') j++;
+    const stretchEnded = j < events.length;
+    const stretchEnd = stretchEnded ? events[j].t : nowMs;
+
+    let pStart = stretchStart, first = true;
+    while (pStart < stretchEnd) {
+      const pEnd = Math.min(addMonths(pStart, 1), stretchEnd);
+      const startTier = tierAt(pStart);
+      out.push({ delta: MONTHLY_N(startTier), type: 'monthly',
+        reason: `${first ? 'Monthly credits' : 'Monthly Renewal'} · ${tierLabel(startTier)}`,
+        created_at: new Date(pStart).toISOString() });
+      // mid-period switch adjustments (±Δ) so the running balance tracks the allowance jump
+      let segTier = startTier;
+      for (const e of events) {
+        if (e.t > pStart && e.t < pEnd && e.tier !== 'free' && e.tier !== segTier) {
+          // Adjustment = the REAL change in available monthly at the switch, accounting for usage already
+          // spent this period. For a plain upgrade (no overflow) this equals newN−oldN; after an overflow
+          // (used > oldN, which drew packs that aren't refunded) it's smaller — so the ledger stays exact.
+          const usedSoFar = consIn(pStart, e.t);
+          const d = Math.max(0, MONTHLY_N(e.tier) - usedSoFar) - Math.max(0, MONTHLY_N(segTier) - usedSoFar);
+          if (d !== 0) out.push({ delta: d, type: 'monthly',
+            reason: `Plan credit adjustment · ${tierLabel(e.tier)}`, created_at: new Date(e.t).toISOString() });
+          segTier = e.tier;
+        }
+      }
+      // expire the unused allowance at every boundary EXCEPT the end of an ongoing stretch's open period
+      const expire = pEnd < stretchEnd || stretchEnded;
+      if (expire) {
+        const unused = Math.max(0, MONTHLY_N(segTier) - consIn(pStart, pEnd));
+        if (unused > 0) out.push({ delta: -unused, type: 'monthly',
+          reason: `Unused ${tierLabel(segTier)} credits reset`, created_at: new Date(pEnd).toISOString() });
+      }
+      pStart = pEnd; first = false;
+    }
+    i = j;
+  }
+  return out;
+}
+
 // Credits cell: +N (added, cyan), −N (spent/refunded, zinc), or — for a delta-0 note (cancel/downgrade).
 const deltaText = (d: number): string => (d === 0 ? '—' : d > 0 ? `+${d}` : String(d));
 const deltaCls = (d: number): string => (d > 0 ? 'text-neon-cyan' : d === 0 ? 'text-zinc-600' : 'text-zinc-500');
+// Bonus GRANTS use the theme amber (same as the inbox 'bonus' color); everything else keeps deltaCls.
+const creditCls = (type: string, d: number): string => ((type === 'bonus' || type === 'earn') && d > 0 ? 'text-neon-amber' : deltaCls(d));
 
-export function CreditHistory({ userId, renewal }: { userId?: string; renewal?: { at: string; credits: number; label?: string } }) {
+// `account` carries the authoritative balance (from get_user_credits) so the running-balance column can
+// be ANCHORED to the real available total: the most-recent row's balance === current available, and older
+// rows are reconstructed by walking back through the deltas. This guarantees "shown balance = real balance".
+export function CreditHistory({ userId, account }: { userId?: string; account?: { tier: string; periodStart: string; monthly: number; used: number; pack: number; bonus: number } }) {
   const [rows, setRows] = useState<CreditHistoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [monthOffset, setMonthOffset] = useState(0); // 0 = current, -1 = last month …
@@ -141,24 +217,65 @@ export function CreditHistory({ userId, renewal }: { userId?: string; renewal?: 
 
   if (!userId) return null;
 
-  const all: CreditHistoryEntry[] = (renewal && renewal.at && isFinite(renewal.credits))
-    ? [...rows, { delta: renewal.credits, type: 'renewal', reason: renewal.label || 'Monthly renewal', created_at: renewal.at }]
-    : rows;
+  // Derive monthly grant / renewal / expiry / switch rows across every paid stretch (increment ③).
+  const monthlyRows = deriveMonthlyRows(rows.filter(r => r.type === 'subscription'), rows.filter(r => r.type === 'consume'));
+  // Fallback: ensure the CURRENT open period has a grant even if its Welcome note is beyond the fetch window.
+  if (account && account.tier !== 'free' && account.monthly > 0 && account.periodStart
+      && !monthlyRows.some(r => r.delta > 0 && Math.abs(new Date(r.created_at).getTime() - new Date(account.periodStart).getTime()) < 60000)) {
+    monthlyRows.push({ delta: account.monthly, type: 'monthly',
+      reason: `Monthly credits · ${account.tier === 'pro' ? 'Pro' : 'Plus'}`, created_at: account.periodStart });
+  }
+  const all: CreditHistoryEntry[] = [...rows, ...monthlyRows];
+
+  // Authoritative current balance = computed monthly remaining + packs + bonus (same math as get_user_credits).
+  const currentAvailable = account
+    ? Math.max(0, (account.monthly || 0) - (account.used || 0)) + (account.pack || 0) + (account.bonus || 0)
+    : 0;
 
   const now = new Date();
   const selKey = monthKey(now) + monthOffset;
   const monthLabel = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1)
     .toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 
-  const shown = buildDisplayRows(all.filter(e => monthKey(new Date(e.created_at)) === selKey));
+  // Build ALL rows (every month), assign a running balance anchored to the real current available, THEN
+  // filter to the selected month — so each row's Balance is its true post-transaction balance.
+  let allRows = buildDisplayRows(all);            // newest-first
+  // Relabel subscription notes by tier TIMELINE (old+new rows): paid→paid change = "Switched to X";
+  // first-paid / post-Free = "Welcome to X". A SAME-tier duplicate note (messy re-subscribe in testing)
+  // is a no-op and is dropped. "— your plan is active" suffixes are trimmed.
+  {
+    let curTier = 'free';
+    const kept: DisplayRow[] = [];
+    for (const r of [...allRows].reverse()) {       // oldest-first
+      if (r.type === 'subscription') {
+        const m = /(?:welcome to|switched to)\s+(plus|pro)/i.exec(r.label);
+        if (m) {
+          const to = m[1].toLowerCase() === 'pro' ? 'Pro' : 'Plus';
+          const toTier = to.toLowerCase();
+          if (curTier !== 'free' && curTier === toTier) continue;   // no-op duplicate → drop
+          r.label = curTier !== 'free' ? `Switched to ${to}` : `Welcome to ${to}`;
+          curTier = toTier;
+        } else if (/ended|reverted to free/i.test(r.label)) {
+          r.label = 'Subscription ended — reverted to Free';
+          curTier = 'free';
+        }
+      }
+      kept.push(r);
+    }
+    allRows = kept.reverse();                        // back to newest-first
+  }
+  let running = currentAvailable;
+  for (const r of allRows) { r.balance = running; running -= r.delta; }
+  const shown = allRows.filter(e => monthKey(new Date(e.created_at)) === selKey);
 
   const btn = 'p-1 !min-h-0 aspect-square flex items-center justify-center text-zinc-500 hover:text-neon-cyan transition active:scale-90 disabled:opacity-30 disabled:pointer-events-none';
   const col = {
     time: 'w-[118px] shrink-0',
     action: 'flex-[3] min-w-0',
-    mode: 'w-[58px] shrink-0',   // Balanced / Premium tier for this charge
-    source: 'flex-[4] min-w-0',  // book title
+    mode: 'w-[52px] shrink-0',   // Balanced / Ultra tier for this charge
+    source: 'flex-[3] min-w-0',  // book title
     credits: 'w-10 shrink-0 text-left',
+    balance: 'w-[52px] shrink-0 text-right',  // running balance after this row
   };
 
   return (
@@ -179,6 +296,7 @@ export function CreditHistory({ userId, renewal }: { userId?: string; renewal?: 
         <span className={col.mode}>Mode</span>
         <span className={col.source}>Source</span>
         <span className={col.credits}>Credits</span>
+        <span className={col.balance}>Balance</span>
       </div>
 
       {loading ? (
@@ -193,20 +311,22 @@ export function CreditHistory({ userId, renewal }: { userId?: string; renewal?: 
               <div className="hidden sm:flex items-center gap-3">
                 <span className={`${col.time} text-zinc-600`}>{fmtTimestamp(e.created_at)}</span>
                 <span className={`${col.action} truncate ${e.type === 'renewal' ? 'text-zinc-600' : 'text-zinc-500'}`}>{e.label}</span>
-                <span className={`${col.mode} truncate ${e.mode === 'Premium' ? 'text-neon-cyan' : 'text-zinc-600'}`}>{e.mode || '—'}</span>
+                <span className={`${col.mode} truncate text-zinc-600`}>{e.mode || '—'}</span>
                 <span className={`${col.source} text-zinc-600 truncate`}>{e.book || '—'}</span>
-                <span className={`${col.credits} ${deltaCls(e.delta)}`}>{deltaText(e.delta)}</span>
+                <span className={`${col.credits} ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
+                <span className={`${col.balance} text-zinc-400`}>{e.balance != null ? Math.round(e.balance).toLocaleString() : ''}</span>
               </div>
               {/* mobile: line 1 = action + credits, line 2 = time · mode · source */}
               <div className="sm:hidden py-0.5">
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <span className={`truncate min-w-0 ${e.type === 'renewal' ? 'text-zinc-500' : 'text-zinc-300'}`}>{e.label}</span>
-                  <span className={`shrink-0 ${deltaCls(e.delta)}`}>{deltaText(e.delta)}</span>
+                  <span className={`shrink-0 ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
                 </div>
                 <div className="flex items-center gap-2 min-w-0 mt-0.5 text-[8px] text-zinc-600">
                   <span className="shrink-0">{fmtTimestamp(e.created_at)}</span>
-                  <span className={`shrink-0 ${e.mode === 'Premium' ? 'text-neon-cyan' : ''}`}>{e.mode || '—'}</span>
+                  <span className="shrink-0">{e.mode || '—'}</span>
                   <span className="truncate min-w-0">{e.book || '—'}</span>
+                  {e.balance != null && <span className="shrink-0 ml-auto text-zinc-500">bal {Math.round(e.balance).toLocaleString()}</span>}
                 </div>
               </div>
             </div>
