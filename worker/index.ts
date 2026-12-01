@@ -120,6 +120,20 @@ export default {
   async fetch(request: Request, env: Env, ctx: { waitUntil: (p: Promise<any>) => void }): Promise<Response> {
     const url = new URL(request.url);
 
+    // Campaign short links — brand-domain redirects carrying utm attribution (typeable in captions
+    // where links aren't clickable). 302 so engines never index the short path; reserved codes must
+    // not collide with real pages (/features /pricing /faq /about /terms /privacy /guides are taken).
+    const SHORT_LINKS: Record<string, string> = {
+      '/x': 'x', '/ig': 'instagram', '/xhs': 'xiaohongshu', '/tt': 'tiktok', '/wx': 'wechat_channels',
+      '/yt': 'youtube', '/zh': 'zhihu', '/bili': 'bilibili', '/in': 'linkedin', '/th': 'threads',
+      '/sub': 'substack', '/md': 'medium', '/rd': 'reddit', '/ph': 'producthunt', '/hn': 'hackernews',
+    };
+    const shortSrc = SHORT_LINKS[url.pathname];
+    if (shortSrc) {
+      const medium = ({ youtube: 'video', bilibili: 'video', zhihu: 'article', medium: 'article', substack: 'newsletter', reddit: 'community', hackernews: 'community', producthunt: 'launch' } as Record<string, string>)[shortSrc] || 'social';
+      return Response.redirect(`https://decodebook.app/?utm_source=${shortSrc}&utm_medium=${medium}&utm_campaign=launch`, 302);
+    }
+
     if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
       return new Response(null, {
         headers: {

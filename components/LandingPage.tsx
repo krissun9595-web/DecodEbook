@@ -2651,6 +2651,9 @@ function TransformationLanding({
             <div className="flex items-center gap-4 sm:gap-6">
               {isVersionE ? (
                 <>
+                  <a href="/features" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Features</a>
+                  <a href="/pricing" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Pricing</a>
+                  <a href="/faq" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">FAQ</a>
                   <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Terms of Use</a>
                   <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Privacy Policy</a>
                   <a href="mailto:support@decodebook.app" className="text-[10px] font-mono text-zinc-600 hover:text-neon-cyan transition-colors uppercase tracking-widest">Support</a>

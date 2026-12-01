@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="index,follow" />
+<title>FAQ — DecodEbook</title>
+<meta name="description" content="Frequently asked questions about DecodEbook: supported formats, privacy, credits, languages, offline use, devices, cancelling, and account deletion." />
+<link rel="canonical" href="https://decodebook.app/faq" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Which file formats are supported?","acceptedAnswer":{"@type":"Answer","text":"PDF, EPUB, TXT, MD, and HTML, up to 50 MB per file. Chapters, figures, footnotes, indexes, and two-column layouts are preserved faithfully."}},
+{"@type":"Question","name":"Is my book private?","acceptedAnswer":{"@type":"Answer","text":"Yes. Your files are processed for you alone, stored in per-user isolated space, encrypted at rest, and never used to train AI models."}},
+{"@type":"Question","name":"Do my free credits reset?","acceptedAnswer":{"@type":"Answer","text":"No — the 500 free credits are a one-time starter grant. Paid plans (Plus and Pro) get a fresh monthly allowance that resets each cycle, and purchased credit packs never expire."}},
+{"@type":"Question","name":"What happens when I run out of credits?","acceptedAnswer":{"@type":"Answer","text":"Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro, or buy a one-time credit pack."}},
+{"@type":"Question","name":"Can I use DecodEbook on my phone?","acceptedAnswer":{"@type":"Answer","text":"Yes — the full app works in any modern mobile browser, and your library syncs across devices through the cloud."}},
+{"@type":"Question","name":"A generation failed — was I charged?","acceptedAnswer":{"@type":"Answer","text":"No. Failed generations are not charged; your credits stay safe."}},
+{"@type":"Question","name":"Which languages can DecodEbook translate into?","acceptedAnswer":{"@type":"Answer","text":"20+ languages for translation, narration, podcasts, and the AI tutor. You pick the target language per book."}},
+{"@type":"Question","name":"Does it work offline?","acceptedAnswer":{"@type":"Answer","text":"Generated audio, podcasts, and videos cache to your device and replay offline. Creating new generations requires a connection."}},
+{"@type":"Question","name":"Do I pay again to re-open or replay something?","acceptedAnswer":{"@type":"Answer","text":"Never. Generate once, replay forever — saved results re-open free, and replays are never re-billed."}},
+{"@type":"Question","name":"What are Core and Ultra modes?","acceptedAnswer":{"@type":"Answer","text":"Core uses cost-optimized AI models; Ultra uses the most capable ones. The mode sets both output quality and the credit cost of each action, shown in the in-app table."}},
+{"@type":"Question","name":"Are figures and diagrams translated too?","acceptedAnswer":{"@type":"Answer","text":"Yes. Text inside figures is translated as an overlay in Core mode, or fully redrawn in high fidelity in Ultra mode."}},
+{"@type":"Question","name":"How do I cancel my subscription?","acceptedAnswer":{"@type":"Answer","text":"Through the billing portal in My Account, anytime. Your plan stays active until the end of the paid period, and purchased credit packs remain yours."}},
+{"@type":"Question","name":"Can I delete my account and data?","acceptedAnswer":{"@type":"Answer","text":"Yes. Account deletion removes your books, files, and usage records. Contact support@decodebook.app or use the in-app option."}},
+{"@type":"Question","name":"Can I download what I generate?","acceptedAnswer":{"@type":"Answer","text":"Yes — audio, scripts, images, and videos can be downloaded, exported, and shared. Your generated files are listed in one panel with optional cross-device sync."}}
+]}</script>
+<style>
+  :root { --void-0:#020202; --void-1:#0a0a0c; --fg:#d4d4d8; --dim:#8a8a90; --faint:#6b6b70; --cyan:#00f3ff; --line:#26262b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--void-0); color:var(--fg); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; line-height:1.7; }
+  .wrap { max-width:720px; margin:0 auto; padding:56px 22px 96px; }
+  a { color:var(--cyan); text-decoration:none; } a:hover { text-decoration:underline; }
+  .mono { font-family:"Share Tech Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  h1 { font-size:2rem; margin:.4em 0 .1em; letter-spacing:-.01em; }
+  h2 { font-family:"Share Tech Mono",ui-monospace,monospace; font-size:.95rem; letter-spacing:.12em; text-transform:uppercase; color:var(--cyan); margin:2.2em 0 .5em; }
+  .meta { color:var(--faint); font-size:.85rem; margin-bottom:1.6em; }
+  hr { border:none; border-top:1px solid var(--line); margin:2.4em 0; }
+  .small { color:var(--faint); font-size:.8rem; }
+  header { border-bottom:1px solid #00f3ff52; box-shadow:0 1px 0 #00f3ff61, 0 5px 26px #00f3ff26; position:sticky; top:0; background:rgba(2,2,2,.8); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); z-index:50; }
+  .nav { max-width:1152px; margin:0 auto; display:flex; align-items:center; justify-content:space-between; padding:14px 16px; }
+  @media (min-width:640px){ .nav { padding:14px 24px; } }
+  @media (min-width:768px){ .nav { padding:14px 40px; } }
+  .nav-logo { position:relative; display:block; height:20px; width:132px; flex:none; }
+  .nav-logo img { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:160px; height:auto; max-width:none; display:block; mix-blend-mode:screen; }
+  @media (min-width:640px){ .nav-logo { width:164px; } .nav-logo img { width:200px; } }
+  .nav-links { display:flex; align-items:center; gap:12px; }
+  @media (min-width:640px){ .nav-links { gap:16px; } }
+  .nav-links a { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace; font-size:10px; letter-spacing:.1em; text-transform:uppercase; color:#71717a; transition:color .15s; }
+  .nav-links a:hover { color:#fff; text-decoration:none; }
+  .lede { font-size:1.05rem; color:#e4e4e7; }
+  .q { color:#e4e4e7; font-weight:600; margin:1.6em 0 .2em; }
+</style>
+</head>
+<body>
+<header><div class="nav"><a class="nav-logo" href="/"><img src="/decodebook-logo.png" alt="DecodEbook" /></a><div class="nav-links"><a href="/?auth=signup">Sign Up</a><a href="/?auth=signin">Sign In</a></div></div></header>
+<div class="wrap">
+  <h1>Frequently Asked Questions</h1>
+  <div class="meta mono">DecodEbook — straight answers.</div>
+
+  <h2>Files &amp; Formats</h2>
+  <p class="q">Which file formats are supported?</p>
+  <p>PDF, EPUB, TXT, MD, and HTML, up to 50 MB per file. Chapters, figures, footnotes, indexes, and two-column layouts are preserved faithfully.</p>
+  <p class="q">Are figures and diagrams translated too?</p>
+  <p>Yes. Text inside figures is translated as an overlay in Core mode, or fully redrawn in high fidelity in Ultra mode.</p>
+
+  <h2>Privacy</h2>
+  <p class="q">Is my book private?</p>
+  <p>Yes. Your files are processed for you alone, stored in per-user isolated space, encrypted at rest, and never used to train AI models.</p>
+  <p class="q">Can I delete my account and data?</p>
+  <p>Yes. Account deletion removes your books, files, and usage records. Contact <a href="mailto:support@decodebook.app">support@decodebook.app</a> or use the in-app option.</p>
+
+  <h2>Credits &amp; Billing</h2>
+  <p class="q">Do my free credits reset?</p>
+  <p>No — the 500 free credits are a one-time starter grant. Paid plans (Plus and Pro) get a fresh monthly allowance that resets each cycle, and purchased credit packs never expire.</p>
+  <p class="q">What happens when I run out of credits?</p>
+  <p>Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro, or buy a one-time credit pack.</p>
+  <p class="q">A generation failed — was I charged?</p>
+  <p>No. Failed generations are not charged; your credits stay safe.</p>
+  <p class="q">Do I pay again to re-open or replay something?</p>
+  <p>Never. Generate once, replay forever — saved results re-open free, and replays are never re-billed.</p>
+  <p class="q">How do I cancel my subscription?</p>
+  <p>Through the billing portal in My Account, anytime. Your plan stays active until the end of the paid period, and purchased credit packs remain yours.</p>
+  <p class="q">What are Core and Ultra modes?</p>
+  <p>Core uses cost-optimized AI models; Ultra uses the most capable ones. The mode sets both output quality and the credit cost of each action, shown in the in-app table. See <a href="/pricing">Pricing</a>.</p>
+
+  <h2>Using DecodEbook</h2>
+  <p class="q">Which languages can DecodEbook translate into?</p>
+  <p>20+ languages for translation, narration, podcasts, and the AI tutor. You pick the target language per book.</p>
+  <p class="q">Does it work offline?</p>
+  <p>Generated audio, podcasts, and videos cache to your device and replay offline. Creating new generations requires a connection.</p>
+  <p class="q">Can I use DecodEbook on my phone?</p>
+  <p>Yes — the full app works in any modern mobile browser, and your library syncs across devices through the cloud.</p>
+  <p class="q">Can I download what I generate?</p>
+  <p>Yes — audio, scripts, images, and videos can be downloaded, exported, and shared. Your generated files are listed in one panel with optional cross-device sync.</p>
+
+  <hr />
+  <p>Still curious? <a href="/">Try it with your 500 free credits</a> or write to <a href="mailto:support@decodebook.app">support@decodebook.app</a>.</p>
+  <p class="small"><a href="/features">Features</a> · <a href="/pricing">Pricing</a> · <a href="/faq">FAQ</a> · <a href="/about">About</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+</div>
+</body>
+</html>
