@@ -380,7 +380,7 @@ function getProvider(model: string): 'gemini' | 'openai' | 'anthropic' | 'deepse
 
 async function handleUnifiedLLM(request: Request, env: Env): Promise<Response> {
   const body = await request.json() as any;
-  const model = body.model || 'gemini-3-flash-preview';
+  const model = body.model || 'gemini-3.6-flash';
   const provider = getProvider(model);
 
   if (provider === 'openai') return callOpenAI(body, env);
@@ -392,7 +392,7 @@ async function handleUnifiedLLM(request: Request, env: Env): Promise<Response> {
 async function callGemini(body: any, env: Env): Promise<Response> {
   if (!env.GEMINI_API_KEY) return jsonError('Gemini API key not configured', 500);
 
-  const model = body.model || 'gemini-3-flash-preview';
+  const model = body.model || 'gemini-3.6-flash';
   const url = `${GEMINI_BASE}/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
 
   const geminiBody: any = { contents: body.contents };

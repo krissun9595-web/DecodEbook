@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { BookOpen, Languages, Headphones, Brain, Film, Mic2, ChevronDown, ChevronLeft, ChevronRight, Zap, Crown, ArrowRight, Sparkles, MessageSquare, Map, Image as ImageIcon, Upload, Play, Notebook as NotebookIcon, Cloud, Download, RefreshCw, Package, Check, Lock } from 'lucide-react';
-import { Pro } from './ui/glyphs';
+import { Pro, Privacy } from './ui/glyphs';
 import ScrollVelocity from './ui/ScrollVelocity';
 import StarBorder from './ui/StarBorder';
 import TextType from './ui/TextType';
@@ -3306,8 +3306,8 @@ function FeatureWheelF({ features, index, visible, onSelect, onNext, onTry, imag
 const F_SECONDARY = [
   { icon: BookOpen, title: 'True to the Original', body: 'Chapters, figures, footnotes, indexes, even two-column layouts — reproduced faithfully, not flattened to text.' },
   { icon: Sparkles, title: 'Every Mode, Your Way', body: 'Pick the language, narration voice, podcast debate style, art style, and video look — every mode to your taste.' },
-  { icon: Lock, title: 'Private by Default', body: 'Your files are yours alone — per-user isolation, encrypted at rest, and never used to train AI.' },
-  { icon: RefreshCw, title: 'Generate Once, Replay Forever', body: 'Audio, podcasts, and videos are never re-billed, and cache to your device to replay offline anytime.' },
+  { icon: Play, title: 'Generate Once, Replay Forever', body: 'Audio, podcasts, and videos are never re-billed, and cache to your device to replay offline anytime.' },
+  { icon: Privacy, title: 'Private by Default', body: 'Your files are yours alone — per-user isolation, encrypted at rest, and never used to train AI.' },
   { icon: Cloud, title: 'Yours on Every Device', body: 'Your library follows you across devices — you decide, file by file, exactly what syncs.' },
   { icon: Download, title: 'Download, Export, Share', body: 'Every artifact — audio, scripts, images, videos — downloads, exports, and shares in a tap, no lock-in.' },
 ];

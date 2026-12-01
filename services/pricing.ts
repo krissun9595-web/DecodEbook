@@ -18,7 +18,8 @@ export const VIDEO_SECONDS_DEFAULT = 8;
 export const TEXT_PRICING: Record<string, { in: number; out: number }> = {
   'qwen3-flash':           { in: 3,   out: 13 },
   'deepseek-v4-pro':       { in: 132, out: 396 }, // DeepSeek published peak, cache-miss ($1.32 / $3.96 per 1M)
-  'deepseek-v4-flash':     { in: 44,  out: 132 }, // peak, cache-miss ($0.44 / $1.32 per 1M); off-peak is 50% less
+  'deepseek-v4-flash':     { in: 44,  out: 132 }, // legacy id (replaced by deepseek-flash)
+  'deepseek-flash':        { in: 30,  out: 120 }, // V4.1-Flash official: peak $0.30/$1.20 (off-peak 50% less, cache $0.006)
   'gemini-2.5-flash-lite': { in: 10,  out: 40 },
   'gpt-4o-mini':           { in: 15,  out: 60 },
   'mistral-small':         { in: 15,  out: 60 },
@@ -28,12 +29,13 @@ export const TEXT_PRICING: Record<string, { in: number; out: number }> = {
   'glm-5':                 { in: 140, out: 440 },
   'qwen3-max':             { in: 200, out: 600 },
   'qwen':                  { in: 200, out: 600 }, // generic qwen fallback
-  'gemini-3-flash':        { in: 70,  out: 423 },  // Google invoice Aug'26: $0.70 / $4.23 per M
+  'gemini-3-flash':        { in: 70,  out: 423 },  // legacy (deprecated preview; migrated to 3.6)
+  'gemini-3.6-flash':      { in: 150, out: 750 },  // billed FLAT at the 2027-01-01 step ($1.50/$7.50) — promo $0.75/$3.75 runs to 12-31; like TTS, the price step never under-charges
   'gemini-3.1-flash':      { in: 70,  out: 423 },  // assume same tier as 3-flash
   'claude-sonnet':         { in: 200, out: 1000 },
   'claude':                { in: 200, out: 1000 }, // generic claude fallback
   'gemini-3-pro':          { in: 285, out: 1690 }, // Google invoice Aug'26: ~$2.85 / ~$16.9 per M (small sample; refine)
-  'gemini-3.1-pro':        { in: 285, out: 1690 }, // 3.1 Pro (replaced 3-pro-preview); assume same tier until invoiced
+  'gemini-3.1-pro':        { in: 200, out: 1200 }, // official list $2/$12 (≤200K prompt; >200K re-rates $4/$18 — our chapter calls stay under)
   'gpt-4o':                { in: 250, out: 1000 },
 };
 const TEXT_FALLBACK = { in: 150, out: 750 }; // treat unknown text models as flash-tier

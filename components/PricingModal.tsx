@@ -325,9 +325,9 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
   // Complete, per-MODE credit RANGES for the main functions, from the same cost-derived math as billing
   // (the mode swaps the model → the price). Text uses its token footprint, media its per-unit rate; TTS
   // is identical in both modes. Ranges span a short vs long input — the real charge scales with length.
-  const IMG_MODEL = { balanced: 'gemini-2.5-flash-image', premium: 'gemini-3-pro-image' };
+  const IMG_MODEL = { balanced: 'gemini-3.1-flash-image', premium: 'gemini-3-pro-image' };  // Core = Nano Banana 2
   const VID_MODEL = { balanced: 'dreamina-seedance-2-0-mini', premium: 'veo-3.1-fast' };
-  const TTS_MODEL = 'gemini-3.1-flash-tts';
+  const TTS_MODEL = 'gemini-3.8-flash-tts';
   const c = (action: string, model: string, u: any = {}) => creditsForAction(action, model, u);
   const fmt = (lo: number, hi: number, unit: string) => `${lo === hi ? lo : `${lo}–${hi}`} ${unit}`;
   // Translate is footprint-billed per batch (~10 sentences); a page is roughly 1–3 batches.

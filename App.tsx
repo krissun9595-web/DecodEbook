@@ -559,7 +559,7 @@ const App: React.FC = () => {
       letterSpacing: 'normal',
       textAlign: 'auto',
       font: 'Inter',
-      llmModel: 'gemini-3-flash-preview',
+      llmModel: 'gemini-3.6-flash',
       ttsModel: 'gemini-3.1-flash-tts-preview',
       imageModel: 'gemini-3-pro-image-preview',
       videoModel: 'veo-3.1-fast-generate-preview'

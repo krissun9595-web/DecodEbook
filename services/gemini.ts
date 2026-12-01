@@ -9,8 +9,8 @@ import { buildLocalTextStructure, buildStructureAnalysisText, isReadableChapterT
 import { PDF_TEXT_EXTRACTION_VERSION } from "../utils/sourceVersion";
 
 let _userApiKey: string | null = null;
-const DEFAULT_TEXT_MODEL = 'gemini-3-flash-preview'; // translate default; geo-routed to deepseek-v4-pro for CN via setLLMModel
-let _selectedModel: string = 'gemini-3-flash-preview';
+const DEFAULT_TEXT_MODEL = 'gemini-3.6-flash'; // translate default; geo-routed to deepseek-v4-pro for CN via setLLMModel
+let _selectedModel: string = 'gemini-3.6-flash';
 // gemini-3.1-flash-tts-preview 500-flapped and returned oversized, unrelated clips (an ~11s blob for a
 // single word) — reverted to the stable TTS model. See the pron-audit (bytes wildly > input length).
 let _ttsModel: string = 'gemini-3.8-flash-tts';
@@ -49,10 +49,10 @@ export const getGenerationMode = (): GenMode => _genMode;
 // absent falls back to FUNCTION_MODELS (internal functions stay on the current model —
 // the flash-lite cost-down is a separate follow-up pending JSON-adherence validation).
 const MODEL_POLICY: Record<string, { balanced: string; premium: string }> = {
-  translate:           { balanced: 'deepseek-v4-flash',      premium: 'gemini-3.1-pro-preview' },
-  chat:                { balanced: 'gemini-3-flash-preview', premium: 'gemini-3.1-pro-preview' },
-  quickDefinition:     { balanced: 'gemini-2.5-flash-lite',  premium: 'gemini-3-flash-preview' },
-  podcastScript:       { balanced: 'gemini-3-flash-preview', premium: 'gemini-3.1-pro-preview' },
+  translate:           { balanced: 'deepseek-flash',         premium: 'gemini-3.1-pro-preview' },  // V4.1 (official id; replaced v4-flash: cheaper + higher quality)
+  chat:                { balanced: 'gemini-3.6-flash', premium: 'gemini-3.1-pro-preview' },
+  quickDefinition:     { balanced: 'gemini-2.5-flash-lite',  premium: 'gemini-3.6-flash' },
+  podcastScript:       { balanced: 'gemini-3.6-flash', premium: 'gemini-3.1-pro-preview' },
 };
 export const resolveModel = (fn?: string, mode: GenMode = _genMode): string =>
   (fn && MODEL_POLICY[fn]?.[mode]) || (fn ? FUNCTION_MODELS[fn] : '') || _selectedModel;
@@ -60,7 +60,7 @@ export const resolveModel = (fn?: string, mode: GenMode = _genMode): string =>
 // MEDIA models by mode — image + video switch (video path is chosen from _videoModel:
 // dreamina-* → Seedance path, veo-* → Veo path). TTS stays on Gemini flash both modes.
 const applyMediaMode = (mode: GenMode) => {
-  _imageModel = mode === 'premium' ? 'gemini-3-pro-image-preview' : 'gemini-2.5-flash-image';
+  _imageModel = mode === 'premium' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image';  // Core = Nano Banana 2 (was NB1; +0.5¢, generation jump)
   _videoModel = mode === 'premium' ? 'veo-3.1-fast-generate-preview' : 'dreamina-seedance-2-0-mini-260615';
   _ttsModel   = 'gemini-3.8-flash-tts'; // Interactions API (generateContent TTS retired; 2.5/3.1 preview shut down 2026-11-17)
 };
@@ -71,15 +71,15 @@ applyMediaMode(_genMode); // apply the persisted mode's media models on load
 // charges credits from the chosen model automatically. Translate uses DeepSeek
 // (Chinese-optimized). The others stay on gemini-flash until you assign + add keys.
 export const FUNCTION_MODELS: Record<string, string> = {
-  translate:            'gemini-3-flash-preview', // geo-routed: CN → deepseek-v4-pro (set on bootstrap)
-  translateFigureText:  'gemini-3-flash-preview',
-  chat:                 'gemini-3-flash-preview',
-  analyzeBookStructure: 'gemini-3-flash-preview',
-  extractChapterText:   'gemini-3-flash-preview',
-  extractConcepts:      'gemini-3-flash-preview',
-  podcastScript:        'gemini-3-flash-preview',
-  videoPrompt:          'gemini-3-flash-preview',
-  quickDefinition:      'gemini-3-flash-preview',
+  translate:            'gemini-3.6-flash', // geo-routed: CN → deepseek-v4-pro (set on bootstrap)
+  translateFigureText:  'gemini-3.6-flash',
+  chat:                 'gemini-3.6-flash',
+  analyzeBookStructure: 'gemini-3.6-flash',
+  extractChapterText:   'gemini-3.6-flash',
+  extractConcepts:      'gemini-3.6-flash',
+  podcastScript:        'gemini-3.6-flash',
+  videoPrompt:          'gemini-3.6-flash',
+  quickDefinition:      'gemini-3.6-flash',
 };
 export const modelFor = (fn: string): string => FUNCTION_MODELS[fn] || DEFAULT_TEXT_MODEL;
 // Direct (non-proxy) provider access is ONLY for a key the user pastes themselves. There is no
@@ -423,9 +423,9 @@ export const translateFigureText = async (
   try {
     return await withRetry(async () => {
       const usageId = newUsageId();
-      const ai = await getAi({ usageId, action: 'translateFigureText', model: 'gemini-3-flash-preview', book: _currentBook || undefined, session: _usageSession || undefined });
+      const ai = await getAi({ usageId, action: 'translateFigureText', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
       const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
+        model: 'gemini-3.6-flash',
         contents: {
           parts: [
             { inlineData: { mimeType: mimeType?.startsWith('image/') ? mimeType : 'image/jpeg', data: imageBase64 } },
@@ -456,7 +456,7 @@ export const translateFigureText = async (
           },
         },
       });
-      trackUsage('translateFigureText', extractTokens(response), 'gemini-3-flash-preview', undefined, undefined, usageId);
+      trackUsage('translateFigureText', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
       const raw = response.text;
       if (!raw) return [];
       const data = safeJsonParse<{ labels?: any[] }>(raw);
@@ -524,11 +524,11 @@ export const analyzeBookStructure = async (file: FileContext): Promise<BookStruc
   try {
     return await withRetry(async () => {
       const usageId = newUsageId();
-      const ai = await getAi({ usageId, action: 'analyzeBookStructure', model: 'gemini-3-flash-preview', book: _currentBook || undefined, session: _usageSession || undefined });
+      const ai = await getAi({ usageId, action: 'analyzeBookStructure', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
 
-      // Switched to gemini-3-flash-preview to prevent 429 Resource Exhausted errors on Pro quota
+      // Switched to gemini-3.6-flash to prevent 429 Resource Exhausted errors on Pro quota
       const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
+        model: "gemini-3.6-flash",
         contents: {
           parts: [
             getStructureFilePart(file),
@@ -565,7 +565,7 @@ export const analyzeBookStructure = async (file: FileContext): Promise<BookStruc
         }
       });
 
-      trackUsage('analyzeBookStructure', extractTokens(response), 'gemini-3-flash-preview', undefined, undefined, usageId);
+      trackUsage('analyzeBookStructure', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
       if (!response.text) throw new Error("Empty response from model");
 
       const data = safeJsonParse<any>(response.text);
@@ -836,7 +836,7 @@ export const extractChapterText = async (file: FileContext, chapter: Chapter, al
   throw new Error(`Could not locate the verbatim text for "${chapter.title}" in the extracted source. Try a text-based EPUB/TXT, or check that the detected chapter titles match the book.`);
 };
 
-// Script models (e.g. gemini-3-flash-preview) occasionally omit the FIRST "Host:" label despite the
+// Script models (e.g. gemini-3.6-flash) occasionally omit the FIRST "Host:" label despite the
 // prompt. The dialogue parser skips any line without a host prefix, so a label-less opening line both
 // renders bare AND is dropped from the audio. host1 always opens, so default a label-less first line to
 // it. Only the FIRST line is inferred (a mid-script label-less line is ambiguous → left to the parser).
@@ -1010,9 +1010,9 @@ export const generatePodcastAudio = async (
 export const extractConcepts = async (file: FileContext, chapter: Chapter): Promise<Concept[]> => {
   return withRetry(async () => {
     const usageId = newUsageId();
-    const ai = await getAi({ usageId, action: 'extractConcepts', model: 'gemini-3-flash-preview', book: _currentBook || undefined, session: prepSession('Concept extraction') });
+    const ai = await getAi({ usageId, action: 'extractConcepts', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: prepSession('Concept extraction') });
     const response = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
+      model: "gemini-3.6-flash",
       contents: {
         parts: [
           getChapterPart(file, chapter),
@@ -1036,7 +1036,7 @@ export const extractConcepts = async (file: FileContext, chapter: Chapter): Prom
         }
       }
     });
-    trackUsage('extractConcepts', extractTokens(response), 'gemini-3-flash-preview', undefined, undefined, usageId);
+    trackUsage('extractConcepts', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
     return safeJsonParse<Concept[]>(response.text || "[]");
   });
 };
@@ -1351,9 +1351,9 @@ export const generateSummaryVideo = async (
     // Dedicated client for the prompt call ONLY, so the worker meters videoPrompt (a text
     // generateContent — safe to buffer) without tagging the generateVideos/poll requests.
     const vpUsageId = newUsageId();
-    const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3-flash-preview', book: _currentBook || undefined, session: prepSession('Video prompt') });
+    const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: prepSession('Video prompt') });
     const promptResponse = await promptAi.models.generateContent({
-      model: "gemini-3-flash-preview",
+      model: "gemini-3.6-flash",
       contents: {
         parts: [
           getChapterPart(file, chapter),
@@ -1364,7 +1364,7 @@ export const generateSummaryVideo = async (
         thinkingConfig: { thinkingBudget: 0 }
       }
     });
-    trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3-flash-preview', undefined, undefined, vpUsageId);
+    trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, undefined, vpUsageId);
     videoPrompt = promptResponse.text || `Visual summary of ${chapter.title} in style of ${style}`;
     onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
     }
@@ -1440,9 +1440,9 @@ export const generateSeedanceVideo = async (
   } else {
   onStatus("Crafting visual narrative...");
   const vpUsageId = newUsageId();
-  const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3-flash-preview', book: _currentBook || undefined, session: _usageSession || undefined });
+  const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
   const promptResponse = await promptAi.models.generateContent({
-    model: "gemini-3-flash-preview",
+    model: "gemini-3.6-flash",
     contents: {
       parts: [
         getChapterPart(file, chapter),
@@ -1451,7 +1451,7 @@ export const generateSeedanceVideo = async (
     },
     config: { thinkingConfig: { thinkingBudget: 0 } }
   });
-  trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3-flash-preview', undefined, undefined, vpUsageId);
+  trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, undefined, vpUsageId);
   videoPrompt = promptResponse.text || `Visual summary of ${chapter.title} in style of ${style}`;
   onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
   }
