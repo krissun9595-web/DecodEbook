@@ -26,6 +26,8 @@ import { StatusMessage } from './components/ui/StatusMessage';
 import { InfoTooltip, InfoSection } from './components/ui/InfoTooltip';
 import { getSession, loadUserSettings, saveUserSettings, isSupabaseConfigured, bootstrapSupabase, onAuthStateChange, handleOAuthCallback } from './services/supabase';
 import { startSession, trackEvent, trackBookAction, trackNavigation, trackGeneration, installGlobalErrorCapture } from './utils/analytics';
+import { captureFirstTouch } from './utils/firstTouch';
+captureFirstTouch(); // first-touch utm/referrer — must run before OAuth redirects rewrite the URL
 import { scrubVendor } from './utils/scrubVendor';
 import { GUIDE_BOOK_ID, buildWelcomeGuideItem, hasCurrentGuide } from './services/welcomeGuide';
 import { trackReferralClick, registerReferralSignup } from './services/referral';

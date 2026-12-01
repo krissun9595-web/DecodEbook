@@ -1,0 +1,40 @@
+# DecodEbook
+
+> DecodEbook (https://decodebook.app) is a web app that turns any EPUB, PDF, or text file into an immersive, multimodal AI reading experience: side-by-side translation, tap-to-define with audio, AI chat grounded in the book, read-aloud with sentence highlighting, two-host podcast episodes, video summaries, and mind maps from your notes. It reproduces the original faithfully — chapters, figures, footnotes, indexes, and two-column layouts are preserved, not flattened to plain text.
+
+## What it does
+
+- **Side-by-side translation**: original and translation aligned line by line, in a split view. Figures are translated too (overlay or full redraw).
+- **Tap a word**: meaning in this sentence's context, with spoken pronunciation.
+- **Ask the AI**: idioms, grammar, and concepts explained from the book itself.
+- **Read-aloud**: AI narration with per-sentence highlighting.
+- **Podcast mode**: any chapter becomes a two-host discussion episode; multiple debate styles and languages.
+- **Video summaries**: short AI-generated video recaps per chapter.
+- **Mind maps**: your highlights and notes become a structured mind map.
+- **Generate once, replay forever**: generated audio, podcasts, and videos are never re-billed and cache to your device for offline replay.
+
+## Supported input
+
+EPUB, PDF, TXT, MD, HTML — up to 50 MB per file. Works in any modern desktop or mobile browser; the library syncs across devices.
+
+## Pricing (USD)
+
+- **Free**: 500 one-time starter credits, 200 MB cloud space. No card required.
+- **Plus**: $9.99/month — 1,000 credits/month, 1 GB cloud space.
+- **Pro**: $29.99/month — 5,000 credits/month, 5 GB cloud space.
+- One-time credit packs are available on paid tiers and never expire. Reading, re-opening saved results, and cached playback never consume credits.
+
+## Privacy
+
+Files are processed for the signed-in user alone, stored in per-user isolated space, encrypted at rest, and never used to train AI models.
+
+## Pages
+
+- https://decodebook.app/ — product
+- https://decodebook.app/about — what and why
+- https://decodebook.app/terms — terms of service
+- https://decodebook.app/privacy — privacy policy
+
+## Contact
+
+support@decodebook.app

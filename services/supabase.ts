@@ -1,5 +1,6 @@
 
 import { createClient, SupabaseClient, User, Session } from '@supabase/supabase-js';
+import { readFirstTouch } from '../utils/firstTouch';
 
 // These will be set by the user in the app's connection settings.
 // Default to empty strings — the app works offline without Supabase.
@@ -241,8 +242,12 @@ export function onAuthStateChange(callback: (user: User | null) => void): (() =>
     // X/Discord — and any legacy account created before consent was recorded). The AuthGate shows the
     // "By continuing you agree to the Terms/Privacy" notice, so an authenticated session implies consent.
     // Idempotent: only writes when terms_version is missing; the resulting USER_UPDATED event no-ops.
-    if (user && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && !(user.user_metadata as any)?.terms_version) {
-      client.auth.updateUser({ data: { terms_version: TERMS_VERSION, terms_accepted_at: new Date().toISOString() } }).catch(() => {});
+    if (user && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION')) {
+      const meta: any = user.user_metadata || {};
+      const data: any = {};
+      if (!meta.terms_version) { data.terms_version = TERMS_VERSION; data.terms_accepted_at = new Date().toISOString(); }
+      if (!meta.first_touch) { const ft = readFirstTouch(); if (ft) data.first_touch = ft; } // acquisition source, stamped once
+      if (Object.keys(data).length) client.auth.updateUser({ data }).catch(() => {});
     }
     callback(user);
   });

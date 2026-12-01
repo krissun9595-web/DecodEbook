@@ -3894,11 +3894,14 @@ function VersionI({ onEnterApp, onSignIn, onSignUp }: { onEnterApp: () => void; 
           <GlitterWarp />
           {/* Oversized semi-transparent brand wordmark, top-anchored, fading downward — sits behind the
               device, narrower than the screen. Its top is the alignment anchor for the pricing-screen title. */}
-          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-[15.5%] flex justify-center select-none">
-            <span data-brand-word className="font-tech font-bold leading-none tracking-[-0.02em] whitespace-nowrap" style={{ fontSize: 'clamp(2rem, 8.5vw, 8rem)' }}>
+          <div className="pointer-events-none absolute inset-x-0 top-[15.5%] flex justify-center select-none">
+            {/* Real <h1>: same classes/inline size as the old span → identical pixels (flex items are
+                blockified either way); sr-only tail gives crawlers the value prop without a visible px. */}
+            <h1 data-brand-word className="font-tech font-bold leading-none tracking-[-0.02em] whitespace-nowrap" style={{ fontSize: 'clamp(2rem, 8.5vw, 8rem)' }}>
               <span className="bg-clip-text text-transparent" style={{ backgroundImage: 'linear-gradient(to bottom, rgba(255,255,255,0.26), rgba(255,255,255,0.02) 78%, transparent)' }}>Decod</span>
               <span className="bg-clip-text text-transparent" style={{ backgroundImage: 'linear-gradient(to bottom, rgba(0,243,255,0.26), rgba(0,243,255,0.02) 78%, transparent)' }}>Ebook</span>
-            </span>
+              <span className="sr-only"> — turn any EPUB or PDF into an immersive, multimodal AI reading experience</span>
+            </h1>
           </div>
         </>
       }
