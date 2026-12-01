@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
+import { NativeSelect } from './components/ui/NativeSelect';
 import { Upload, BookOpen, Headphones, Image as ImageIcon, BookA, Film, Menu, X, ChevronRight, FileText, Mic2, Settings as SettingsIcon, Library as LibraryIcon, Tag, Bookmark, Notebook as NotebookIcon, Terminal, Shield, HardDrive, User as UserIcon, Trash2, Search, Bell, Megaphone, Gift, AlertTriangle, CreditCard } from 'lucide-react';
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -971,6 +972,64 @@ const App: React.FC = () => {
               if (Object.keys(updates).length > 0) handleBatchUpdateDefinitions(updates);
           })
           .catch(err => console.error('Definition re-fetch failed:', err));
+  }, [settings.targetLanguage]);
+
+  // Per-book target-language memory: switching books recalls the language last chosen FOR that book.
+  // prevLanguageRef is pre-synced so the definition re-fetch effect above sees no "change" (else the
+  // auto-recall would fire a charged batchGetDefinitions — the phantom-Definition-charge trap).
+  const readBookLangs = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem('book_target_langs_v2') || '{}'); } catch { return {}; } };
+  const activeBookIdRef = useRef(activeBookId);
+  activeBookIdRef.current = activeBookId;
+  useEffect(() => {
+    if (!activeBookId) return;
+    const lang = readBookLangs()[activeBookId];
+    if (lang && lang !== settings.targetLanguage) {
+      prevLanguageRef.current = lang;
+      setSettings(prev => ({ ...prev, targetLanguage: lang }));
+    } else if (!lang) {
+      // No record yet: infer this book's language from its persisted translation caches (cache keys
+      // end with the language segment), so an OLD book returns in the language it was actually read
+      // in. Only a book with no translation history inherits the current global language.
+      const bid = activeBookId;
+      const cur = settings.targetLanguage;
+      (async () => {
+        let inferred = '';
+        try {
+          const files = await listFiles(bid);
+          const counts: Record<string, number> = {};
+          for (const f of files) {
+            if (f.fileType !== 'translation') continue;
+            const seg = (f.key.split(':').pop() || '').trim();
+            if (/^[A-Z][A-Za-z]+(?: \([A-Za-z ]+\))?$/.test(seg)) counts[seg] = (counts[seg] || 0) + 1;
+          }
+          inferred = (Object.entries(counts).sort((x, y) => y[1] - x[1])[0] || [''])[0];
+        } catch {}
+        try {
+          const m = readBookLangs();
+          if (m[bid]) return; // a manual choice landed while we were reading the cache index
+          m[bid] = inferred || cur;
+          localStorage.setItem('book_target_langs_v2', JSON.stringify(m));
+          if (inferred && inferred !== cur && activeBookIdRef.current === bid) {
+            prevLanguageRef.current = inferred;
+            setSettings(prev => ({ ...prev, targetLanguage: inferred }));
+          }
+        } catch {}
+      })();
+    }
+  }, [activeBookId]);
+
+  // Record side: fires ONLY when the language VALUE changes (deps exclude activeBookId, so a book
+  // switch can never stamp the previous book's language onto the new book before recall runs).
+  // Covers every UI that edits targetLanguage (SettingsModal, in-app select, future surfaces).
+  const prevRecordLangRef = useRef(settings.targetLanguage);
+  useEffect(() => {
+    if (prevRecordLangRef.current === settings.targetLanguage) return;
+    prevRecordLangRef.current = settings.targetLanguage;
+    if (!activeBookId) return;
+    try {
+      const m = readBookLangs();
+      if (m[activeBookId] !== settings.targetLanguage) { m[activeBookId] = settings.targetLanguage; localStorage.setItem('book_target_langs_v2', JSON.stringify(m)); }
+    } catch {}
   }, [settings.targetLanguage]);
 
   // EPUB is a STRUCTURED format (OPF spine, EPUB3 nav / EPUB2 NCX table of contents, semantic
@@ -7776,7 +7835,7 @@ const App: React.FC = () => {
                     This becomes the default translated layer for this and future books until you change it again.
                   </p>
                 </div>
-                <select
+                <NativeSelect
                   value={settings.targetLanguage}
                   onChange={(e) => setSettings(prev => ({ ...prev, targetLanguage: e.target.value }))}
                   className="w-full bg-void-0 border border-zinc-800 text-neon-cyan font-mono text-xs uppercase focus:border-neon-cyan outline-none rounded-sm px-4 py-3 transition-all cursor-pointer"
@@ -7784,7 +7843,7 @@ const App: React.FC = () => {
                   {TARGET_LANGUAGES.map(language => (
                     <option key={language} value={language}>{language}</option>
                   ))}
-                </select>
+                </NativeSelect>
                 <button
                   onClick={continueAfterLanguagePrompt}
                   className="w-full py-3 bg-neon-cyan text-[var(--on-accent)] font-black uppercase tracking-[0.25em] text-xs rounded-sm hover:bg-white transition-colors"

@@ -16,6 +16,8 @@ import LandingG, { GModule } from './LandingG';
 import ShinyText from './ui/ShinyText';
 // @ts-ignore — JS component (React Bits WarmTooltip, open-source variant)
 import WarmTooltip, { WarmTooltipGroup } from './ui/WarmTooltip';
+// @ts-ignore — JS component (React Bits Dock, open-source variant)
+import Dock from './ui/Dock';
 import './ui/LandingCyberpunk.css';
 
 interface LandingPageProps {
@@ -2651,9 +2653,6 @@ function TransformationLanding({
             <div className="flex items-center gap-4 sm:gap-6">
               {isVersionE ? (
                 <>
-                  <a href="/features" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Features</a>
-                  <a href="/pricing" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Pricing</a>
-                  <a href="/faq" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">FAQ</a>
                   <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Terms of Use</a>
                   <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-zinc-600 hover:text-white transition-colors uppercase tracking-widest">Privacy Policy</a>
                   <a href="mailto:support@decodebook.app" className="text-[10px] font-mono text-zinc-600 hover:text-neon-cyan transition-colors uppercase tracking-widest">Support</a>
@@ -2776,10 +2775,10 @@ const FOOTER_COLS: { title: string; links: { label: string; href: string; extern
   {
     title: 'Product',
     links: [
-      { label: 'Overview', href: '#e-hero' },
-      { label: 'How It Works', href: '#i-wheel' },
-      { label: 'Pricing', href: '#f-extra-pricing' },
-      { label: 'Q&A', href: '#f-extra-faq' },
+      { label: 'Features', href: '/features' },
+      { label: 'Pricing', href: '/pricing' },
+      { label: 'FAQs', href: '/faq' },
+      { label: 'Guides', href: '/guides' },
     ],
   },
   {
@@ -3694,26 +3693,45 @@ function ScreenHero() {
               onEnded={() => setActive(LI_MODULES[(LI_MODULES.indexOf(active as typeof LI_MODULES[number]) + 1) % LI_MODULES.length])}
             />
             <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(130% 60% at 50% -12%, rgba(255,255,255,0.07), transparent 58%)' }} />
-            {/* dock pill — only as wide as the 6 icons, floating near the bottom edge; the rest of the
-                bottom strip shows the video itself. Hover labels = WarmTooltip (shared warm label that
-                glides between icons). */}
-            <div className="absolute bottom-1 left-1/2 z-20 flex -translate-x-1/2 items-center rounded-lg border border-white/10 bg-black/30 px-1.5 py-0.5 backdrop-blur-md sm:bottom-1.5 sm:px-2 sm:py-1">
-              <WarmTooltipGroup delay={350} warmWindow={300} travel={320}>
-                {LI_MODULES.map(id => {
-                  const Icon = LI_ICON[id];
-                  const on = id === active;
-                  return (
-                    <WarmTooltip key={id} content={LI_LABEL[id]} side="top" size="sm" radius={7} gap={10}
-                      surfaceColor="#0d131d" inkColor="#eafeff">
-                      <button type="button" onClick={() => setActive(id)} aria-label={LI_LABEL[id]}
-                        className={`flex size-[19px] items-center justify-center transition-colors duration-200 sm:size-[27px] ${on ? 'text-neon-cyan' : 'text-zinc-400 hover:text-neon-cyan'}`}>
-                        <Icon size={12} strokeWidth={on ? 2.1 : 1.75} />
-                      </button>
-                    </WarmTooltip>
-                  );
-                })}
-              </WarmTooltipGroup>
-            </div>
+            {/* dock — React Bits Dock (macOS magnify + launch hop), bare glyphs over the same
+                translucent pill; labels use the dock's own bubble (styled to the WarmTooltip palette).
+                Active = cyan glyph + a cyan running dot. Click switches the film from 0:00. */}
+            <Dock
+              items={LI_MODULES.map(id => {
+                const Icon = LI_ICON[id];
+                const on = id === active;
+                return {
+                  icon: (
+                    <span className={on ? 'text-neon-cyan' : 'text-zinc-300'}>
+                      <Icon size={'1em' as any} strokeWidth={on ? 2.1 : 1.75} />
+                    </span>
+                  ),
+                  label: LI_LABEL[id],
+                  active: on,
+                  onClick: () => setActive(id),
+                };
+              })}
+              tiles={false}
+              baseItemSize={22}
+              magnification={32}
+              distance={84}
+              panelHeight={28}
+              gap={6}
+              roundness={0.6}
+              accentColor="#00f3ff"
+              showIndicators={false}
+              className="li-dock"
+              style={{
+                bottom: 6,
+                '--dock-panel': 'rgba(0,0,0,0.30)',
+                '--dock-panel-edge': 'rgba(255,255,255,0.10)',
+                '--dock-panel-highlight': 'rgba(255,255,255,0.05)',
+                '--dock-dot': 'rgba(0,243,255,0.85)',
+                '--dock-label': '#0d131d',
+                '--dock-label-ink': '#eafeff',
+                '--dock-ink': '#d4d4d8',
+              } as React.CSSProperties}
+            />
           </div>
         </div>
       </div>

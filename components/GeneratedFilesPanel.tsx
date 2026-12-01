@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { HardDrive, Headphones, Mic2, Film, Image as ImageIcon, Download, Trash2, AlertTriangle, FileText, Notebook as NotebookIcon, Map as MapIcon, FileDown, Save, Share2, Languages, File as FileIcon, Check, Minus, Archive, Cloud, RefreshCw, Database, CloudDownload, Filter, BookOpen, Folders } from 'lucide-react';
 import { CachedFileMetadata, LibraryItem } from '../types';
 import { EmptyState } from './ui/EmptyState';
@@ -542,23 +543,23 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
               <BookOpen size={14} />
               <span className="text-[10px] font-mono uppercase">Book_Scope</span>
             </div>
-            <select
+            <NativeSelect
               value={filterBook}
               onChange={(e) => setFilterBook(e.target.value)}
               className="w-full bg-void-1 border border-zinc-800 text-neon-cyan font-mono text-xs uppercase focus:border-neon-cyan outline-none rounded-sm px-3 py-2 min-h-[42px] transition-all cursor-pointer"
             >
               <option value="all">ALL BOOKS</option>
               {library.map(item => (
-                <option key={item.book.id} value={item.book.id}>{item.book.title.substring(0, 44)}</option>
+                <option key={item.book.id} value={item.book.id}>{item.book.title}</option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-zinc-500">
               <Folders size={14} />
               <span className="text-[10px] font-mono uppercase">Type_Scope</span>
             </div>
-            <select
+            <NativeSelect
               value={filterType}
               onChange={(e) => setFilterType(e.target.value as FilterType)}
               className="w-full bg-void-1 border border-zinc-800 text-neon-cyan font-mono text-xs uppercase focus:border-neon-cyan outline-none rounded-sm px-3 py-2 min-h-[42px] transition-all cursor-pointer"
@@ -566,7 +567,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
               {FILTER_OPTIONS.map(opt => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
         </div>
       </div>

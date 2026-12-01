@@ -1,5 +1,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { Play, Pause, RotateCcw, RotateCw, Mic2, Download, FileDown, Settings2, Activity, Radio, Globe, Square, Loader as LoaderIcon, AlertCircle, RefreshCw, Minimize2, Maximize2, Zap, Share2, Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
 import { generatePodcastAudio, logGenerationPartial } from '../services/gemini';
@@ -788,10 +789,10 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
           <div className="flex items-center gap-2 md:gap-3 flex-1 md:flex-none justify-between md:justify-end">
               <div className="select-group">
                  <div className="p-1 md:p-1.5 text-zinc-500"><Settings2 size={13} /></div>
-                 <select value={selectedTone} onChange={(e) => { setSelectedTone(e.target.value); lastPodcastTone = e.target.value; }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{TONES.map(t => <option key={t} value={t}>{t}</option>)}</select>
+                 <NativeSelect value={selectedTone} onChange={(e) => { setSelectedTone(e.target.value); lastPodcastTone = e.target.value; }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{TONES.map(t => <option key={t} value={t}>{t}</option>)}</NativeSelect>
                  <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                  <div className="p-1 md:p-1.5 text-zinc-500"><Globe size={13} /></div>
-                 <select value={selectedLanguage} onChange={(e) => { setSelectedLanguage(e.target.value); lastPodcastLanguage = e.target.value; writeStoredValue('podcast_language', e.target.value); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{LANGUAGES.map(lang => <option key={lang} value={lang}>{lang}</option>)}</select>
+                 <NativeSelect value={selectedLanguage} onChange={(e) => { setSelectedLanguage(e.target.value); lastPodcastLanguage = e.target.value; writeStoredValue('podcast_language', e.target.value); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{LANGUAGES.map(lang => <option key={lang} value={lang}>{lang}</option>)}</NativeSelect>
               </div>
               <button
                 onClick={handleToggleGeneration}
@@ -845,7 +846,7 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                )}
                <div className={`bg-void-0 p-1 md:p-2 ${isPlayerMinimized ? 'h-full' : 'h-[42px] md:h-[50px]'} flex items-center overflow-hidden min-w-0 gap-1`}>
                    <div className="flex-1 flex items-center gap-1 min-w-0">
-                       <select value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase text-center appearance-none outline-none border border-zinc-800 rounded-sm px-1 py-1 w-[44px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s.toFixed(2)}x</option>)}</select>
+                       <NativeSelect value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase text-center appearance-none outline-none border border-zinc-800 rounded-sm px-1 py-1 w-[44px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s.toFixed(2)}x</option>)}</NativeSelect>
                        <span className="md:hidden text-[8px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
                        <div className="hidden md:flex items-center gap-3 text-[10px] font-mono uppercase overflow-hidden">
                             {SPEEDS.map(s => (

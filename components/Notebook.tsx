@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { NotebookItem, AppSettings, Chapter, MindMapNode } from '../types';
 import { Trash2, Book, BookOpen, ImageDown, Volume2, Settings2, Type, Loader2, Network, Download, FileText, Share2, ZoomIn, ZoomOut, RefreshCw, Hash, X, Notebook as NotebookIcon, Play, Square, ChevronRight, ChevronDown, Minus, Plus, LogOut, FileDown, Scan, Move } from 'lucide-react';
 import { Sparkles } from 'lucide-react';
@@ -1132,19 +1133,19 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                <div className="select-group">
                     <div className="flex items-center gap-1 md:gap-1.5">
                         <div className="p-1 md:p-1.5 text-zinc-500"><BookOpen size={13} /></div>
-                        <select
+                        <NativeSelect
                             value={activeChapterFilter}
                             onChange={(e) => setActiveChapterFilter(e.target.value)}
                             className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1"
                         >
                             <option value="all">ALL CHAPTERS</option>
-                            {chapterTitles.map(t => <option key={t} value={t}>{t.length > 15 ? t.substring(0, 15) + '...' : t}</option>)}
-                        </select>
+                            {chapterTitles.map(t => <option key={t} value={t}>{t}</option>)}
+                        </NativeSelect>
                     </div>
                     <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                     <div className="flex items-center gap-1 md:gap-1.5">
                         <div className="p-1 md:p-1.5 text-zinc-500"><Quote size={13} /></div>
-                        <select
+                        <NativeSelect
                             value={activeFilter}
                             onChange={(e) => setActiveFilter(e.target.value as FilterType)}
                             className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1"
@@ -1153,7 +1154,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                             <option value="word">WORDS</option>
                             <option value="phrase">PHRASES</option>
                             <option value="sentence">SENTENCES</option>
-                        </select>
+                        </NativeSelect>
                     </div>
                </div>
 

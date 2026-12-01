@@ -1,0 +1,84 @@
+/* Trigger: a button wearing the call site's original select classes — only normalize the
+   button-ness and add the chevron; everything visual comes from the carried className. */
+.ns-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 0;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ns-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ns-chevron {
+  flex: none;
+  opacity: 0.55;
+}
+
+/* Menu: macOS-menu geometry (rounded panel, 4px inset, ✓ gutter, tight rows), theme colors.
+   Lives in a portal — theme vars resolve because they're declared on :root/[data-theme]. */
+.ns-menu {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-height: 284px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid rgb(var(--fg-dim-rgb) / 0.22);
+  border-radius: 6px;
+  background: var(--void-1);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35), 0 2px 8px rgb(0 0 0 / 0.2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--fg-dim-rgb) / 0.3) transparent;
+}
+
+.ns-menu::-webkit-scrollbar { width: 4px; }
+.ns-menu::-webkit-scrollbar-thumb { background: rgb(var(--fg-dim-rgb) / 0.3); border-radius: 2px; }
+
+.ns-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 4px;
+  border-radius: 4px;
+  color: var(--fg-mid);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The spec: hover recolors the TEXT only — no row fill. Selected = ✓ + accent ink. */
+.ns-option:hover,
+.ns-option[data-selected] {
+  color: var(--neon-cyan);
+}
+
+.ns-check {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  justify-content: center;
+  color: var(--neon-cyan);
+}
+
+.ns-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

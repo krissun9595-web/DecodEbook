@@ -1,6 +1,7 @@
 
 
 import React, { useState, useRef, useEffect } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { Film, Download, RotateCcw, Settings2, MonitorPlay, Globe, Square, RefreshCw, Play, Pause, RotateCw, Volume2, VolumeX, Maximize2, Minimize2, Gauge, Share2, Sparkles } from 'lucide-react';
 import { Chapter, FileContext } from '../types';
 import { generateSummaryVideo, generateSeedanceVideo, hasValidKeyForVeo, requestVeoKey, getVideoModel, logGenerationPartial } from '../services/gemini';
@@ -301,12 +302,12 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
               <div className="select-group">
                  <div className="flex items-center gap-1 md:gap-1.5">
                     <div className="p-1 md:p-1.5 text-zinc-500"><Settings2 size={13} /></div>
-                    <select value={selectedStyle} onChange={(e) => setSelectedStyle(e.target.value)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{STYLES.map(t => <option key={t} value={t}>{t}</option>)}</select>
+                    <NativeSelect value={selectedStyle} onChange={(e) => setSelectedStyle(e.target.value)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{STYLES.map(t => <option key={t} value={t}>{t}</option>)}</NativeSelect>
                  </div>
                  <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                  <div className="flex items-center gap-1 md:gap-1.5">
                     <div className="p-1 md:p-1.5 text-zinc-500"><Maximize2 size={13} /></div>
-                    <select value={selectedResolution} onChange={(e) => setSelectedResolution(e.target.value as any)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{RESOLUTIONS.map(res => <option key={res} value={res}>{res}</option>)}</select>
+                    <NativeSelect value={selectedResolution} onChange={(e) => setSelectedResolution(e.target.value as any)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{RESOLUTIONS.map(res => <option key={res} value={res}>{res}</option>)}</NativeSelect>
                  </div>
               </div>
               <button onClick={handleToggleGeneration} title={currentStatusTitle} className={`btn-action ${isGenerating ? 'btn-stop' : 'btn-go'}`}>
@@ -382,7 +383,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
 
                 <div className="flex items-center p-1 md:p-2 h-[42px] md:h-[50px] overflow-hidden min-w-0 gap-1">
                     <div className="flex-1 flex items-center gap-1 min-w-0">
-                        <select value={playbackRate} onChange={(e) => { setPlaybackRate(Number(e.target.value)); if(videoRef.current) videoRef.current.playbackRate = Number(e.target.value); }} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase outline-none border border-zinc-800 rounded-sm px-1.5 py-1 w-[56px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s}x</option>)}</select>
+                        <NativeSelect value={playbackRate} onChange={(e) => { setPlaybackRate(Number(e.target.value)); if(videoRef.current) videoRef.current.playbackRate = Number(e.target.value); }} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase outline-none border border-zinc-800 rounded-sm px-1.5 py-1 w-[56px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s}x</option>)}</NativeSelect>
                         <span className="md:hidden text-[8px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
                         <div className="hidden md:flex items-center gap-3 text-[10px] font-mono uppercase overflow-hidden">
                             {SPEEDS.map(s => (

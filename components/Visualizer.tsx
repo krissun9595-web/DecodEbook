@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { Lightbulb, Image as ImageIcon, Download, RefreshCw, Settings2, Hexagon, Globe, Archive, PlayCircle, Play, Square, Sparkles, Maximize, ChevronLeft, ChevronRight, Copy, Share2 } from 'lucide-react';
 import { genButton } from '../utils/genButton';
 import { Concept, Chapter, FileContext } from '../types';
@@ -284,10 +285,10 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
           <div className="flex items-center gap-2 md:gap-3 flex-1 md:flex-none justify-between md:justify-end">
               <div className="select-group">
                   <div className="p-1 md:p-1.5 text-zinc-500"><Settings2 size={13} /></div>
-                  <select value={selectedStyle} onChange={(e) => setSelectedStyle(e.target.value)} disabled={busy} className={`bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1 ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}>{STYLES.map(s => <option key={s} value={s}>{s}</option>)}</select>
+                  <NativeSelect value={selectedStyle} onChange={(e) => setSelectedStyle(e.target.value)} disabled={busy} className={`bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1 ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}>{STYLES.map(s => <option key={s} value={s}>{s}</option>)}</NativeSelect>
                   <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                   <div className="p-1 md:p-1.5 text-zinc-500"><Maximize size={13} /></div>
-                  <select value={selectedRatio} onChange={(e) => setSelectedRatio(e.target.value)} disabled={busy} className={`bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1 ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}>{RATIOS.map(r => <option key={r} value={r}>{r}</option>)}</select>
+                  <NativeSelect value={selectedRatio} onChange={(e) => setSelectedRatio(e.target.value)} disabled={busy} className={`bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1 ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}>{RATIOS.map(r => <option key={r} value={r}>{r}</option>)}</NativeSelect>
               </div>
               <button onClick={handleToggleInitiate} title={gb.title} className={`btn-action ${busy ? 'btn-stop' : 'btn-go'}`}>{renderButtonIcon()}{gb.label}</button>
           </div>

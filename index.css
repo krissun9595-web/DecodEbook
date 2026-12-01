@@ -141,6 +141,7 @@
 
 /* ── PAPER — Apple-clean bright light: white bg, pure-black text, iOS HIG accessible palette ── */
 [data-theme='paper'] {
+  --select-scheme: light;
   --slot-green: #248A3D;
   --sidebar-foot: #F2F2F7;
   --neon-cyan: #0040DD; --neon-red: #D70015; --neon-pink: #D30F45;
@@ -171,6 +172,7 @@
 
 /* ── SEPIA — vintage old-book parchment: warm bg, book-ink palette ── */
 [data-theme='sepia'] {
+  --select-scheme: light;
   --slot-green: #556B2F;
   --sidebar-foot: #EBE1C9;
   --neon-cyan: #1D4E5F; --neon-red: #8C2F39; --neon-pink: #A14D5A;
@@ -1063,3 +1065,28 @@ input:-webkit-autofill:active {
   50% { transform: scale(1.5); opacity: 0.5; box-shadow: 0 0 12px rgb(var(--neon-red-rgb) / 0.55); }
 }
 .animate-nowplaying { animation: db-nowplaying 1.3s ease-in-out infinite; }
+
+/* Landing I hero dock: pull the hover label bubble closer to the icons (default 12px). */
+.dock--bottom.li-dock .dock-label {
+  bottom: calc(100% + 7px);
+}
+
+/* Native select menus follow the ACTIVE THEME (chameleon), not the OS gray:
+   panel = the theme's surface (--void-1), resting ink = the theme's text (--fg-mid),
+   hover/selected ink = the theme's accent (--neon-cyan — remapped per data-theme, e.g. blue on Pure).
+   Browser reality: Chrome/Edge/Firefox honour these; macOS Safari ignores option styling entirely,
+   and some platforms keep the OS hover highlight. (GlideSelect experiment reverted 2026-12-02;
+   files kept unused in components/ui/.) */
+select {
+  color-scheme: var(--select-scheme, dark);
+}
+
+select option {
+  background-color: var(--void-1);
+  color: var(--fg-mid);
+}
+
+select option:hover,
+select option:checked {
+  color: var(--neon-cyan);
+}

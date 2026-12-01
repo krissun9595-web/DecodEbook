@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { Play, Pause, ChevronLeft, ChevronRight, Eye, Headphones, Download, RotateCcw, RotateCw, Columns, Globe, Settings2, Square, RefreshCw, Volume2, Minimize2, Maximize2, Activity, Share2, Copy, Languages } from 'lucide-react';
 import { Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
@@ -5171,14 +5172,14 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           <div className="flex items-center gap-2 md:gap-3 flex-1 md:flex-none justify-between md:justify-end">
               <div className="select-group">
                  <div className="p-1 md:p-1.5 text-zinc-500"><Settings2 size={13} /></div>
-                 <select value={selectedVoice} onChange={(e) => { setSelectedVoice(e.target.value); lastAudioVoice = e.target.value; setVoicePref(e.target.value); resetAudioState(); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">
+                 <NativeSelect value={selectedVoice} onChange={(e) => { setSelectedVoice(e.target.value); lastAudioVoice = e.target.value; setVoicePref(e.target.value); resetAudioState(); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">
                     {VOICES.map(v => <option key={v.name} value={v.name}>{v.name}</option>)}
-                 </select>
+                 </NativeSelect>
                  <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                  <div className="p-1 md:p-1.5 text-zinc-500"><Globe size={13} /></div>
-                 <select value={audioLanguage} onChange={(e) => { setAudioLanguage(e.target.value); lastAudioLanguage = e.target.value; writeStoredValue('audiobook_audio_language', e.target.value); resetAudioState(); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none font-mono uppercase w-[80px] md:w-[112px] bg-void-1 cursor-pointer">
+                 <NativeSelect value={audioLanguage} onChange={(e) => { setAudioLanguage(e.target.value); lastAudioLanguage = e.target.value; writeStoredValue('audiobook_audio_language', e.target.value); resetAudioState(); }} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none font-mono uppercase w-[80px] md:w-[112px] bg-void-1 cursor-pointer">
                     {LANGUAGES.map(lang => <option key={lang} value={lang}>{lang}</option>)}
-                 </select>
+                 </NativeSelect>
               </div>
               <button
                 onClick={handleInitiateToggle}
@@ -5226,7 +5227,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
 
           <div className={`bg-void-0 p-1 md:p-2 ${isModuleMinimized ? 'h-full' : 'h-[42px] md:h-[50px]'} flex items-center gap-1 overflow-hidden min-w-0`}>
               <div className="flex-1 flex items-center gap-1 min-w-0">
-                  <select value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase text-center appearance-none outline-none border border-zinc-800 rounded-sm px-1 py-1 w-[44px] shrink-0">{RATES.map(s => <option key={s} value={s}>{s.toFixed(2)}x</option>)}</select>
+                  <NativeSelect value={playbackRate} onChange={(e) => setPlaybackRate(Number(e.target.value))} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase text-center appearance-none outline-none border border-zinc-800 rounded-sm px-1 py-1 w-[44px] shrink-0">{RATES.map(s => <option key={s} value={s}>{s.toFixed(2)}x</option>)}</NativeSelect>
                   <span className="md:hidden text-[8px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
                   <div className="hidden md:flex items-center gap-3 text-[10px] font-mono uppercase overflow-hidden">
                        {RATES.map(s => (

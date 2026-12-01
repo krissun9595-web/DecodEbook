@@ -1,0 +1,1 @@
+localStorage.getItem('book_target_langs_v2')

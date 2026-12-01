@@ -1,5 +1,6 @@
 
 import React, { useEffect } from 'react';
+import { NativeSelect } from './ui/NativeSelect';
 import { Globe, Highlighter, PenLine, Type, AlignJustify, AlignLeft, MoveHorizontal, Cpu, MessageSquare, AudioLines, ImageIcon, Film, CaseSensitive, ALargeSmall, Send, Palette } from 'lucide-react';
 import { CloseButton } from './ui/CloseButton';
 import { Engine } from './ui/glyphs';
@@ -134,7 +135,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
               <Globe size={18} />
               <label className="text-xs font-bold uppercase tracking-widest font-mono">Target_Language</label>
             </div>
-            <select
+            <NativeSelect
               value={settings.targetLanguage}
               onChange={(e) => onUpdate({ ...settings, targetLanguage: e.target.value })}
               className="block w-full bg-void-1 border border-zinc-800 text-neon-cyan font-mono text-xs uppercase focus:border-neon-cyan outline-none rounded-sm px-3 py-2 min-h-[42px] transition-all cursor-pointer"
@@ -142,7 +143,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
               {LANGUAGES.map((lang) => (
                 <option key={lang} value={lang}>{lang}</option>
               ))}
-            </select>
+            </NativeSelect>
           </div>
 
           {/* Interface Theme — picks the background/texture AND remaps the 7 highlight slots below.
@@ -232,7 +233,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
                     <CaseSensitive size={14} />
                     <span>Font_Family</span>
                  </div>
-                 <select
+                 <NativeSelect
                     value={settings.font || 'Inter'}
                     onChange={(e) => onUpdate({ ...settings, font: e.target.value as any })}
                     className="w-full bg-void-1 border border-zinc-800 text-zinc-300 font-mono text-xs focus:border-neon-cyan outline-none rounded-sm px-3 py-2 min-h-[42px] transition-all cursor-pointer"
@@ -240,7 +241,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
                     {FONTS.map(f => (
                         <option key={f} value={f}>{f}</option>
                     ))}
-                 </select>
+                 </NativeSelect>
             </div>
 
             {/* Font Size */}
