@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="index,follow" />
+<title>Translate a PDF Book Without Breaking Figures and Footnotes — DecodEbook Guides</title>
+<meta name="description" content="Why translated PDFs come back broken — and how structure-aware extraction keeps chapters, footnotes, figures, and two-column layouts intact through translation." />
+<link rel="canonical" href="https://decodebook.app/guides/translate-pdf-without-breaking-figures" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Translate a PDF Book Without Breaking Figures and Footnotes","description":"Why translated PDFs come back broken — and how structure-aware extraction keeps chapters, footnotes, figures, and two-column layouts intact through translation.","author":{"@type":"Organization","name":"DecodEbook"},"publisher":{"@type":"Organization","name":"DecodEbook","logo":{"@type":"ImageObject","url":"https://decodebook.app/decodebook-logo.png"}},"datePublished":"2026-12-02","mainEntityOfPage":"https://decodebook.app/guides/translate-pdf-without-breaking-figures"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does it work on scanned PDFs?","acceptedAnswer":{"@type":"Answer","text":"No — the PDF needs selectable text."}},{"@type":"Question","name":"Are footnotes clickable after translation?","acceptedAnswer":{"@type":"Answer","text":"Yes, in both directions: tap the marker to jump down, tap again to jump back."}},{"@type":"Question","name":"Can I export?","acceptedAnswer":{"@type":"Answer","text":"Generated artifacts (audio, images, transcripts) are downloadable; the book itself stays in your reader library."}}]}</script>
+<style>
+  :root { --void-0:#020202; --void-1:#0a0a0c; --fg:#d4d4d8; --dim:#8a8a90; --faint:#6b6b70; --cyan:#00f3ff; --line:#26262b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--void-0); color:var(--fg); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; line-height:1.7; }
+  .wrap { max-width:720px; margin:0 auto; padding:56px 22px 96px; }
+  a { color:var(--cyan); text-decoration:none; } a:hover { text-decoration:underline; }
+  .mono { font-family:"Share Tech Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  h1 { font-size:2rem; margin:.4em 0 .1em; letter-spacing:-.01em; }
+  h2 { font-family:"Share Tech Mono",ui-monospace,monospace; font-size:.95rem; letter-spacing:.12em; text-transform:uppercase; color:var(--cyan); margin:2.2em 0 .5em; }
+  .meta { color:var(--faint); font-size:.85rem; margin-bottom:1.6em; }
+  hr { border:none; border-top:1px solid var(--line); margin:2.4em 0; }
+  .small { color:var(--faint); font-size:.8rem; }
+  header { border-bottom:1px solid #00f3ff52; box-shadow:0 1px 0 #00f3ff61, 0 5px 26px #00f3ff26; position:sticky; top:0; background:rgba(2,2,2,.8); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); z-index:50; }
+  .nav { max-width:1152px; margin:0 auto; display:flex; align-items:center; justify-content:space-between; padding:14px 16px; }
+  @media (min-width:640px){ .nav { padding:14px 24px; } }
+  @media (min-width:768px){ .nav { padding:14px 40px; } }
+  .nav-logo { position:relative; display:block; height:20px; width:132px; flex:none; }
+  .nav-logo img { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:160px; height:auto; max-width:none; display:block; mix-blend-mode:screen; }
+  @media (min-width:640px){ .nav-logo { width:164px; } .nav-logo img { width:200px; } }
+  .nav-links { display:flex; align-items:center; gap:12px; }
+  @media (min-width:640px){ .nav-links { gap:16px; } }
+  .nav-links a { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace; font-size:10px; letter-spacing:.1em; text-transform:uppercase; color:#71717a; transition:color .15s; }
+  .nav-links a:hover { color:#fff; text-decoration:none; }
+  .lede { font-size:1.05rem; color:#e4e4e7; }
+  .q { color:#e4e4e7; font-weight:600; margin:1.6em 0 .2em; }
+  ol { padding-left:1.2em; } ol li { margin:.5em 0; }
+</style>
+</head>
+<body>
+<header><div class="nav"><a class="nav-logo" href="/"><img src="/decodebook-logo.png" alt="DecodEbook" /></a><div class="nav-links"><a href="/?auth=signup">Sign Up</a><a href="/?auth=signin">Sign In</a></div></div></header>
+<div class="wrap">
+  <h1>Translate a PDF Book Without Breaking Figures and Footnotes</h1>
+  <div class="meta mono">DecodEbook Guides · 5 min read</div>
+
+  <p class="lede">Most PDF translators flatten a book into plain text before translating — which is why the output loses its figures, footnotes, headings, and page structure. To translate a PDF book and keep it readable, you need structure-aware extraction first, translation second. That's the order DecodEbook works in.</p>
+
+  <h2>Why Translated PDFs Usually Come Back Broken</h2>
+  <p>A book PDF is not a text file. It has a reading order that isn't always the visual order, footnotes that belong at the bottom of a specific page, figures with captions, indexes, sometimes two-column layouts. A translator that ignores this produces a wall of paragraphs: footnotes spliced mid-sentence, captions orphaned from images, chapter boundaries gone. The translation may be fine; the book is destroyed.</p>
+
+  <h2>What Structure-Aware Means in Practice</h2>
+  <p>When DecodEbook ingests a PDF it rebuilds the book first: chapters from the table of contents, headings at the right levels, footnotes linked both ways (tap the marker to jump down, tap again to jump back), figures kept with their captions, two-column pages read in the correct order, the index rendered as an index. Only then does translation happen — side by side with the original, aligned line by line, so nothing about the original is lost.</p>
+
+  <h2>Figures Get Translated Too</h2>
+  <p>Text inside diagrams and charts is translated as a clean overlay in Core mode; Ultra mode redraws the whole figure in high fidelity with the translated labels in place.</p>
+
+  <h2>Step by Step</h2>
+  <p>Upload the PDF (text-based PDFs up to 50 MB work best — scanned image-only PDFs aren't supported). Pick a target language. Read in split view; translation proceeds chapter by chapter as you read and is saved permanently per book and language.</p>
+
+  <h2>FAQ</h2>
+  <p class="q">Does it work on scanned PDFs?</p>
+  <p>No — the PDF needs selectable text.</p>
+  <p class="q">Are footnotes clickable after translation?</p>
+  <p>Yes, in both directions: tap the marker to jump down, tap again to jump back.</p>
+  <p class="q">Can I export?</p>
+  <p>Generated artifacts (audio, images, transcripts) are downloadable; the book itself stays in your reader library.</p>
+
+  <hr />
+  <p>Bring the book you gave up on. <a href="/">Start with 500 free credits</a> — no card required.</p>
+  <p class="small"><a href="/guides">← All guides</a> · <a href="/features">Features</a> · <a href="/pricing">Pricing</a> · <a href="/faq">FAQ</a> · <a href="/about">About</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+</div>
+</body>
+</html>
