@@ -39,6 +39,7 @@ interface ChatSessionRecord {
   createdAt: number;
   updatedAt: number;
   pinned?: boolean;
+  customTitle?: boolean; // user-renamed — the persist effect must never re-derive it
 }
 // Compact relative timestamp for the history list (DeepSeek-style): now / 5m / 3h / 2d / Mar 3.
 const relativeTime = (ts: number): string => {
@@ -169,6 +170,15 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const [activeId, setActiveId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  // A reopened/minimized panel must never resurrect a stale "..." menu.
+  useEffect(() => { setMenuOpenId(null); setRenamingId(null); }, [isOpen, showHistory]);
+  const commitRename = () => {
+    const t = renameDraft.trim();
+    if (renamingId && t) setSessions(prev => { const next = prev.map(x => (x.id === renamingId ? { ...x, title: t, customTitle: true } : x)); saveSessions(bookId, next); return next; });
+    setRenamingId(null);
+  };
   const [isMobile, setIsMobile] = useState(false);
   const prevBookId = useRef<string | null>(null);
 
@@ -212,7 +222,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   useEffect(() => {
     if (!bookId || !activeId || messages.length === 0) return;
     setSessions(prev => {
-      const next = prev.map(s => (s.id === activeId ? { ...s, messages, title: deriveTitle(messages), updatedAt: Date.now() } : s));
+      const next = prev.map(s => (s.id === activeId ? { ...s, messages, title: s.customTitle ? s.title : deriveTitle(messages), updatedAt: Date.now() } : s));
       saveSessions(bookId, next);
       return next;
     });
@@ -715,9 +725,19 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
     saveSessions(bookId, next);
   };
 
+  // Opening: the panel is still expanding/laying out — a smooth scroll started now strands the
+  // list at a false bottom (big blank gap on iOS). Jump instantly once layout settles (2 rAFs).
   useEffect(() => {
+      if (!isOpen) return;
+      const id = requestAnimationFrame(() => requestAnimationFrame(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      }));
+      return () => cancelAnimationFrame(id);
+  }, [isOpen]);
+  useEffect(() => {
+      if (!isOpen) return;
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isOpen, isLoading]);
+  }, [messages, isLoading]);
 
   if (!fileContext) return null;
 
@@ -827,6 +847,25 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                 const nearBottom = arr.length > 3 && i >= arr.length - 2;
                                 return (
                                 <div key={s.id} className={`group relative ${menuOpenId === s.id ? 'z-30' : ''}`}>
+                                    {renamingId === s.id ? (
+                                    <div
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        className={`block w-full border-b border-zinc-800/50 px-3 py-3 pr-7 md:px-2 md:py-2 md:pr-6 text-left ${s.id === activeId ? 'bg-neon-cyan/5' : ''}`}
+                                    >
+                                        <div className="flex items-center gap-1">
+                                            {s.pinned && <Pin size={10} className="shrink-0 text-neon-cyan/70" fill="currentColor" />}
+                                            <input
+                                                autoFocus
+                                                value={renameDraft}
+                                                onChange={(e) => setRenameDraft(e.target.value)}
+                                                onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') commitRename(); else if (e.key === 'Escape') setRenamingId(null); }}
+                                                onBlur={commitRename}
+                                                className="ios-nozoom w-full min-w-0 p-0 bg-transparent border-0 outline-none focus:outline-none focus:ring-0 text-[13px] md:text-[10px] leading-snug text-neon-cyan content-font"
+                                            />
+                                        </div>
+                                        <span className="mt-1 md:mt-0.5 block font-mono text-[11px] md:text-[8px] text-zinc-600">{relativeTime(s.updatedAt)}</span>
+                                    </div>
+                                    ) : (
                                     <button
                                         onClick={(e) => { e.stopPropagation(); openSession(s.id); }}
                                         onMouseDown={(e) => e.stopPropagation()}
@@ -839,19 +878,21 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                         </div>
                                         <span className="mt-1 md:mt-0.5 block font-mono text-[11px] md:text-[8px] text-zinc-600">{relativeTime(s.updatedAt)}</span>
                                     </button>
+                                    )}
                                     <button
                                         onClick={(e) => { e.stopPropagation(); setMenuOpenId(menuOpenId === s.id ? null : s.id); }}
                                         onMouseDown={(e) => e.stopPropagation()}
                                         title="More"
-                                        className={`absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded !min-h-0 text-zinc-500 transition hover:bg-neon-cyan/10 hover:text-neon-cyan ${menuOpenId === s.id ? 'text-neon-cyan opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                                        className={`absolute right-1 top-1/2 -translate-y-1/2 flex h-8 w-8 md:h-5 md:w-5 items-center justify-center rounded !min-h-0 text-zinc-500 transition hover:bg-neon-cyan/10 hover:text-neon-cyan ${menuOpenId === s.id ? 'text-neon-cyan opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100'}`}
                                     >
                                         <MoreHorizontal size={13} />
                                     </button>
                                     {menuOpenId === s.id && (
-                                        <div className={`absolute right-1 z-30 w-max rounded-sm border border-zinc-700 bg-zinc-900 overflow-hidden shadow-lg ${nearBottom ? 'bottom-7' : 'top-7'}`} onMouseDown={(e) => e.stopPropagation()}>
-                                            <button onClick={(e) => { e.stopPropagation(); shareSession(s); }} className="flex w-full items-center gap-2 px-2 py-1 !min-h-0 text-left text-[10px] text-zinc-300 hover:bg-neon-cyan/10 hover:text-neon-cyan"><Share2 size={11} /> Share</button>
-                                            <button onClick={(e) => { e.stopPropagation(); togglePin(s.id); }} className="flex w-full items-center gap-2 px-2 py-1 !min-h-0 text-left text-[10px] text-zinc-300 hover:bg-neon-cyan/10 hover:text-neon-cyan"><Pin size={11} /> {s.pinned ? 'Unpin' : 'Pin'}</button>
-                                            <button onClick={(e) => { e.stopPropagation(); deleteSession(s.id); }} className="flex w-full items-center gap-2 px-2 py-1 !min-h-0 text-left text-[10px] text-neon-red hover:bg-neon-red/10"><Trash2 size={11} /> Delete</button>
+                                        <div className={`absolute right-1 z-30 w-max rounded-sm border border-zinc-700 bg-zinc-900 overflow-hidden shadow-lg ${nearBottom ? 'bottom-10 md:bottom-7' : 'top-10 md:top-7'}`} onMouseDown={(e) => e.stopPropagation()}>
+                                            <button onClick={(e) => { e.stopPropagation(); shareSession(s); }} className="flex w-full items-center gap-2.5 px-4 py-2.5 text-xs md:gap-2 md:px-2 md:py-1 md:!min-h-0 md:text-[10px] text-left text-zinc-300 hover:bg-neon-cyan/10 hover:text-neon-cyan"><Share2 size={11} /> Share</button>
+                                            <button onClick={(e) => { e.stopPropagation(); togglePin(s.id); }} className="flex w-full items-center gap-2.5 px-4 py-2.5 text-xs md:gap-2 md:px-2 md:py-1 md:!min-h-0 md:text-[10px] text-left text-zinc-300 hover:bg-neon-cyan/10 hover:text-neon-cyan"><Pin size={11} /> {s.pinned ? 'Unpin' : 'Pin'}</button>
+                                            <button onClick={(e) => { e.stopPropagation(); setRenamingId(s.id); setRenameDraft(s.title || 'New chat'); setMenuOpenId(null); }} className="flex w-full items-center gap-2.5 px-4 py-2.5 text-xs md:gap-2 md:px-2 md:py-1 md:!min-h-0 md:text-[10px] text-left text-zinc-300 hover:bg-neon-cyan/10 hover:text-neon-cyan"><Pencil size={11} /> Rename</button>
+                                            <button onClick={(e) => { e.stopPropagation(); deleteSession(s.id); }} className="flex w-full items-center gap-2.5 px-4 py-2.5 text-xs md:gap-2 md:px-2 md:py-1 md:!min-h-0 md:text-[10px] text-left text-neon-red hover:bg-neon-red/10"><Trash2 size={11} /> Delete</button>
                                         </div>
                                     )}
                                 </div>
@@ -882,7 +923,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                                 }}
                                                 autoFocus
                                                 rows={1}
-                                                className="block w-full bg-transparent text-[11px] leading-relaxed content-font tracking-wide text-neon-cyan resize-none border-0 outline-none focus:outline-none focus:ring-0 overflow-hidden"
+                                                className="ios-nozoom block w-full bg-transparent text-[11px] leading-relaxed content-font tracking-wide text-neon-cyan resize-none border-0 outline-none focus:outline-none focus:ring-0 overflow-hidden"
                                             />
                                         </div>
                                         <div className="flex items-center justify-end gap-3 mt-1 px-1 h-7">
@@ -970,7 +1011,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
                             onMouseDown={(e) => e.stopPropagation()}
                             placeholder={isRecording ? "Listening..." : "Input command..."}
-                            className="w-full bg-void-1 border border-zinc-700 rounded-sm px-3 py-2 text-xs text-neon-cyan focus:border-neon-cyan focus:outline-none font-mono placeholder:text-zinc-500 disabled:opacity-50"
+                            className="ios-nozoom w-full bg-void-1 border border-zinc-700 rounded-sm px-3 py-2 text-xs text-neon-cyan focus:border-neon-cyan focus:outline-none font-mono placeholder:text-zinc-500 disabled:opacity-50"
                             disabled={isRecording || isLoading}
                         />
                     </div>
