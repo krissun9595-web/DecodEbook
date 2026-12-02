@@ -145,6 +145,10 @@ export default {
       });
     }
 
+    if (url.pathname === '/api/t' && request.method === 'POST') {
+      return handleFunnelTrack(request, env);
+    }
+
     if (url.pathname === '/api/config') {
       return new Response(JSON.stringify({
         supabaseUrl: env.SUPABASE_URL || '',
@@ -699,6 +703,34 @@ async function getUserIdFromAuth(request: Request, env: Env): Promise<{ userId: 
     return { userId: user.id, email: user.email };
   } catch {
     return jsonError('Auth verification failed', 500);
+  }
+}
+
+// --- Acquisition-funnel beacon (/api/t) ---------------------------------------
+// Anonymous, unauthenticated, service-role insert into funnel_events. Guarded by an
+// event whitelist, a 2KB body cap, and the shared KV rate limiter keyed on client IP.
+const FUNNEL_EVENTS = new Set(['landing_view', 'cta_click', 'auth_open', 'auth_submit', 'signup_success']);
+
+async function handleFunnelTrack(request: Request, env: Env): Promise<Response> {
+  try {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const limited = await checkRateLimit('t:' + ip, env);
+    if (limited) return limited;
+    const raw = await request.text();
+    if (raw.length > 2048) return new Response(null, { status: 413 });
+    const body = JSON.parse(raw) as { e?: string; aid?: string; p?: Record<string, unknown>; uid?: string };
+    if (!body.e || !FUNNEL_EVENTS.has(body.e)) return new Response(null, { status: 400 });
+    const row = {
+      event: body.e,
+      anon_id: typeof body.aid === 'string' ? body.aid.slice(0, 64) : null,
+      user_id: typeof body.uid === 'string' && /^[0-9a-f-]{36}$/.test(body.uid) ? body.uid : null,
+      props: body.p && typeof body.p === 'object' ? body.p : null,
+      country: (request as any).cf?.country || null,
+    };
+    await supabaseAdmin(env, '/funnel_events', { method: 'POST', body: JSON.stringify(row) }).catch(() => {});
+    return new Response(null, { status: 204 });
+  } catch {
+    return new Response(null, { status: 204 }); // analytics must never error the client
   }
 }
 

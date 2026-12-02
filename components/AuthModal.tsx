@@ -1,5 +1,6 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { trackFunnel } from '../utils/funnel';
 import { LogIn, UserPlus, Github, Mail, Key, Loader2, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { Privacy } from './ui/glyphs';
 import { StatusMessage } from './ui/StatusMessage';
@@ -37,7 +38,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
   const [success, setSuccess] = useState('');
   const inAppBrowser = isInAppBrowser();
 
+  useEffect(() => { trackFunnel('auth_open'); }, []); // funnel: gate shown
   const handleAuth = async () => {
+    trackFunnel('auth_submit', { mode: authMode, provider: 'email' });
     if (!email || !password) { setError('Email and password required'); return; }
     if (mode === 'signup' && !agreedToTerms) { setError('You must agree to the Terms of Service and Privacy Policy'); return; }
     setLoading(true); setError('');
@@ -64,6 +67,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
   };
 
   const handleOAuth = async (provider: 'google' | 'github' | 'x' | 'discord') => {
+    trackFunnel('auth_submit', { mode: 'oauth', provider });
     setLoading(true); setError('');
     try { await signInWithOAuth(provider); }
     catch (e: any) { setError(e.message || 'OAuth failed'); setLoading(false); }

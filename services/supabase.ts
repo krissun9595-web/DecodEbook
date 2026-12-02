@@ -1,6 +1,7 @@
 
 import { createClient, SupabaseClient, User, Session } from '@supabase/supabase-js';
 import { readFirstTouch } from '../utils/firstTouch';
+import { trackFunnel } from '../utils/funnel';
 
 // These will be set by the user in the app's connection settings.
 // Default to empty strings — the app works offline without Supabase.
@@ -247,6 +248,7 @@ export function onAuthStateChange(callback: (user: User | null) => void): (() =>
       const data: any = {};
       if (!meta.terms_version) { data.terms_version = TERMS_VERSION; data.terms_accepted_at = new Date().toISOString(); }
       if (!meta.first_touch) { const ft = readFirstTouch(); if (ft) data.first_touch = ft; } // acquisition source, stamped once
+      if (!meta.first_touch) { try { trackFunnel('signup_success', { uid: user.id }); } catch {} } // funnel: fires once per user (first-ever session)
       if (Object.keys(data).length) client.auth.updateUser({ data }).catch(() => {});
     }
     callback(user);

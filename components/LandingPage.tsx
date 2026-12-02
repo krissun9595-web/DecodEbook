@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { trackLandingView, trackFunnel } from '../utils/funnel';
 import { BookOpen, Languages, Headphones, Brain, Film, Mic2, ChevronDown, ChevronLeft, ChevronRight, Zap, Crown, ArrowRight, Sparkles, MessageSquare, Map, Image as ImageIcon, Upload, Play, Notebook as NotebookIcon, Cloud, Download, RefreshCw, Package, Check, Lock } from 'lucide-react';
 import { Pro, Privacy } from './ui/glyphs';
 import ScrollVelocity from './ui/ScrollVelocity';
@@ -3933,6 +3934,7 @@ function VersionI({ onEnterApp, onSignIn, onSignUp }: { onEnterApp: () => void; 
 // ─── Main Export ───
 
 export function LandingPage({ variant, onEnterApp, onSignIn, onSignUp }: LandingPageProps) {
+  useEffect(() => { trackLandingView(variant); }, []); // funnel: one view beacon per landing load
   switch (variant) {
     case 'A': return <VersionA onEnterApp={onEnterApp} onSignIn={onSignIn} />;
     case 'B': return <VersionB onEnterApp={onEnterApp} onSignIn={onSignIn} />;

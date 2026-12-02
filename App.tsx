@@ -28,6 +28,7 @@ import { InfoTooltip, InfoSection } from './components/ui/InfoTooltip';
 import { getSession, loadUserSettings, saveUserSettings, isSupabaseConfigured, bootstrapSupabase, onAuthStateChange, handleOAuthCallback } from './services/supabase';
 import { startSession, trackEvent, trackBookAction, trackNavigation, trackGeneration, installGlobalErrorCapture } from './utils/analytics';
 import { captureFirstTouch } from './utils/firstTouch';
+import { trackFunnel } from './utils/funnel';
 captureFirstTouch(); // first-touch utm/referrer — must run before OAuth redirects rewrite the URL
 import { scrubVendor } from './utils/scrubVendor';
 import { GUIDE_BOOK_ID, buildWelcomeGuideItem, hasCurrentGuide } from './services/welcomeGuide';
@@ -7738,9 +7739,9 @@ const App: React.FC = () => {
           /* Non-signed-in users pass through the full-screen AuthGate (entering an app view
              trips the gate); the CTA they clicked picks which mode it opens in. The
              AccountPanel's auth form is reserved for signing back in after an in-app Sign Out. */
-          onEnterApp={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
-          onSignUp={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
-          onSignIn={() => { window.history.pushState({ authGate: true }, ''); setAuthGateMode('login'); setView(AppView.UPLOAD); }}
+          onEnterApp={() => { trackFunnel('cta_click', { cta: 'enter' }); window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
+          onSignUp={() => { trackFunnel('cta_click', { cta: 'signup' }); window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
+          onSignIn={() => { trackFunnel('cta_click', { cta: 'signin' }); window.history.pushState({ authGate: true }, ''); setAuthGateMode('login'); setView(AppView.UPLOAD); }}
         />
         <AccountPanel
           isOpen={isAccountOpen}
