@@ -279,6 +279,21 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
   };
 
   // ── Mobile swipe rows: swipe-to-reveal actions + full-swipe delete with a 5s Undo toast ──
+  // SwipeRow colors resolved from the ACTIVE THEME at render (SwipeRow's onColor() parses hex,
+  // so pass concrete values, not var() strings). Hardcoded cyber hexes here were the "black rows
+  // on light themes" bug — mobile-only because only the phone breakpoint uses SwipeRow.
+  const srHex = (name: string, fb: string) => {
+    try {
+      const t = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      const p = t.split(/\s+/).map(Number);
+      if (p.length < 3 || p.some(isNaN)) return fb;
+      return '#' + p.slice(0, 3).map(n => Math.round(n).toString(16).padStart(2, '0')).join('');
+    } catch { return fb; }
+  };
+  const srRow = srHex('--void-2-rgb', '#0a0a0c');
+  const srDrawer = srHex('--z-800-rgb', '#27272a');
+  const srText = srHex('--fg-hi-rgb', '#f5f5f5');
+
   // Only the phone breakpoint swaps the per-row icon buttons for a SwipeRow; desktop keeps them.
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches);
   useEffect(() => {
@@ -650,10 +665,10 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
                     radius={2}
                     actionWidth={56}
                     fullSwipe={false}
-                    rowColor="#0a0a0c"
-                    drawerColor="#27272a"
+                    rowColor={srRow}
+                    drawerColor={srDrawer}
                     actionColor="#e5484d"
-                    textColor="#f5f5f5"
+                    textColor={srText}
                     open={openSwipeKey === file.key}
                     onOpenChange={(o: boolean) => setOpenSwipeKey(prev => (o ? file.key : (prev === file.key ? null : prev)))}
                     actions={swipeActions(file)}

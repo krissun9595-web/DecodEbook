@@ -1565,7 +1565,7 @@ function FeatureScreenE({
           style={{ transitionDelay: `${index * 30}ms` }}
         >
           {glowFrames && feature.bullets ? (
-            <h2 className="font-tech text-[1.9rem] font-semibold uppercase tracking-wide text-neon-cyan sm:text-[2.5rem] md:text-[3.15rem]">{feature.codename}</h2>
+            <h2 className="font-tech text-[1.6rem] font-semibold uppercase tracking-wide text-neon-cyan sm:text-[2.5rem] md:text-[3.15rem]">{feature.codename}</h2>
           ) : (
             <FeatureTitleE feature={feature} />
           )}
@@ -1586,7 +1586,7 @@ function FeatureScreenE({
             <div className="flex-1 h-[1px]" style={{ background: `linear-gradient(to right, transparent, ${feature.color}66, transparent)` }} />
           </div>
           </>)}
-          {!(glowFrames && feature.bullets) && <h2 className={`font-semibold tracking-normal text-white leading-[1.25] sm:leading-[1.16] max-w-[34rem] ${glowFrames ? 'text-[1.2rem] sm:text-2xl md:text-[1.9rem]' : 'text-[1.4rem] sm:text-3xl md:text-[2.5rem]'}`}>
+          {!(glowFrames && feature.bullets) && <h2 className={`font-semibold tracking-normal text-white leading-[1.25] sm:leading-[1.16] max-w-[34rem] ${glowFrames ? 'text-[1.2rem] sm:text-2xl md:text-[1.6rem]' : 'text-[1.4rem] sm:text-3xl md:text-[2.5rem]'}`}>
             {afterHighlightStart >= 0 && feature.afterHighlight ? (
               <>
                 {feature.after.slice(0, afterHighlightStart)}
@@ -1696,7 +1696,7 @@ function FeatureScreenF({ feature, index, onEnterApp }: { feature: FeatureE; ind
           }}
         >
           {glowFrames && feature.bullets ? (
-            <h2 className="font-tech text-[1.9rem] font-semibold uppercase tracking-wide text-neon-cyan sm:text-[2.5rem] md:text-[3.15rem]">{feature.codename}</h2>
+            <h2 className="font-tech text-[1.6rem] font-semibold uppercase tracking-wide text-neon-cyan sm:text-[2.5rem] md:text-[3.15rem]">{feature.codename}</h2>
           ) : (
             <FeatureTitleE feature={feature} />
           )}
@@ -2296,6 +2296,7 @@ function TransformationLanding({
     };
 
     const handleWheel = (event: WheelEvent) => {
+      if (window.innerWidth < 1024) return; // mobile/tablet-portrait: natural scroll (sections exceed the viewport)
       if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.preventDefault();
 
@@ -2336,6 +2337,7 @@ function TransformationLanding({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (window.innerWidth < 1024) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -2372,6 +2374,7 @@ function TransformationLanding({
     let touchStartY = 0;
     let touchActive = false;
     const onTouchStart = (event: TouchEvent) => {
+      if (window.innerWidth < 1024) { touchActive = false; return; }
       touchActive = event.touches.length === 1;
       if (touchActive) touchStartY = event.touches[0].clientY;
     };
@@ -2499,7 +2502,7 @@ function TransformationLanding({
             <p className="text-[10px] sm:text-xs font-mono tracking-[0.2em] text-zinc-500 animate-fade-in">One Book, Multiple Ways to Learn.</p>
           )}
           {!hideHeadline && (
-          <h1 ref={heroHeadlineRef} className={`text-balance font-semibold tracking-normal leading-[1.12] sm:leading-[1.08] text-white animate-fade-in ${heroMedia ? 'text-[1.9rem] sm:text-[2.5rem] md:text-[3.15rem]' : 'text-[2rem] sm:text-5xl md:text-7xl'}`} style={{ animationDelay: '0.1s' }}>
+          <h1 ref={heroHeadlineRef} className={`text-balance font-semibold tracking-normal leading-[1.12] sm:leading-[1.08] text-white animate-fade-in ${heroMedia ? 'text-[1.6rem] sm:text-[2.5rem] md:text-[3.15rem]' : 'text-[2rem] sm:text-5xl md:text-7xl'}`} style={{ animationDelay: '0.1s' }}>
             {heroHeadline ? heroHeadline : (
               <>
                 Read the original.<br />
@@ -2869,7 +2872,7 @@ function LandingFooterI({ onEnterApp }: { onEnterApp: () => void }) {
       <div className="absolute inset-0 z-0"><GlitterWarp /></div>
       {/* title + CTA — main-title size, one line, at screen 2's title position (left edge + title line) */}
       <div className="relative z-10 mx-auto w-full max-w-5xl px-6 pt-[15.5svh] text-center sm:px-10 lg:px-0">
-        <h2 className="text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+        <h2 className="text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
           <span className="block">One Book</span>
           <span className="block"><span className="text-neon-cyan">Multiple Ways</span> To Learn</span>
         </h2>
@@ -3197,7 +3200,7 @@ function FeatureWheelF({ features, index, visible, onSelect, onNext, onTry, imag
       // Hero title anchor: the <h1>, or the brand wordmark when the headline is hidden (Version I).
       const heroAnchor = heroSection?.querySelector('h1') || heroSection?.querySelector('[data-brand-word]');
       if (heroSection && heroAnchor) {
-        setHeadTop(Math.round(heroAnchor.getBoundingClientRect().top - heroSection.getBoundingClientRect().top));
+        setHeadTop(window.innerWidth >= 1024 ? Math.round(heroAnchor.getBoundingClientRect().top - heroSection.getBoundingClientRect().top) : null);
       }
     };
     measure();
@@ -3218,7 +3221,7 @@ function FeatureWheelF({ features, index, visible, onSelect, onNext, onTry, imag
         {/* left: headline + numbered module list — above the wheel so the title can overlap the top preview */}
         <div ref={colRef} className="relative z-10 shrink-0 lg:z-20">
           <div ref={blockRef}>
-          <h2 className="mb-7 text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+          <h2 className="mb-7 text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
             <span className="block whitespace-nowrap">The All-In-One <span className="text-neon-cyan">Multimodal</span></span>
             <span className="block whitespace-nowrap">AI Reading Experience</span>
           </h2>
@@ -3401,7 +3404,7 @@ function FExtraSections({ onEnterApp, scrollTo, lastIndex }: { onEnterApp: () =>
       const heroCta = heroSection?.querySelector('[data-hero-cta]') || heroSection?.querySelector('[data-hero-media]');
       if (heroSection && anchor) {
         const top = heroSection.getBoundingClientRect().top;
-        setHeadTop(Math.round(anchor.getBoundingClientRect().top - top));
+        setHeadTop(window.innerWidth >= 1024 ? Math.round(anchor.getBoundingClientRect().top - top) : null);
         if (heroCta) setCtaBottom(Math.round(heroCta.getBoundingClientRect().bottom - top));
       }
     };
@@ -3426,10 +3429,10 @@ function FExtraSections({ onEnterApp, scrollTo, lastIndex }: { onEnterApp: () =>
         {/* Title top-anchored to the hero title height; on lg the block height = hero CTA bottom, so the
             SECOND card row's bottom edge lines up with the first screen's CTA button. */}
         <div
-          className="flex w-full max-w-5xl flex-col md:h-[var(--cards-h)]"
+          className="flex w-full max-w-5xl flex-col lg:h-[var(--cards-h)]"
           style={{ paddingTop: headTop != null ? `${headTop}px` : undefined, ['--cards-h' as any]: ctaBottom != null ? `${ctaBottom}px` : undefined }}
         >
-        <h2 className="mb-10 text-center text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+        <h2 className="mb-10 text-center text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
           <span className="block">Built To Be <span className="text-neon-cyan">Yours</span></span>
           <span className="block">Faithful, Private, Forever</span>
         </h2>
@@ -3448,13 +3451,13 @@ function FExtraSections({ onEnterApp, scrollTo, lastIndex }: { onEnterApp: () =>
         {/* Title top aligns to the hero title; on md+ the block height = hero CTA bottom, so the cards'
             bottom edge lines up with the first screen's CTA button. */}
         <div
-          className="flex w-full max-w-5xl flex-col md:h-[var(--cards-h)]"
+          className="flex w-full max-w-5xl flex-col lg:h-[var(--cards-h)]"
           style={{ paddingTop: headTop != null ? `${headTop}px` : undefined, ['--cards-h' as any]: ctaBottom != null ? `${ctaBottom}px` : undefined }}
         >
-        <h2 className="mb-10 text-center text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+        <h2 className="mb-10 text-center text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
           Start Free<br /><span className="text-neon-cyan">Upgrade</span> When It Earns It
         </h2>
-        <div className="grid w-full flex-1 items-stretch gap-5 md:min-h-0 md:grid-cols-3">
+        <div className="grid w-full flex-1 items-stretch gap-5 lg:min-h-0 lg:grid-cols-3">
           {PRICING.map(plan => (
             <ShaderCard key={plan.id} surface="stage" flame={plan.id !== 'free'} seed={plan.id === 'pro' ? 0 : 1} density={plan.id === 'pro' ? 1 : 0.38} className="h-full min-h-[400px]">
               <div className="relative">
@@ -3498,10 +3501,10 @@ function FExtraSections({ onEnterApp, scrollTo, lastIndex }: { onEnterApp: () =>
             the hero CTA bottom (--cards-h) and justify-between pins the LAST card's bottom to that line —
             the same bottom edge as the pricing cards, open or closed. */}
         <div
-          className="flex w-full max-w-5xl flex-col md:h-[var(--cards-h)]"
+          className="flex w-full max-w-5xl flex-col lg:h-[var(--cards-h)]"
           style={{ paddingTop: headTop != null ? `${headTop}px` : undefined, ['--cards-h' as any]: ctaBottom != null ? `${ctaBottom}px` : undefined }}
         >
-          <h2 className="mb-10 text-right text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+          <h2 className="mb-10 text-right text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
             <span className="block">Questions <span className="text-neon-cyan">Answered</span></span>
             <span className="block">Before You Start</span>
           </h2>
@@ -3770,7 +3773,7 @@ function CarouselOverlay({ visible, screen, scrollTo }: { visible: boolean; scre
       <StageSpot />
       {/* main title — first line pinned to the hero title height for cross-screen consistency */}
       <div className="pointer-events-none absolute inset-x-0 z-20 px-6 text-center" style={headTop != null ? { top: `${headTop}px` } : { top: '15.5%' }}>
-        <h2 className="text-[1.9rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
+        <h2 className="text-[1.6rem] font-semibold italic leading-[1.12] text-white sm:text-[2.5rem] sm:leading-[1.08] md:text-[3.15rem]">
           <span className="block whitespace-nowrap">The All-In-One <span className="text-neon-cyan">Multimodal</span></span>
           <span className="block whitespace-nowrap">AI Reading Experience</span>
         </h2>
@@ -3907,7 +3910,7 @@ function VersionI({ onEnterApp, onSignIn, onSignUp }: { onEnterApp: () => void; 
       hideCta
       heroContentMaxWidth="min(889px, 94vw)"
       heroMediaMaxWidth="min(889px, 94vw)"
-      heroMediaPinTop="calc(15.5% + clamp(2rem, 8.5vw, 8rem) * 0.8)"
+      heroMediaPinTop="calc(var(--hero-top, 15.5%) + clamp(2rem, 8.5vw, 8rem) * 0.8)"
       heroMedia={<ScreenHero />}
       hideCtaSection
       footerSection={<LandingFooterI onEnterApp={onEnterApp} />}
@@ -3916,7 +3919,7 @@ function VersionI({ onEnterApp, onSignIn, onSignUp }: { onEnterApp: () => void; 
           <GlitterWarp />
           {/* Oversized semi-transparent brand wordmark, top-anchored, fading downward — sits behind the
               device, narrower than the screen. Its top is the alignment anchor for the pricing-screen title. */}
-          <div className="pointer-events-none absolute inset-x-0 top-[15.5%] flex justify-center select-none">
+          <div className="pointer-events-none absolute inset-x-0 top-[var(--hero-top,15.5%)] flex justify-center select-none">
             {/* Real <h1>: same classes/inline size as the old span → identical pixels (flex items are
                 blockified either way); sr-only tail gives crawlers the value prop without a visible px. */}
             <h1 data-brand-word className="font-tech font-bold leading-none tracking-[-0.02em] whitespace-nowrap" style={{ fontSize: 'clamp(2rem, 8.5vw, 8rem)' }}>

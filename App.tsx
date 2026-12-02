@@ -8255,7 +8255,9 @@ const App: React.FC = () => {
 
       <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col min-w-0 relative bg-transparent z-10 text-left">
         <header className="border-b border-zinc-900 bg-void-0/90 backdrop-blur-md sticky top-0 z-30 shrink-0">
-          <div className="h-12 md:h-14 flex items-center justify-between px-2 md:px-4 gap-2">
+          {/* right padding = module content p-2 (8px) + the 4px scrollbar gutter, so the module
+              tab bar's right edge EXACTLY matches the setting bars below (left keeps px-4). */}
+          <div className="h-12 md:h-14 flex items-center justify-between px-2 md:pl-4 md:pr-3 gap-2">
             <div className="flex items-center gap-1.5 md:gap-4 min-w-0 shrink">
               <button aria-label={isSidebarOpen ? "Close menu" : "Open menu"} onClick={() => setSidebarOpen(!isSidebarOpen)} className="relative flex items-center !min-h-0 text-zinc-500 hover:text-neon-cyan transition-colors shrink-0">
                 {isSidebarOpen ? <X size={18} /> : <Menu size={18} />}

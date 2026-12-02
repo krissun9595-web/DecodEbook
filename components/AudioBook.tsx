@@ -5196,7 +5196,6 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       <div className={`content-panel rounded-lg p-0 relative overflow-hidden shrink-0 flex flex-col shadow-2xl transition-all duration-300 ease-in-out ${isModuleMinimized ? 'h-[42px] md:h-[50px]' : 'aspect-[2/1] md:aspect-auto md:h-[277px]'}`}>
           {!isModuleMinimized && (
               <div className="flex-1 bg-void-0 w-full flex items-center justify-center overflow-hidden relative group border-b border-zinc-900">
-                 <div className="absolute inset-0 bg-[linear-gradient(rgba(0,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(0,255,255,0.02)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none"></div>
                  {isGenerating ? (
                     <div className="z-20 animate-fade-in"><Loader text={generationProgress} /></div>
                  ) : creditTier ? (

@@ -13,19 +13,26 @@ import './NativeSelect.css';
 
 export function NativeSelect({ value, onChange, className = '', children, ...rest }: any) {
   const options: { value: string; label: string }[] = [];
+  // Flatten option children to plain text — {expr}x is TWO jsx children (an array), and
+  // String(array) joins with commas ("0.50,x").
+  const childText = (c: any): string => Array.isArray(c) ? c.map(childText).join('') : (c == null ? '' : String(c));
   React.Children.forEach(children, (child: any) => {
     if (!child || child.type !== 'option') return;
-    const v = child.props.value ?? String(child.props.children);
-    options.push({ value: String(v), label: String(child.props.children) });
+    const label = childText(child.props.children);
+    const v = child.props.value ?? label;
+    options.push({ value: String(v), label });
   });
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const selected = options.findIndex(o => o.value === value);
+  const val = value == null ? '' : String(value);
+  // Native parity: a <select> whose value matches no option DISPLAYS the first option.
+  const matched = options.findIndex(o => o.value === val);
+  const selected = matched >= 0 ? matched : (options.length ? 0 : -1);
 
   const pick = (v: string) => {
     setOpen(false);
-    if (v !== value) onChange?.({ target: { value: v } });
+    if (v !== val) onChange?.({ target: { value: v } });
     triggerRef.current?.focus({ preventScroll: true });
   };
 
@@ -37,12 +44,14 @@ export function NativeSelect({ value, onChange, className = '', children, ...res
     const r = tr.getBoundingClientRect();
     // Native-menu sizing: at least the trigger's width, grows to fit the longest row (viewport-capped),
     // left-aligned to the trigger and clamped on-screen.
+    // Left edge LOCKED to the trigger's left (a full-width trigger therefore keeps the menu
+    // inside its panel); growth is rightward only, capped at the viewport edge.
     el.style.minWidth = `${r.width}px`;
     el.style.width = 'max-content';
-    el.style.maxWidth = `${Math.min(window.innerWidth - 16, 480)}px`;
+    el.style.maxWidth = `${Math.min(window.innerWidth - r.left - 8, 480)}px`;
     const need = el.offsetHeight + 4;
     const below = r.bottom + need <= window.innerHeight || r.top - need < 0;
-    el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 8 - el.offsetWidth))}px`;
+    el.style.left = `${r.left}px`;
     if (below) el.style.top = `${r.bottom + 4}px`;
     else el.style.top = `${r.top - need}px`;
     el.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest' });
@@ -97,8 +106,10 @@ export function NativeSelect({ value, onChange, className = '', children, ...res
         onClick={() => setOpen(o => !o)}
         onKeyDown={onTriggerKey}
       >
-        <span className="ns-label">{selected >= 0 ? options[selected].label : ''}</span>
-        <ChevronDown className="ns-chevron" size={10} strokeWidth={2.5} />
+        <span className="ns-inner">
+          <span className="ns-label">{selected >= 0 ? options[selected].label : ''}</span>
+          {!/\bappearance-none\b/.test(className) && <ChevronDown className="ns-chevron" size={10} strokeWidth={2.5} />}
+        </span>
       </button>
       {open
         ? createPortal(
@@ -112,8 +123,8 @@ export function NativeSelect({ value, onChange, className = '', children, ...res
                   className="ns-option"
                   onClick={() => pick(o.value)}
                 >
-                  <span className="ns-check">{i === selected ? <Check size={12} strokeWidth={2.75} /> : null}</span>
                   <span className="ns-text">{o.label}</span>
+                  <span className="ns-check">{i === selected ? <Check size={12} strokeWidth={2.75} /> : null}</span>
                 </div>
               ))}
             </div>,

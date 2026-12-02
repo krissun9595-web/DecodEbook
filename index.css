@@ -1090,3 +1090,16 @@ select option:hover,
 select option:checked {
   color: var(--neon-cyan);
 }
+
+/* Landing hero anchor line: desktop keeps the tuned 15.5%; mobile/tablet-portrait centre the
+   wordmark+screen group in the otherwise-empty viewport. */
+:root { --hero-top: 15.5%; }
+@media (max-width: 1023px) { :root { --hero-top: 30%; } }
+@media (max-width: 639px)  { :root { --hero-top: 33%; } }
+
+/* The global pointer-coarse 44px touch-minimum inflates the 22px dock icon buttons and pushes
+   them out of the 28px pill ("icons floating above the bar") — the dock manages its own sizes. */
+.dock-item {
+  min-height: 0 !important;
+  min-width: 0 !important;
+}

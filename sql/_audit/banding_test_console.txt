@@ -1,0 +1,1 @@
+document.head.appendChild(Object.assign(document.createElement('style'),{textContent:'*{box-shadow:none!important;backdrop-filter:none!important;text-shadow:none!important}'}))

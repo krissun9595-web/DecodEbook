@@ -1,0 +1,1 @@
+(() => { const el = document.querySelector('.content-panel'); return { theme: document.documentElement.getAttribute('data-theme'), rowBg: el && getComputedStyle(el).backgroundColor, void2: getComputedStyle(document.documentElement).getPropertyValue('--void-2-rgb') }; })()
