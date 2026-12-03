@@ -57,6 +57,7 @@ const lockViewportZoom = (lock: boolean) => {
 
 interface Props {
   items: NotebookItem[];
+  userName?: string;
   onDelete: (id: string) => void;
   onBulkDelete: (ids: string[]) => void;
   onUpdateComment: (id: string, comment: string) => void;
@@ -104,7 +105,7 @@ interface LayoutLink {
     depth: number;
 }
 
-export const Notebook: React.FC<Props> = ({ items, onDelete, onBulkDelete, onUpdateComment, onBatchUpdateDefinitions, settings, activeChapter, bookTitle, bookId, chapterOrder }) => {
+export const Notebook: React.FC<Props> = ({ userName, items, onDelete, onBulkDelete, onUpdateComment, onBatchUpdateDefinitions, settings, activeChapter, bookTitle, bookId, chapterOrder }) => {
   const fontStyle = {}; // Font now applied globally via CSS --content-font variable
   const [playingId, setPlayingId] = useState<string | null>(null);
   const playingRef = useRef<string | null>(null); // synchronous mirror of playingId — the one-at-a-time gate (state is async; rapid taps would race it)
@@ -223,12 +224,12 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       if (!ctx) return null;
       const W = 800;
       const H = 800;
-      const margin = 50;
+      const margin = 70;
       const contentWidth = W - (margin * 2);
       const mainFont = settings.font ? `"${settings.font}", sans-serif` : 'Georgia';
       const FOOTER_HEIGHT = 60;
       const footerTop = H - FOOTER_HEIGHT;
-      const bodyBottom = footerTop - 28;
+      const bodyBottom = footerTop - 70; // keeps the signature/date clear of the brand row
 
       const wrapLines = (text: string, font: string, width = contentWidth): string[] => {
         ctx.font = font;
@@ -271,30 +272,59 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
         return next;
       };
 
-      let fontSize = 34;
-      let lineHeight = fontSize * 1.35;
+      // Quote + user input auto-size TOGETHER toward 50% of the card height; same family,
+      // the input one size below the quote.
+      // Quote + definition + user input auto-size TOGETHER toward 50% of the card height.
+      // Definition shows only the translation/meaning — a leading repeat of the original text
+      // (the dictionary-style "word:" label) is stripped; the quote above already IS the original.
+      const defText = (() => {
+        if (!item.definition) return '';
+        const esc = item.text.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return item.definition.replace(new RegExp(`^\\s*(?:${esc})\\s*[:：—–-]*\\s*`, 'i'), '').trim();
+      })();
+      const BODY_BUDGET = H * 0.5;
+      let fontSize = 40;
+      let lineHeight = fontSize * 1.5;
+      let annSize = fontSize - 8;
+      let annLead = Math.round(annSize * 1.5);
+      let defSize = fontSize - 10;
+      let defLead = Math.round(defSize * 1.5);
       let lines: string[] = [];
-      do {
-        ctx.font = `${fontSize}px ${mainFont}`;
-        lines = wrapLines(item.text, `${fontSize}px ${mainFont}`);
-        lineHeight = fontSize * 1.35;
-        if (lines.length * lineHeight <= 250 || fontSize <= 18) break;
-        fontSize -= 2;
-      } while (fontSize > 18);
-      lines = clampLines(lines, Math.max(3, Math.floor(250 / lineHeight)));
-
-      let defLines: string[] = [];
-      if (item.definition) {
-        defLines = clampLines(wrapLines(item.definition, '14px "Courier New", monospace'), 7);
-      }
       let commentLines: string[] = [];
-      if (item.comment) {
-        commentLines = clampLines(wrapLines(item.comment, 'italic 14px "Courier New", monospace'), 5);
+      let defLines: string[] = [];
+      // gap = the empty line between blocks (full line, or half when space is tight)
+      const bodyH = (gap: number) => fontSize * 2 + lines.length * lineHeight
+        + (defLines.length ? gap + defLines.length * defLead : 0)
+        + (commentLines.length ? gap + commentLines.length * annLead : 0);
+      do {
+        lineHeight = fontSize * 1.5;
+        annSize = Math.max(12, fontSize - 8);   // user input: 4 sizes below the quote
+        annLead = Math.round(annSize * 1.5);
+        defSize = Math.max(11, fontSize - 10);  // definition: 5 sizes below the quote
+        defLead = Math.round(defSize * 1.5);
+        lines = wrapLines(item.text, `${fontSize}px ${mainFont}`);
+        defLines = defText ? wrapLines(defText, `${defSize}px ${mainFont}`) : [];
+        commentLines = item.comment ? wrapLines(item.comment, `italic ${annSize}px ${mainFont}`) : [];
+        if (bodyH(lineHeight) <= BODY_BUDGET || fontSize <= 16) break;
+        fontSize -= 2;
+      } while (fontSize > 16);
+      const gapExtra = bodyH(lineHeight) <= BODY_BUDGET ? lineHeight : Math.round(lineHeight / 2);
+      ctx.font = `${fontSize}px ${mainFont}`;
+      lines = clampLines(lines, Math.max(3, Math.floor((BODY_BUDGET * 0.6) / lineHeight)));
+      if (defLines.length) {
+        ctx.font = `${defSize}px ${mainFont}`;
+        defLines = clampLines(defLines, Math.max(3, Math.floor((BODY_BUDGET * 0.5) / defLead)));
+      }
+      if (commentLines.length) {
+        ctx.font = `italic ${annSize}px ${mainFont}`;
+        commentLines = clampLines(commentLines, Math.max(2, Math.floor((BODY_BUDGET * 0.4) / annLead)));
       }
 
       // --- Pass 2: draw ---
-      canvas.width = W;
-      canvas.height = H;
+      const SCALE = 2; // export at 1600×1600 so zoomed/retina text stays crisp (free — pure canvas)
+      canvas.width = W * SCALE;
+      canvas.height = H * SCALE;
+      ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
       ctx.fillStyle = themeHex('--void-1', '#050505');
       ctx.fillRect(0, 0, W, H);
       // Theme-true card texture (per the proposal): paper=纸纹(grain) · sepia=斑驳(mottle+vignette) · midnight=星空(starfield)
@@ -350,56 +380,106 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       ctx.fillRect(margin, H - margin - cs, cs, cs);
       ctx.fillRect(W - margin - cs, H - margin - cs, cs, cs);
 
-      let y = margin + 40;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = themeHex('--neon-red', '#ff003c'); ctx.font = 'bold 16px "Courier New", monospace';
-      ctx.fillText(`// LOG_DATE: ${new Date(item.timestamp).toISOString().split('T')[0]}`, margin, y);
-      y += 25;
-      if (item.bookTitle) {
-          ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff'); ctx.font = 'bold 20px "Courier New", monospace';
-          const authorText = item.bookAuthor ? ` | ${item.bookAuthor}` : '';
-          const bookLines = clampLines(wrapLines(`BOOK: ${item.bookTitle.toUpperCase()}${authorText}`, 'bold 20px "Courier New", monospace'), 2);
-          for (const bookLine of bookLines) {
-            ctx.fillText(bookLine, margin, y);
-            y += 24;
-          }
-      }
+      // ── Layout (user spec v3): title+author at top in the theme accent; body (old-style
+      //    single open quote sized like the text, quote in REGULAR face with the reader's ink
+      //    underline, user input one size smaller italic accent) centered; signature+date
+      //    (another size down, italic accent, right-aligned) mirror the title's top distance.
+      const accent = themeHex('--neon-cyan', '#00f3ff');
+      const topRuleY = margin + 28;
       ctx.strokeStyle = themeHex('--fg-dim', '#334155'); ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(margin, y); ctx.lineTo(W - margin, y); ctx.stroke();
-      y += 40;
-
-      ctx.fillStyle = themeHex('--fg-dim', '#334155'); ctx.font = `${fontSize * 3}px ${mainFont}`;
-      ctx.fillText('"', margin - 20, y + fontSize);
-      ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.font = `${fontSize}px ${mainFont}`;
-      for (let i = 0; i < lines.length && y < bodyBottom; i++) { ctx.fillText(lines[i], margin, y); y += lineHeight; }
-      y += 30;
-
-      if (item.definition && y < bodyBottom - 40) {
-          ctx.fillStyle = themeHex('--neon-cyan', '#22d3ee'); ctx.font = 'bold 14px "Courier New", monospace';
-          ctx.fillText(">> ANALYSIS_OUTPUT:", margin, y); y += 20;
-          ctx.fillStyle = themeHex('--fg-mid', '#94a3b8'); ctx.font = '14px "Courier New", monospace';
-          for (const dl of defLines) {
-            if (y > bodyBottom) break;
-            ctx.fillText(dl, margin, y);
-            y += 18;
-          }
-          y += 35;
+      ctx.beginPath(); ctx.moveTo(margin, topRuleY); ctx.lineTo(W - margin, topRuleY); ctx.stroke();
+      { // date above the rule — vertically centred on the corner squares, clear of the right one
+        const d = new Date(item.timestamp);
+        const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+        ctx.textAlign = 'right'; ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.font = `italic 14px ${mainFont}`;
+        ctx.fillText(`${mon} ${d.getDate()}, ${d.getFullYear()}`, W - margin - cs - 12, margin + cs / 2 + 5);
+        ctx.textAlign = 'left';
       }
-      if (item.comment && y < bodyBottom - 40) {
-          ctx.fillStyle = themeHex('--neon-amber', '#f59e0b'); ctx.font = 'bold 14px "Courier New", monospace';
-          ctx.fillText(">> USER_ANNOTATION:", margin, y); y += 20;
-          ctx.fillStyle = themeHex('--neon-amber', '#b45309'); ctx.font = 'italic 14px "Courier New", monospace';
-          for (const cl of commentLines) {
-            if (y > bodyBottom) break;
-            ctx.fillText(cl, margin, y);
-            y += 18;
-          }
-          y += 35;
+      // Title fills ~75% of the measure on one line — the size is derived from a reference
+      // measurement and clamped; the author always sits one size below it.
+      let titleSize = 22;
+      if (item.bookTitle) {
+        ctx.font = `bold 22px ${mainFont}`;
+        const w22 = Math.max(1, ctx.measureText(item.bookTitle).width);
+        titleSize = Math.max(14, Math.min(34, Math.round(22 * (contentWidth * 0.75) / w22)));
       }
+      let y = topRuleY + 24 + Math.round(titleSize * 0.8);
+      const titleBaseline = y;
+      ctx.textAlign = 'left';
+      if (item.bookTitle) {
+        ctx.fillStyle = accent; ctx.font = `bold ${titleSize}px ${mainFont}`;
+        ctx.strokeStyle = accent; ctx.lineWidth = Math.max(0.6, titleSize / 28);
+        const titleLine = clampLines(wrapLines(item.bookTitle, `bold ${titleSize}px ${mainFont}`), 1)[0];
+        ctx.fillText(titleLine, margin, y); ctx.strokeText(titleLine, margin, y);
+        y += Math.round(titleSize * 1.3);
+        if (item.bookAuthor) {
+          const authorSize = titleSize - 4; // two sizes below the title
+          ctx.font = `italic ${authorSize}px ${mainFont}`;
+          ctx.fillText(item.bookAuthor, margin, y); y += Math.round(authorSize * 1.4);
+        }
+      }
+      const headBottom = y;
 
-      // Branding footer
-      ctx.strokeStyle = themeHex('--void-2', '#1a1a2e'); ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(margin, H - FOOTER_HEIGHT); ctx.lineTo(W - margin, H - FOOTER_HEIGHT); ctx.stroke();
+      // signature block: same distance from the bottom edge as the title from the top edge
+      const sigSize = Math.max(10, annSize - 6); // three sizes below the user input
+      const edgeGap = titleBaseline - Math.round(titleSize * 0.72); // top edge → title glyph top
+      const dateBaseline = H - edgeGap;
+      const nameBaseline = dateBaseline; // date moved above the top rule — the name anchors the bottom
+
+      const groupH = bodyH(gapExtra); // definition is counted inside bodyH now
+      const bandBottom = nameBaseline - sigSize * 2.2;
+      y = Math.max(headBottom + 30, headBottom + (bandBottom - headBottom - groupH) / 2) + fontSize;
+      ctx.font = `bold ${fontSize * 2}px ${mainFont}`;
+      ctx.fillStyle = accent;
+      ctx.save(); ctx.globalAlpha = 0.5;
+      ctx.fillText('"', margin, y); // open quote on its OWN line, 2× bold, theme blue @50%
+      ctx.restore();
+      y += Math.round(lineHeight * 0.85);
+      ctx.font = `${fontSize}px ${mainFont}`; // body stays at its own size — only the mark is 2×
+      ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0');
+      // Alignment follows the reader setting at export time; justify spreads word gaps
+      // (except the last line / sparse lines), mirroring the reader's behaviour.
+      const justifyBody = (settings.textAlign ?? 'auto') === 'justify';
+      const drawBodyLine = (text: string, baseline: number, isLast: boolean): number => {
+        const natural = ctx.measureText(text).width;
+        const words = text.split(' ').filter(Boolean);
+        if (!justifyBody || isLast || words.length < 2 || natural < contentWidth * 0.6) {
+          ctx.fillText(text, margin, baseline);
+          return natural;
+        }
+        const wordsW = words.reduce((sum, w) => sum + ctx.measureText(w).width, 0);
+        const gap = (contentWidth - wordsW) / (words.length - 1);
+        let x = margin;
+        for (const w of words) { ctx.fillText(w, x, baseline); x += ctx.measureText(w).width + gap; }
+        return contentWidth;
+      };
+      for (let i = 0; i < lines.length && y < bodyBottom; i++) {
+        drawBodyLine(lines[i], y, i === lines.length - 1);
+        y += lineHeight;
+      }
+      y -= lineHeight; // sit on the last baseline — each block below adds the SAME gap
+      if (defLines.length && y < bodyBottom) {
+        y += gapExtra + defLead;
+        ctx.fillStyle = themeHex('--neon-red', '#ff003c'); ctx.font = `${defSize}px ${mainFont}`;
+        for (const dl of defLines) { if (y > bodyBottom + defLead) break; ctx.fillText(dl, margin, y); y += defLead; }
+        y -= defLead; // back onto the last baseline
+      }
+      if (commentLines.length) {
+        y += gapExtra + annLead;
+        ctx.fillStyle = themeHex('--neon-yellow', '#FCEE0A'); ctx.font = `italic ${annSize}px ${mainFont}`;
+        for (let i = 0; i < commentLines.length; i++) {
+          if (y > bodyBottom + annLead) break;
+          drawBodyLine(commentLines[i], y, i === commentLines.length - 1);
+          y += annLead;
+        }
+      }
+      if (userName) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = themeHex('--neon-yellow', '#FCEE0A'); ctx.font = `italic ${sigSize}px ${mainFont}`; // follows the user-input colour
+        ctx.fillText(`\u2014 ${userName}`, W - margin, nameBaseline); // single em dash — English attribution style (—— is the Chinese form)
+        ctx.textAlign = 'left';
+      }
+      // Brand row
       ctx.textAlign = 'left';
       ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff'); ctx.font = 'bold 13px "Courier New", monospace';
       ctx.fillText('DecodEbook', margin, H - 30);
@@ -1008,8 +1088,8 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
             let badgeColor = NEON_BLUE_VAL;
             let badgeText = "";
             if (node.data.type === 'item') { badgeText = "ENTRY"; badgeColor = NEON_GREEN_VAL; }
-            else if (node.data.type === 'definition') { badgeText = "DEFINITION"; badgeColor = NEON_YELLOW_VAL; }
-            else if (node.data.type === 'note') { badgeText = "USER_NOTE"; badgeColor = NEON_RED_VAL; }
+            else if (node.data.type === 'definition') { badgeText = "DEFINITION"; badgeColor = NEON_RED_VAL; }
+            else if (node.data.type === 'note') { badgeText = "USER_NOTE"; badgeColor = NEON_YELLOW_VAL; }
 
             if (isContainer) {
                 svgParts.push(`<rect x="${node.x}" y="${ty}" width="${node.width}" height="${node.height}" rx="8" ry="8" fill="${themeHex('--void-2', '#0a0a0c')}" stroke="${NEON_BLUE_VAL}50" stroke-width="1"/>`);
@@ -1184,7 +1264,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
              onWheel={(e) => setMapZoom(z => Math.max(0.2, Math.min(3, z - e.deltaY * 0.001)))}
            >
                {/* Background Grid */}
-               <div className="absolute inset-0 bg-[linear-gradient(rgba(0,243,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(0,243,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none"></div>
+               <div className="absolute inset-0 upload-screen pointer-events-none"></div>
                
                {/* Floating Controls in Top Right */}
                <div className="absolute top-2 right-2 md:top-4 md:right-4 flex flex-wrap justify-end gap-1.5 md:gap-2 z-50 max-w-[calc(100%-16px)] md:max-w-none">
@@ -1192,9 +1272,9 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                     <button onClick={() => setMapZoom(z => Math.max(0.2, z - 0.1))} aria-label="Zoom out" className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0"><ZoomOut size={14}/></button>
                     <button onClick={() => setMapZoom(z => Math.min(3, z + 0.1))} aria-label="Zoom in" className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0"><ZoomIn size={14}/></button>
                     <div className="hidden md:block w-[1px] h-10 bg-zinc-800 mx-0.5"></div>
-                    <button onClick={exportToXmind} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export to Xmind"><Network size={14}/></button>
-                    <button onClick={exportToDocx} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export to Docx"><FileText size={14}/></button>
-                    <button onClick={exportToPdf} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export to PDF"><FileDown size={14}/></button>
+                    <button onClick={exportToXmind} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as Xmind"><Network size={14}/></button>
+                    <button onClick={exportToDocx} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as Docx"><FileText size={14}/></button>
+                    <button onClick={exportToPdf} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as PDF"><FileDown size={14}/></button>
                     <button onClick={async () => { const result = await buildMindMapPdfBlob(); if (result) shareFile(result.blob, result.filename, `Mind Map - ${mindMapData?.label || activeChapter?.title || bookTitle || 'DecodEbook'}`); }} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Share"><Share2 size={14}/></button>
                     <button onClick={() => setIsMindMapMode(false)} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-red text-neon-red rounded-full transition-colors shadow-lg shrink-0" title="Exit Map"><X size={14}/></button>
                </div>
@@ -1254,8 +1334,8 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                                 let badgeColor = NEON_BLUE;
                                 let badgeText = "";
                                 if (node.data.type === 'item') { badgeText = "ENTRY"; badgeColor = NEON_GREEN; }
-                                else if (node.data.type === 'definition') { badgeText = "DEFINITION"; badgeColor = NEON_YELLOW; }
-                                else if (node.data.type === 'note') { badgeText = "USER_NOTE"; badgeColor = NEON_RED; }
+                                else if (node.data.type === 'definition') { badgeText = "DEFINITION"; badgeColor = NEON_RED; }
+                                else if (node.data.type === 'note') { badgeText = "USER_NOTE"; badgeColor = NEON_YELLOW; }
 
                                 return (
                                     <g 
@@ -1375,7 +1455,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                            <div key={item.id} className="bg-void-2 border rounded-lg px-5 py-3 relative group transition-all animate-fade-in-up pr-14 border-zinc-800 hover:border-zinc-700" style={{ animationDelay: `${Math.min(idx * 30, 300)}ms` }}>
                                <div className="absolute top-2 right-2 flex flex-col gap-1 z-20">
 	                                   <button onClick={() => playPronunciation(item.id, item.text)} disabled={!!playingId && playingId !== item.id} className={`p-1.5 !min-h-0 aspect-square flex items-center justify-center rounded border border-transparent transition-all ${playingId === item.id ? 'text-neon-cyan bg-neon-cyan/10 animate-pulse' : 'text-zinc-600 hover:text-neon-cyan bg-zinc-900/50 hover:bg-neon-cyan/10'}`} title={playingId === item.id ? 'Stop' : 'Pronounce'}>{playingId === item.id ? <Square size={14} fill="currentColor" /> : <Volume2 size={14} />}</button>
-                                   <button onClick={() => generateStickyNote(item)} className="p-1.5 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-cyan bg-zinc-900/50 hover:bg-neon-cyan/10 rounded border border-transparent hover:border-neon-cyan/20 transition-all" title="Download Visual"><ImageDown size={14} /></button>
+                                   <button onClick={() => generateStickyNote(item)} className="p-1.5 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-cyan bg-zinc-900/50 hover:bg-neon-cyan/10 rounded border border-transparent hover:border-neon-cyan/20 transition-all" title="Export"><ImageDown size={14} /></button>
                                    <button onClick={() => { const canvas = buildStickyNoteCanvas(item); if (!canvas) return; canvas.toBlob((blob) => { if (blob) { const fn = `Note-${item.sourceChapter ? titleCase(item.sourceChapter, 20) : 'Unfiled'}-${item.type}-${titleCase(item.text.substring(0, 40), 30)}.png`; shareFile(blob, fn, item.text.substring(0, 50)); } }, 'image/png'); }} className="p-1.5 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-cyan bg-zinc-900/50 hover:bg-neon-cyan/10 rounded border border-transparent hover:border-neon-cyan/20 transition-all" title="Share"><Share2 size={14} /></button>
                                    <button onClick={() => onDelete(item.id)} className="p-1.5 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-red bg-zinc-900/50 hover:bg-neon-red/10 rounded border border-transparent hover:border-neon-red/20 transition-all" title="Purge Entry"><Trash2 size={14} /></button>
                                </div>

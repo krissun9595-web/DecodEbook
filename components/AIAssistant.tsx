@@ -618,7 +618,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
 
   const handleShare = async (text: string) => {
     try {
-        if (navigator.share) await navigator.share({ text });
+        if (navigator.share) await navigator.share({ text, url: 'https://decodebook.app' });
         else await navigator.clipboard.writeText(text);
     } catch { /* share cancelled — ignore */ }
   };
@@ -787,7 +787,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
         {isOpen && (
             <div 
                 ref={chatRef}
-                className="w-full h-full bg-void-1/95 backdrop-blur-xl border border-neon-cyan/30 rounded-lg shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden origin-center"
+                className="w-full h-full bg-void-1/95 backdrop-blur-[20px] border border-neon-cyan/30 rounded-lg shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden origin-center"
             >
                 {/* Header - Draggable unless full screen */}
                 <div 

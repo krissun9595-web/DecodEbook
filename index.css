@@ -142,32 +142,32 @@
 /* ── PAPER — Apple-clean bright light: white bg, pure-black text, iOS HIG accessible palette ── */
 [data-theme='paper'] {
   --select-scheme: light;
-  --slot-green: #248A3D;
+  --slot-green: #1B7F5C;
   --sidebar-foot: #F2F2F7;
-  --neon-cyan: #0040DD; --neon-red: #D70015; --neon-pink: #D30F45;
-  --neon-violet: #8944AB; --neon-amber: #C93400; --neon-yellow: #B25000;
-  --neon-cyan-rgb: 0 64 221; --neon-red-rgb: 215 0 21; --neon-pink-rgb: 211 15 69;
-  --neon-violet-rgb: 137 68 171; --neon-amber-rgb: 201 52 0; --neon-yellow-rgb: 178 80 0;
-  --slot-green-rgb: 36 138 61; --slot-green5-rgb: 36 138 61; --slot-amber5-rgb: 201 52 0;
+  --neon-cyan: #005A9C; --neon-red: #D62828; --neon-pink: #C9184A;
+  --neon-violet: #5A189A; --neon-amber: #E85D04; --neon-yellow: #E09F3E;
+  --neon-cyan-rgb: 0 90 156; --neon-red-rgb: 214 40 40; --neon-pink-rgb: 201 24 74;
+  --neon-violet-rgb: 90 24 154; --neon-amber-rgb: 232 93 4; --neon-yellow-rgb: 224 159 62;
+  --slot-green-rgb: 27 127 92; --slot-green5-rgb: 27 127 92; --slot-amber5-rgb: 232 93 4;
 
   --bg-dark: #FBFBFD;
   --void-0: #FBFBFD; --void-1: #FBFBFD; --void-2: #FFFFFF; --surface: #FFFFFF;
   --void-0-rgb: 251 251 253; --void-1-rgb: 251 251 253; --void-2-rgb: 255 255 255; --surface-rgb: 255 255 255;
 
-  --fg-hi: #000000; --fg-mid: #3C3C43; --fg-dim: #6E6E73;
-  --fg-hi-rgb: 0 0 0; --fg-mid-rgb: 60 60 67; --fg-dim-rgb: 110 110 115;
+  --fg-hi: #111111; --fg-mid: #3C3C43; --fg-dim: #6E6E73;
+  --fg-hi-rgb: 17 17 17; --fg-mid-rgb: 60 60 67; --fg-dim-rgb: 110 110 115;
 
   /* inverted neutral scale (Apple grays): former bright text → dark; former dark panels → light */
   --z-50-rgb: 10 10 10; --z-100-rgb: 26 26 28; --z-200-rgb: 44 44 46;
   --z-300-rgb: 58 58 60; --z-400-rgb: 72 72 74; --z-500-rgb: 99 99 102;
-  --z-600-rgb: 110 110 115; --z-700-rgb: 209 209 214; --z-800-rgb: 226 226 231;
+  --z-600-rgb: 110 110 115; --z-700-rgb: 217 217 217; --z-800-rgb: 226 226 231;
   --z-900-rgb: 242 242 247; --z-950-rgb: 255 255 255;
 
-  --edge: rgba(0, 64, 221, 0.18);
+  --edge: rgba(0, 90, 156, 0.18);
   --on-accent: #FFFFFF;
   --scroll-track: #F2F2F7;
-  --scroll-thumb: #C7C7CC;
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%230040DD' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --scroll-thumb: #D9D9D9;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23005A9C' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
 /* ── SEPIA — vintage old-book parchment: warm bg, book-ink palette ── */
@@ -1110,4 +1110,12 @@ select option:checked {
   .ios-nozoom {
     font-size: 16px !important;
   }
+}
+
+/* Text selection follows the theme: accent background + the per-theme on-accent ink
+   (black on cyber's cyan, WHITE on Swiss's deep blue — the hardcoded selection:text-black
+   on <body> made light themes unreadable). */
+::selection {
+  background: rgb(var(--neon-cyan-rgb));
+  color: var(--on-accent);
 }

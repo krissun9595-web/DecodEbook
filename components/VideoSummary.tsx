@@ -323,7 +323,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
         <div
           ref={containerRef}
           onMouseMove={resetControlsTimeout}
-          className="relative w-full h-full flex flex-col bg-void-2 shadow-2xl transition-all duration-500 group overflow-hidden shrink-0"
+          className={`relative w-full h-full flex flex-col shadow-2xl transition-all duration-500 group overflow-hidden shrink-0 ${isFullScreen ? 'bg-black' : 'bg-void-2'}`}
         >
             <div className="flex-1 relative flex items-center justify-center overflow-hidden border-b border-zinc-900" onClick={() => videoUrl && togglePlay()}>
                 {!videoUrl && !isGenerating && creditTier && (
@@ -344,7 +344,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                 )}
 
                 {videoUrl && !isGenerating && (
-                    <>
+                    <div className="relative m-auto aspect-video max-h-full max-w-full w-full min-h-0">
                         <video 
                             key={videoUrl}
                             ref={videoRef}
@@ -356,14 +356,14 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                                 if(videoRef.current) videoRef.current.playbackRate = playbackRate;
                             }}
                             onPause={() => setIsPlaying(false)}
-                            className="w-full h-full object-contain pointer-events-none"
+                            className="h-full w-full object-cover pointer-events-none"
                             playsInline
                         />
                         <div className={`absolute top-3 left-3 z-30 flex gap-2 transition-opacity duration-500 ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}>
-                             <div className="bg-black/60 backdrop-blur-md px-2 py-0.5 border border-neon-cyan/30 rounded-sm text-[8px] font-mono text-neon-cyan uppercase tracking-widest">Live_Playback</div>
-                             <div className="bg-black/60 backdrop-blur-md px-2 py-0.5 border border-zinc-800 rounded-sm text-[8px] font-mono text-zinc-500 uppercase tracking-widest">{selectedResolution}</div>
+                             <div className="bg-void-1/70 backdrop-blur-md px-2 py-0.5 border border-neon-cyan/30 rounded-sm text-[8px] font-mono text-neon-cyan uppercase tracking-widest">Live_Playback</div>
+                             <div className="bg-void-1/70 backdrop-blur-md px-2 py-0.5 border border-zinc-700 rounded-sm text-[8px] font-mono text-fg-dim uppercase tracking-widest">{selectedResolution}</div>
                         </div>
-                    </>
+                    </div>
                 )}
             </div>
 
@@ -383,39 +383,39 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
 
                 <div className="flex items-center p-1 md:p-2 h-[42px] md:h-[50px] overflow-hidden min-w-0 gap-1">
                     <div className="flex-1 flex items-center gap-1 min-w-0">
-                        <NativeSelect value={playbackRate} onChange={(e) => { setPlaybackRate(Number(e.target.value)); if(videoRef.current) videoRef.current.playbackRate = Number(e.target.value); }} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase outline-none border border-zinc-800 rounded-sm px-1.5 py-1 w-[56px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s}x</option>)}</NativeSelect>
+                        <NativeSelect value={playbackRate} onChange={(e) => { setPlaybackRate(Number(e.target.value)); if(videoRef.current) videoRef.current.playbackRate = Number(e.target.value); }} className="md:hidden bg-void-1 text-[10px] text-neon-cyan font-mono uppercase text-center appearance-none outline-none border border-zinc-800 rounded-sm px-1 py-1 w-[44px] shrink-0">{SPEEDS.map(s => <option key={s} value={s}>{s.toFixed(2)}x</option>)}</NativeSelect>
                         <span className="md:hidden text-[8px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
                         <div className="hidden md:flex items-center gap-3 text-[10px] font-mono uppercase overflow-hidden">
                             {SPEEDS.map(s => (
                                 <button
                                     key={s}
                                     onClick={(e) => { e.stopPropagation(); setPlaybackRate(s); }}
-                                    className={`transition-colors font-mono font-bold ${playbackRate === s ? 'text-neon-cyan underline underline-offset-4' : 'text-zinc-600 hover:text-zinc-400'}`}
+                                    className={`transition-colors font-mono ${playbackRate === s ? 'text-neon-cyan font-bold underline underline-offset-4' : 'text-zinc-600 hover:text-zinc-400'}`}
                                 >
-                                    {s}x
+                                    {s.toFixed(2)}x
                                 </button>
                             ))}
                         </div>
                     </div>
 
                     <div className="flex items-center justify-center gap-2 md:gap-5 shrink-0">
-                        <button aria-label="Rewind 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime -= 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition active:scale-90"><RotateCcw size={14} /></button>
+                        <button aria-label="Rewind 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime -= 5; }} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full active:scale-90"><RotateCcw size={14} /></button>
                         <button aria-label={isPlaying ? "Pause" : "Play"} onClick={togglePlay} className={`w-7 h-7 md:w-8 md:h-8 !min-h-0 rounded-full flex items-center justify-center transition-all shrink-0 border-2 active:scale-95 ${isPlaying ? 'bg-transparent border-neon-cyan text-neon-cyan shadow-glow-cyan' : 'bg-neon-cyan border-neon-cyan text-[var(--on-accent)] shadow-glow-press hover:scale-105'}`}>
                             {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
                         </button>
-                        <button aria-label="Forward 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime += 5; }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition active:scale-90"><RotateCw size={14} /></button>
+                        <button aria-label="Forward 5 seconds" onClick={(e) => { e.stopPropagation(); if(videoRef.current) videoRef.current.currentTime += 5; }} className="p-1 md:p-1.5 !min-h-0 aspect-square text-zinc-500 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full active:scale-90"><RotateCw size={14} /></button>
                     </div>
 
                     <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                         <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
-                        <button aria-label={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
+                        <button aria-label={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                         </button>
-                        <a aria-label="Download video" href={videoUrl || '#'} download={`Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`} onClick={(e) => e.stopPropagation()} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
+                        <a aria-label="Download video" href={videoUrl || '#'} download={`Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`} onClick={(e) => e.stopPropagation()} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             <Download size={14} />
                         </a>
-                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const r = await fetch(videoUrl); const b = await r.blob(); const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; shareFile(b, fn, `${chapter.title} - ${selectedStyle}`); }} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
-                        <button aria-label={isFullScreen ? "Exit full screen" : "Enter full screen"} onClick={toggleFullScreen} className="p-1 md:p-0 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition shrink-0 active:scale-90">
+                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const r = await fetch(videoUrl); const b = await r.blob(); const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; shareFile(b, fn, `${chapter.title} - ${selectedStyle}`); }} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
+                        <button aria-label={isFullScreen ? "Exit full screen" : "Enter full screen"} onClick={toggleFullScreen} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             {isFullScreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                         </button>
                     </div>

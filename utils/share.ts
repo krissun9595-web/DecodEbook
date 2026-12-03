@@ -1,5 +1,6 @@
 
 import { trackShare } from './analytics';
+import { applyExportWatermark } from './exportGate';
 
 const BRAND_TEXT = 'Made with DecodEbook';
 const BRAND_URL = 'https://decodebook.app';
@@ -8,11 +9,13 @@ export type ShareAction = 'native' | 'copy' | 'download';
 
 export async function shareFile(blob: Blob, filename: string, title?: string): Promise<boolean> {
   try {
+    blob = await applyExportWatermark(blob, filename); // free tier: watermarked at the door
     const file = new File([blob], filename, { type: blob.type });
 
     const fileData: ShareData = {
       title: title || 'DecodEbook',
       text: `${BRAND_TEXT}\n${BRAND_URL}`,
+      url: BRAND_URL, // targets that support url+files render it as a tappable link
       files: [file],
     };
 

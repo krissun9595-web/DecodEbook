@@ -72,15 +72,15 @@ function useUnlockScroll() {
 const PRICING = [
   {
     id: 'free', name: 'Free', price: '$0', period: 'forever', blurb: 'For trying DecodEbook on your own.', icon: Zap, color: '#a1a1aa',
-    features: ['500 one-time credits', '200 MB cloud storage', 'Translation & AI chat', 'TTS & mind maps', 'No credit card required'],
+    features: ['500 one-time credits', '200 MB cloud storage', 'Exports with watermark', 'No credit card required'],
   },
   {
     id: 'plus', name: 'Plus', price: '$9.99', period: 'a month', blurb: 'For steady readers who want it all.', icon: Crown, color: '#00f3ff',
-    features: ['1,000 credits / month', '1 GB cloud storage', 'All AI features unlocked', 'Video & podcast generation', 'Buy Plus credit packs'],
+    features: ['1,000 credits / month', '1 GB cloud storage', 'Watermark-free exports', 'Buy Plus credit packs'],
   },
   {
     id: 'pro', name: 'Pro', price: '$29.99', period: 'a month', blurb: 'For daily readers and learners.', icon: Crown, color: '#00f3ff',
-    features: ['5,000 credits / month', '5 GB cloud storage', 'All AI features unlocked', 'Priority generation', 'Buy Pro credit packs at a better rate'],
+    features: ['5,000 credits / month', '5 GB cloud storage', 'Watermark-free exports', 'Buy Pro credit packs at a better rate'],
   },
 ];
 
@@ -3463,7 +3463,7 @@ function FExtraSections({ onEnterApp, scrollTo, lastIndex }: { onEnterApp: () =>
               <div className="relative">
                 <div className="flex h-7 items-center justify-between">
                   <h3 className="text-xl font-medium tracking-[-0.02em] text-white">{plan.name}</h3>
-                  {plan.id === 'pro' && (
+                  {plan.id === 'plus' && (
                     <span className="flex h-7 items-center gap-2 rounded-full bg-white/10 px-3 text-xs font-medium leading-none text-white backdrop-blur-sm">
                       <span className="size-1.5 rounded-full bg-neon-cyan" />Most popular
                     </span>

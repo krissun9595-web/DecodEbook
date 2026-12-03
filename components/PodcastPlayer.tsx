@@ -1,5 +1,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
+import { exportBlob, applyExportWatermark, confirmFreeExport } from '../utils/exportGate';
 import { NativeSelect } from './ui/NativeSelect';
 import { Play, Pause, RotateCcw, RotateCw, Mic2, Download, FileDown, Settings2, Activity, Radio, Globe, Square, Loader as LoaderIcon, AlertCircle, RefreshCw, Minimize2, Maximize2, Zap, Share2, Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
@@ -765,16 +766,10 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
     return () => { if (animationRef.current) cancelAnimationFrame(animationRef.current); };
   }, [isPlaying, segments, activeIndex, isPlayerMinimized]);
 
-  const downloadScript = () => {
+  const downloadScript = async () => {
     if (!script) return;
-    const blob = new Blob([script], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const fn = `Script-${selectedLanguage}-ch${chapter.id}-${titleCase(selectedTone, 20)}-${hosts.host1}&${hosts.host2}.txt`;
-    a.download = fn;
-    a.click();
-    URL.revokeObjectURL(url);
+    await exportBlob(new Blob([script], { type: 'text/plain' }), fn);
   };
 
   return (
@@ -866,8 +861,8 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
                    </div>
                    <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                        <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
-                       <button onClick={downloadScript} disabled={!script} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${script ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} title="Download Script"><FileDown size={14} /></button>
-                       <a href={audioSrc || '#'} download={`Podcast-${selectedLanguage}-ch${chapter.id}-${titleCase(selectedTone, 20)}-${hosts.host1}&${hosts.host2}.wav`} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-red hover:bg-zinc-900' : 'opacity-30'}`} onClick={(e) => !audioSrc && e.preventDefault()} title="Download Audio"><Download size={14} /></a>
+                       <button onClick={downloadScript} disabled={!script} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${script ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} title="Export"><FileDown size={14} /></button>
+                       <a href={audioSrc || '#'} download={`Podcast-${selectedLanguage}-ch${chapter.id}-${titleCase(selectedTone, 20)}-${hosts.host1}&${hosts.host2}.wav`} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-red hover:bg-zinc-900' : 'opacity-30'}`} onClick={async (e) => { e.preventDefault(); if (!audioSrc) return; const b = await fetch(audioSrc).then(r => r.blob()); await exportBlob(b, `Podcast-${selectedLanguage}-ch${chapter.id}-${titleCase(selectedTone, 20)}-${hosts.host1}&${hosts.host2}.wav`); }} title="Export"><Download size={14} /></a>
                        <button onClick={async () => { if (!audioSrc) return; const r = await fetch(audioSrc); const b = await r.blob(); const fn = `Podcast-${selectedLanguage}-ch${chapter.id}-${titleCase(selectedTone, 20)}-${hosts.host1}&${hosts.host2}.wav`; shareFile(b, fn, `${chapter.title} - ${selectedTone} Podcast`); }} disabled={!audioSrc} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} title="Share"><Share2 size={14} /></button>
                        <button onClick={() => {
                          const nextMinimized = !isPlayerMinimized;

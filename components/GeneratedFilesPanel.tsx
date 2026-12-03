@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { exportBlob, applyExportWatermark, confirmFreeExport } from './ui/../../utils/exportGate';
 import { NativeSelect } from './ui/NativeSelect';
 import { HardDrive, Headphones, Mic2, Film, Image as ImageIcon, Download, Trash2, AlertTriangle, FileText, Notebook as NotebookIcon, Map as MapIcon, FileDown, Save, Share2, Languages, File as FileIcon, Check, Minus, Archive, Cloud, RefreshCw, Database, CloudDownload, Filter, BookOpen, Folders } from 'lucide-react';
 import { CachedFileMetadata, LibraryItem } from '../types';
@@ -254,12 +255,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
     try {
       const blob = await getBlob(file);
       if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      await exportBlob(blob, file.filename);
     } catch (e) {
       console.error('Download failed:', e);
     }
@@ -335,7 +331,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
       onSelect: () => confirmDelete(file)
     };
     const share = { id: 'share', label: 'Share', icon: <Share2 size={16} />, onSelect: async () => { const b = await getBlob(file); if (b) shareFile(b, file.filename, file.filename); } };
-    const exportF = { id: 'export', label: 'Export', icon: <Save size={16} />, onSelect: () => handleDownload(file) };
+    const exportF = { id: 'export', label: 'Export', icon: <Download size={16} />, onSelect: () => handleDownload(file) };
     const onOther = onOtherSide(file.key); // synced to the other side → cyan icon, like the desktop row
     if (mode === 'cloud') {
       return [del, share, exportF, { id: 'download', label: 'Download', keepOpen: true, icon: busyIcon ? <RefreshCw size={16} className="animate-spin" /> : <CloudDownload size={16} className={onOther ? 'text-neon-cyan' : ''} />, onSelect: () => downloadOne(file) }];
@@ -371,10 +367,11 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
     if (selectedFiles.length === 0 || busy) return;
     setSaving(true);
     try {
+      if (!(await confirmFreeExport())) { setSaving(false); return; }
       const zip = new JSZip();
       for (const file of selectedFiles) {
         const blob = await getBlob(file);
-        if (blob) zip.file(file.filename, blob);
+        if (blob) zip.file(file.filename, await applyExportWatermark(blob, file.filename));
       }
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
@@ -708,9 +705,9 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
                   <button
                     onClick={() => handleDownload(file)}
                     className="p-1.5 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan hover:bg-zinc-900 rounded-sm transition-all"
-                    title="Export to your file system"
+                    title="Export"
                   >
-                    <Save size={14} />
+                    <Download size={14} />
                   </button>
                   <button
                     onClick={async () => { const blob = await getBlob(file); if (blob) shareFile(blob, file.filename, file.filename); }}
@@ -763,9 +760,9 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
           onClick={handleSaveSelected}
           disabled={!showBatch || busy}
           className="btn-action btn-go disabled:opacity-40"
-          title="Export the checked files to your device's file system, to open in native players / readers"
+          title="Export"
         >
-          {saving ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />} EXPORT
+          {saving ? <RefreshCw size={13} className="animate-spin" /> : <Download size={13} />} EXPORT
         </button>
         <button
           onClick={handleDeleteSelected}
@@ -779,7 +776,7 @@ export const GeneratedFilesPanel: React.FC<Props> = ({ library }) => {
 
       {/* Over-quota notice — shown when a sync selection would exceed the 1 GB storage limit. */}
       {limitNotice && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-fade-in" onClick={() => setLimitNotice(false)}>
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 backdrop-blur-md animate-fade-in" onClick={() => setLimitNotice(false)}>
           <div className="max-w-xs mx-4 bg-void-1 border border-neon-red/40 rounded-lg p-5 text-center shadow-2xl" onClick={e => e.stopPropagation()}>
             <div className="flex justify-center mb-3 text-neon-red"><AlertTriangle size={28} /></div>
             <p className="text-sm text-zinc-200 font-mono mb-1">Storage limit reached</p>

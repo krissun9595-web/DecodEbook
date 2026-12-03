@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Zap, Crown, Key as KeyIcon, ExternalLink, Loader2, BarChart3, Shield, Github, Mail, Eye, EyeOff, LogIn, UserPlus, LogOut, RefreshCw, Package, Gift, Share2, Copy, Check, Facebook, Linkedin, Instagram, Wallet, Trash2 } from 'lucide-react';
+import { Pencil, Zap, Crown, Key as KeyIcon, ExternalLink, Loader2, BarChart3, Shield, Github, Mail, Eye, EyeOff, LogIn, UserPlus, LogOut, RefreshCw, Package, Gift, Share2, Copy, Check, Facebook, Linkedin, Instagram, Wallet, Trash2 } from 'lucide-react';
 import { CloseButton } from './ui/CloseButton';
 import { Privacy, Pro } from './ui/glyphs';
 import { UserTier, TIER_CREDITS, CREDIT_COSTS, fetchUserTier, createCheckoutSession, createPackCheckout, openCustomerPortal, switchSubscription } from '../services/stripe';
@@ -10,7 +10,7 @@ import { StatusMessage } from './ui/StatusMessage';
 import { InfoTooltip, InfoSection } from './ui/InfoTooltip';
 import {
   signIn, signUp, signInWithOAuth, signOut, resetPassword, deleteAccount,
-  isSupabaseConfigured, linkProvider, unlinkProvider, getIdentities
+  isSupabaseConfigured, linkProvider, unlinkProvider, getIdentities, getSupabase
 } from '../services/supabase';
 import { getReferralCode, getShareUrl, shareOnTwitter, shareOnFacebook, shareOnLinkedIn, shareOnInstagram } from '../services/referral';
 import type { User } from '@supabase/supabase-js';
@@ -35,11 +35,11 @@ const TIER_DISPLAY: Record<string, { label: string; color: string; border: strin
 
 const PLANS = [
   { id: 'free' as const, name: 'Free', price: '$0', period: '', icon: Zap, color: 'zinc-400', accentBorder: 'border-zinc-700',
-    features: ['500 credits', '200 MB cloud storage', 'No video generation'] },
+    features: ['500 one-time credits', '200 MB cloud storage', 'Exports with watermark', 'No credit card required'] },
   { id: 'plus' as const, name: 'Plus', price: '$9.99', period: '/month', icon: Crown, color: 'neon-cyan', accentBorder: 'border-neon-cyan/40',
-    features: ['1,000 credits/month', '1 GB cloud storage', 'All AI features unlocked', 'Buy Plus credit packs'] },
+    features: ['1,000 credits/month', '1 GB cloud storage', 'Watermark-free exports', 'Buy Plus credit packs'] },
   { id: 'pro' as const, name: 'Pro', price: '$29.99', period: '/month', icon: Pro, color: 'neon-cyan', accentBorder: 'border-neon-cyan/40',
-    features: ['5,000 credits/month', '5 GB cloud storage', 'All AI features unlocked', 'Buy Pro credit packs (better rate)'] },
+    features: ['5,000 credits/month', '5 GB cloud storage', 'Watermark-free exports', 'Buy Pro credit packs (better rate)'] },
 ];
 
 // Credit packs are TIER-GATED (worker enforces): a Plus subscriber buys Plus packs, a Pro subscriber Pro packs.
@@ -301,6 +301,30 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
   const proPlan = PLANS.find(p => p.id === 'pro')!;      // Plus→Pro upgrade card (locked to Pro)
   const meta: any = user?.user_metadata || {};
   const accountName = user ? (meta.full_name || meta.name || meta.user_name || meta.preferred_username || user.email?.split('@')[0] || 'User') : '';
+  // Inline display-name edit — same pattern as the chat-history rename (borderless in-place
+  // input, Enter/blur commits, Esc cancels). Saves to auth user_metadata.full_name; the
+  // USER_UPDATED auth event propagates the fresh user object app-wide.
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [nameOverride, setNameOverride] = useState<string | null>(null);
+  const shownName = nameOverride ?? accountName;
+  const nameCommitGuard = useRef(false); // Enter triggers blur on unmount — commit exactly once
+  const commitName = async (cancel = false) => {
+    if (nameCommitGuard.current) return;
+    nameCommitGuard.current = true;
+    setEditingName(false);
+    const t = nameDraft.trim();
+    if (cancel || !t || t === shownName) return;
+    setNameOverride(t); // optimistic
+    const client = getSupabase();
+    if (!client) { setNameOverride(null); setError('Name not saved: auth unavailable'); return; }
+    // supabase-js resolves with {error} instead of throwing — surface it (silent failure looked
+    // "saved" until reload). refreshSession persists the new metadata into the stored JWT claims.
+    const { error: e } = await client.auth.updateUser({ data: { full_name: t } });
+    console.log('[name-edit] updateUser error =', e?.message || null);
+    if (e) { setNameOverride(null); setError(`Name not saved: ${e.message}`); return; }
+    try { const { error: re } = await client.auth.refreshSession(); console.log('[name-edit] refreshSession error =', re?.message || null); } catch {}
+  };
   const monthlyCredits = TIER_CREDITS[currentTier] || 100;
   const creditPct = monthlyCredits === Infinity ? 0 : Math.min(((tierInfo?.credits_used || 0) / monthlyCredits) * 100, 100);
   // Theme-colored progress: red ≥95%, amber ≥60%, else cyan.
@@ -402,7 +426,26 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                       <span className="text-lg font-bold text-fg-hi">{monthlyCredits === Infinity ? '∞' : monthlyCredits.toLocaleString()}</span>
                       <span className="text-zinc-500 text-xs ml-0.5">{currentTier === 'free' ? 'Free credits' : 'credits'}</span>
                     </div>
-                    <p className="text-xs text-neon-cyan font-mono font-bold truncate pr-28">{accountName}</p>
+                    {editingName ? (
+                      <input
+                        autoFocus
+                        value={nameDraft}
+                        onChange={(e) => setNameDraft(e.target.value)}
+                        onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') commitName(); else if (e.key === 'Escape') commitName(true); }}
+                        onBlur={() => commitName()}
+                        className="block ios-nozoom w-full min-w-0 h-5 p-0 pr-28 bg-transparent border-0 outline-none focus:outline-none focus:ring-0 text-xs text-neon-cyan font-mono font-bold"
+                      />
+                    ) : (
+                      <p className="text-xs text-neon-cyan font-mono font-bold truncate pr-28 flex items-center gap-1.5 h-5">
+                        <span className="truncate">{shownName}</span>
+                        <button
+                          onClick={() => { nameCommitGuard.current = false; setNameDraft(shownName); setEditingName(true); }}
+                          title="Edit name"
+                          className="h-4 w-4 p-0 flex items-center justify-center !min-h-0 shrink-0 text-zinc-500 hover:text-neon-cyan transition-colors"
+                        ><Pencil size={11} /></button>
+                      </p>
+                    )}
+                    {error && <div className="py-1"><StatusMessage variant="error" title={error} inline /></div>}
                     {/* Email + ID. Each line never wraps/truncates — the font shrinks to fit if needed.
                         Mobile: two lines (Email, then ID). Desktop: both on ONE line. */}
                     <div className="sm:hidden mt-2 text-zinc-500 font-mono space-y-0.5">

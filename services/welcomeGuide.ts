@@ -14,7 +14,7 @@ import { LibraryItem, Chapter } from '../types';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const GUIDE_BOOK_ID = 'builtin-welcome-guide';
-export const GUIDE_VERSION = 2;
+export const GUIDE_VERSION = 3;
 
 const T = (s: TemplateStringsArray) => s[0].trim() + '\n';
 
@@ -69,7 +69,7 @@ const CH8 = T`
 
 Everything you generate — audio, scripts, images, videos, mind maps — is yours. GEN_FILES lists them all, filterable by book and type, with one-click download, cloud sync across devices, and batch export.
 
-New accounts start with 500 free credits — a one-time grant, enough to decode your first chapters with full AI support. Translation and definitions are light on credits; podcasts, images, and videos cost more. Your balance and history live in MY_ACCOUNT. Plus adds 1,000 credits every month, and Pro 5,000 — both with premium model quality, more cloud space, and one-time credit packs you can buy anytime.
+New accounts start with 500 free credits — a one-time grant, enough to decode your first chapters with full AI support. Translation and definitions are light on credits; podcasts, images, and videos cost more. Your balance and history live in MY_ACCOUNT. Plus adds 1,000 credits every month, and Pro 5,000 — with more cloud space and one-time credit packs you can buy anytime. Core and Ultra quality modes are available to everyone — credits are the only meter.
 `;
 
 const CH9 = T`

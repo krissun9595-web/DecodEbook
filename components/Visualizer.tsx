@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { exportBlob, applyExportWatermark, confirmFreeExport } from '../utils/exportGate';
 import { NativeSelect } from './ui/NativeSelect';
 import { Lightbulb, Image as ImageIcon, Download, RefreshCw, Settings2, Hexagon, Globe, Archive, PlayCircle, Play, Square, Sparkles, Maximize, ChevronLeft, ChevronRight, Copy, Share2 } from 'lucide-react';
 import { genButton } from '../utils/genButton';
@@ -48,6 +49,24 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
   // on after a tap and never clears (covering the image), so drive it by tap instead.
   const touch = useRef(isTouch()).current;
   const [showImgActions, setShowImgActions] = useState(false);
+  // Per-image luminance of the TOP band (where term/definition overlay sits): dark art → light
+  // text, light art → dark text. Sampled once per image; theme plays no part (text is ON the image).
+  const [overlayDark, setOverlayDark] = useState<Record<string, boolean>>({});
+  const sampleOverlayTone = (term: string, el: HTMLImageElement) => {
+    try {
+      const c = document.createElement('canvas');
+      const w = 64, h = 24;
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(el, 0, 0, el.naturalWidth, el.naturalHeight * 0.3, 0, 0, w, h);
+      const d = ctx.getImageData(0, 0, w, h).data;
+      let lum = 0;
+      for (let i = 0; i < d.length; i += 4) lum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      lum /= d.length / 4;
+      setOverlayDark(prev => ({ ...prev, [term]: lum < 140 }));
+    } catch {}
+  };
   // New concept → start with the image uncovered.
   useEffect(() => { setShowImgActions(false); }, [currentIndex]);
   useEffect(() => { try { localStorage.setItem('visualizer_style', selectedStyle); } catch {} }, [selectedStyle]);
@@ -323,7 +342,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                             </div>
                             {/* Definition */}
                             <div className="max-w-[90%] text-center p-2">
-                                <p className="text-xs text-zinc-100 leading-relaxed content-font drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] font-medium">
+                                <p className={`text-xs leading-relaxed content-font font-medium ${overlayDark[currentConcept.term] === false ? 'text-black drop-shadow-[0_1px_4px_rgba(255,255,255,0.8)]' : 'text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]'}`}>
                                     {currentConcept.definition}
                                 </p>
                             </div>
@@ -333,7 +352,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                         <button
                             aria-label="Previous concept"
                             onClick={handlePrev}
-                            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
+                            className="absolute left-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-md text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
                         >
                             <ChevronLeft size={24} className="group-hover/btn:-translate-x-0.5 transition-transform" />
                         </button>
@@ -341,20 +360,20 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
                         <button
                             aria-label="Next concept"
                             onClick={handleNext}
-                            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-sm text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
+                            className="absolute right-4 top-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-zinc-800 bg-void-1/70 backdrop-blur-md text-zinc-500 hover:text-neon-cyan hover:border-neon-cyan flex items-center justify-center transition-all z-40 shadow-[0_0_20px_rgba(0,0,0,0.5)] group/btn hover:scale-110"
                         >
                             <ChevronRight size={24} className="group-hover/btn:translate-x-0.5 transition-transform" />
                         </button>
 
                         {images[currentConcept.term] ? (
                             <>
-                            <img src={images[currentConcept.term]} alt={currentConcept.term} onClick={() => touch && setShowImgActions(s => !s)} className={`w-full h-full object-contain animate-fade-in ${touch ? 'cursor-pointer' : ''}`} />
+                            <img src={images[currentConcept.term]} alt={currentConcept.term} crossOrigin="anonymous" onLoad={(e) => sampleOverlayTone(currentConcept.term, e.currentTarget)} onClick={() => touch && setShowImgActions(s => !s)} className={`w-full h-full object-contain animate-fade-in ${touch ? 'cursor-pointer' : ''}`} />
                             <div
                                 onClick={() => touch && setShowImgActions(false)}
-                                className={`absolute inset-0 bg-black/70 transition-all duration-300 flex items-center justify-center gap-3 backdrop-blur-sm z-20 ${touch ? (showImgActions ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none') : 'opacity-0 group-hover/image:opacity-100 pointer-events-none'}`}
+                                className={`absolute inset-0 bg-black/70 transition-all duration-300 flex items-center justify-center gap-3 backdrop-blur-md z-20 ${touch ? (showImgActions ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none') : 'opacity-0 group-hover/image:opacity-100 pointer-events-none'}`}
                             >
                                 <div className="pointer-events-auto flex gap-3" onClick={e => e.stopPropagation()}>
-                                    <a href={images[currentConcept.term]} download={`Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Download"><Download size={20} /></a>
+                                    <a href={images[currentConcept.term]} download={`Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Export" onClick={async (e) => { e.preventDefault(); const b = await fetch(images[currentConcept.term]).then(r => r.blob()); await exportBlob(b, `Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`); }}><Download size={20} /></a>
                                     <button onClick={async () => { const r = await fetch(images[currentConcept.term]); const b = await r.blob(); const fn = `Concept-ch${chapter.id}-${titleCase(currentConcept.term)}.png`; shareFile(b, fn, `${chapter.title} - ${currentConcept.term}`); }} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Share"><Share2 size={20} /></button>
                                     <button onClick={handleCopyPrompt} className="p-3 bg-zinc-900 text-neon-cyan rounded-sm hover:bg-neon-cyan hover:text-black transition-all border border-neon-cyan/30" title="Copy Prompt"><Copy size={20} /></button>
                                     <button onClick={() => handleGenerateImage(currentConcept, true)} className="p-3 bg-zinc-900 text-neon-red rounded-sm hover:bg-neon-red hover:text-white transition-all border border-neon-red/30" title="Regenerate"><RefreshCw size={20} /></button>

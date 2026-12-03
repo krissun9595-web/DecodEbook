@@ -7634,6 +7634,7 @@ const App: React.FC = () => {
                 bookTitle={activeBook?.title}
                 bookId={activeBookId || undefined}
                 chapterOrder={activeBook?.chapters.map(c => c.title)}
+                userName={(currentUser?.user_metadata as any)?.full_name || (currentUser?.user_metadata as any)?.name || currentUser?.email?.split('@')[0]}
             />
         );
     }

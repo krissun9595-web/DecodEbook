@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { exportBlob, applyExportWatermark, confirmFreeExport } from '../utils/exportGate';
 import { NativeSelect } from './ui/NativeSelect';
 import { Play, Pause, ChevronLeft, ChevronRight, Eye, Headphones, Download, RotateCcw, RotateCw, Columns, Globe, Settings2, Square, RefreshCw, Volume2, Minimize2, Maximize2, Activity, Share2, Copy, Languages } from 'lucide-react';
 import { Sparkles } from 'lucide-react';
@@ -386,7 +387,7 @@ const INK_LINE_COLORS: Record<ThemeColor, string> = {
 // glow reads as smear on white/sepia — bold carries the emphasis instead).
 const THEME_SLOT_HEX: Record<string, Record<ThemeColor, string>> = {
   cyber: HIGHLIGHT_TEXT_COLORS,
-  paper: { indigo: '#0040DD', emerald: '#248A3D', rose: '#D70015', amber: '#C93400', violet: '#8944AB', pink: '#D30F45', yellow: '#B25000' },
+  paper: { indigo: '#005A9C', emerald: '#1B7F5C', rose: '#D62828', amber: '#E85D04', violet: '#5A189A', pink: '#C9184A', yellow: '#E09F3E' }, // Swiss set — keep in sync with index.css [data-theme='paper']
   sepia: { indigo: '#1D4E5F', emerald: '#556B2F', rose: '#8C2F39', amber: '#A0522D', violet: '#5E3A60', pink: '#A14D5A', yellow: '#8A6D1F' },
   midnight: { indigo: '#38BDF8', emerald: '#34D399', rose: '#FB7185', amber: '#FBBF24', violet: '#A78BFA', pink: '#F472B6', yellow: '#FDE047' },
 };
@@ -411,7 +412,7 @@ const LIGHT_LINK_STYLES: Record<ThemeColor, string> = {
   pink: 'text-neon-pink underline decoration-neon-pink/70 underline-offset-4 hover:text-black',
   yellow: 'text-neon-yellow underline decoration-neon-yellow/70 underline-offset-4 hover:text-black',
 };
-const slotHexFor = (s: AppSettings): string =>
+export const slotHexFor = (s: AppSettings): string =>
   (THEME_SLOT_HEX[s.theme || 'cyber'] || HIGHLIGHT_TEXT_COLORS)[s.highlightColor];
 const hlStylesFor = (s: AppSettings): string =>
   (LIGHT_THEMES.has(s.theme || 'cyber') ? LIGHT_HIGHLIGHT_STYLES : HIGHLIGHT_STYLES)[s.highlightColor];
@@ -5243,7 +5244,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
               </div>
               <div className="flex-1 flex items-center justify-end gap-0.5 md:gap-2 min-w-0">
                   <span className="hidden md:inline text-[10px] font-mono text-zinc-600 shrink-0">{formatTime(currentTime)}/{formatTime(duration)}</span>
-                  <a aria-label="Download audio" href={audioSrc || '#'} download={`Voice-${audioLanguage}-${chapterFileLabel(chapter, allChapters)}-pg${currentPage + 1}-${selectedVoice.toUpperCase()}.wav`} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} onClick={(e) => !audioSrc && e.preventDefault()}><Download size={14} /></a>
+                  <a aria-label="Export audio" title="Export" href={audioSrc || '#'} download={`Voice-${audioLanguage}-${chapterFileLabel(chapter, allChapters)}-pg${currentPage + 1}-${selectedVoice.toUpperCase()}.wav`} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} onClick={async (e) => { e.preventDefault(); if (!audioSrc) return; const b = await fetch(audioSrc).then(r => r.blob()); await exportBlob(b, `Voice-${audioLanguage}-${chapterFileLabel(chapter, allChapters)}-pg${currentPage + 1}-${selectedVoice.toUpperCase()}.wav`); }}><Download size={14} /></a>
                   <button onClick={async () => { if (!audioSrc) return; const r = await fetch(audioSrc); const b = await r.blob(); const fn = `Voice-${audioLanguage}-${chapterFileLabel(chapter, allChapters)}-pg${currentPage + 1}-${selectedVoice.toUpperCase()}.wav`; shareFile(b, fn, `${chapter.title} - Page ${currentPage + 1}`); }} disabled={!audioSrc} className={`p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 transition rounded-full shrink-0 active:scale-90 ${audioSrc ? 'hover:text-neon-cyan hover:bg-zinc-900' : 'opacity-30'}`} title="Share"><Share2 size={14} /></button>
                   <button aria-label="Minimize or maximize player" onClick={() => {
                     const nextMinimized = !isModuleMinimized;

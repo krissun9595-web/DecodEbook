@@ -23,6 +23,7 @@ EPUB, PDF, TXT, MD, HTML — up to 50 MB per file. Works in any modern desktop o
 - **Plus**: $9.99/month — 1,000 credits/month, 1 GB cloud space.
 - **Pro**: $29.99/month — 5,000 credits/month, 5 GB cloud space.
 - One-time credit packs are available on paid tiers and never expire. Reading, re-opening saved results, and cached playback never consume credits.
+- Free-tier exports carry a small DecodEbook watermark; Plus and Pro export clean files.
 
 ## Privacy
 
