@@ -429,6 +429,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                     {editingName ? (
                       <input
                         autoFocus
+                        maxLength={30}
                         value={nameDraft}
                         onChange={(e) => setNameDraft(e.target.value)}
                         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') commitName(); else if (e.key === 'Escape') commitName(true); }}

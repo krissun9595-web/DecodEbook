@@ -569,8 +569,7 @@ const App: React.FC = () => {
       videoModel: 'veo-3.1-fast-generate-preview'
     };
     // Load the saved language SYNCHRONOUSLY so `settings.targetLanguage` starts at the user's value
-    // (not the default). This is the only reliable way to stop the language-change effect from seeing
-    // a default→saved "change" on load and firing batchGetDefinitions (the phantom Definition charge).
+    // (not the default) — avoids a flash of the default language before hydration.
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('app_settings') : null;
       if (saved) {
@@ -690,10 +689,6 @@ const App: React.FC = () => {
           installGlobalErrorCapture();
           loadUserSettings(session.user.id).then(remote => {
             if (remote) {
-              // Loading the saved language is HYDRATION, not a user language change — sync the
-              // ref so the language-change effect below doesn't fire batchGetDefinitions (a
-              // phantom "Definition" charge) when the remote language differs from the default.
-              if (remote.target_language) prevLanguageRef.current = remote.target_language;
               setSettings(prev => ({
                 ...prev,
                 targetLanguage: remote.target_language || prev.targetLanguage,
@@ -961,23 +956,31 @@ const App: React.FC = () => {
     saveReadingPosition(userId, bookId, chapterId).catch(() => {});
   }, 500)).current;
 
-  const prevLanguageRef = useRef(settings.targetLanguage);
+  // Definitions are PINNED to the language they were defined in. The old effect here re-defined
+  // the ENTIRE notebook on every language change — one stray change (the 2026-12 Korean incident)
+  // silently rewrote all history AND charged a Definition batch. Removed by design (user-approved).
+  // One-shot console repair for that incident: __redefineAllDefinitions('Chinese (Simplified)')
+  // re-defines every item that HAS a definition, chunked to keep each LLM response reliable.
+  const notebookRef = useRef(notebook);
+  notebookRef.current = notebook;
   useEffect(() => {
-      if (prevLanguageRef.current === settings.targetLanguage) return;
-      prevLanguageRef.current = settings.targetLanguage;
-      const itemsWithDefs = notebook.filter(i => i.definition);
-      if (itemsWithDefs.length === 0) return;
-      const batch = itemsWithDefs.map(i => ({ id: i.id, text: i.text }));
-      batchGetDefinitions(batch, settings.targetLanguage)
-          .then(updates => {
-              if (Object.keys(updates).length > 0) handleBatchUpdateDefinitions(updates);
-          })
-          .catch(err => console.error('Definition re-fetch failed:', err));
-  }, [settings.targetLanguage]);
+    (window as any).__redefineAllDefinitions = async (language: string) => {
+      const items = notebookRef.current.filter(i => i.definition);
+      if (!items.length) { console.warn('[redefine] nothing to do'); return 0; }
+      console.warn(`[redefine] ${items.length} items → ${language}`);
+      let doneCount = 0;
+      for (let i = 0; i < items.length; i += 40) {
+        const chunk = items.slice(i, i + 40).map(it => ({ id: it.id, text: it.text }));
+        const updates = await batchGetDefinitions(chunk, language);
+        handleBatchUpdateDefinitions(updates);
+        doneCount += Object.keys(updates).length;
+        console.warn(`[redefine] ${doneCount}/${items.length}`);
+      }
+      return doneCount;
+    };
+  }, []);
 
   // Per-book target-language memory: switching books recalls the language last chosen FOR that book.
-  // prevLanguageRef is pre-synced so the definition re-fetch effect above sees no "change" (else the
-  // auto-recall would fire a charged batchGetDefinitions — the phantom-Definition-charge trap).
   const readBookLangs = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem('book_target_langs_v2') || '{}'); } catch { return {}; } };
   const activeBookIdRef = useRef(activeBookId);
   activeBookIdRef.current = activeBookId;
@@ -985,7 +988,6 @@ const App: React.FC = () => {
     if (!activeBookId) return;
     const lang = readBookLangs()[activeBookId];
     if (lang && lang !== settings.targetLanguage) {
-      prevLanguageRef.current = lang;
       setSettings(prev => ({ ...prev, targetLanguage: lang }));
     } else if (!lang) {
       // No record yet: infer this book's language from its persisted translation caches (cache keys
@@ -1003,7 +1005,10 @@ const App: React.FC = () => {
             const seg = (f.key.split(':').pop() || '').trim();
             if (/^[A-Z][A-Za-z]+(?: \([A-Za-z ]+\))?$/.test(seg)) counts[seg] = (counts[seg] || 0) + 1;
           }
-          inferred = (Object.entries(counts).sort((x, y) => y[1] - x[1])[0] || [''])[0];
+          // >=2 files of the same language required — a single stray cache (one accidental
+          // translation months ago) must not flip a whole book's language.
+          const top = Object.entries(counts).sort((x, y) => y[1] - x[1])[0];
+          inferred = top && top[1] >= 2 ? top[0] : '';
         } catch {}
         try {
           const m = readBookLangs();
@@ -1011,7 +1016,6 @@ const App: React.FC = () => {
           m[bid] = inferred || cur;
           localStorage.setItem('book_target_langs_v2', JSON.stringify(m));
           if (inferred && inferred !== cur && activeBookIdRef.current === bid) {
-            prevLanguageRef.current = inferred;
             setSettings(prev => ({ ...prev, targetLanguage: inferred }));
           }
         } catch {}

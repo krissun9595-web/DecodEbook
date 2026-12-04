@@ -1,4 +1,5 @@
 
+import { slotHexFor } from './AudioBook';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { NativeSelect } from './ui/NativeSelect';
 import { NotebookItem, AppSettings, Chapter, MindMapNode } from '../types';
@@ -279,45 +280,73 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       // (the dictionary-style "word:" label) is stripped; the quote above already IS the original.
       const defText = (() => {
         if (!item.definition) return '';
+        // Define saves a bilingual block: "Original:\n<src def>\n\n<Language>:\n<translated def>"
+        // (GlobalContextLayer combinedDef). The card shows ONLY the translation — the quote above
+        // already is the original. Fall back: Original-section content, then a legacy "word:" strip.
+        let best = '', orig = '';
+        for (const part of item.definition.split(/\n{2,}/)) {
+          const m = part.match(/^([A-Z][A-Za-z() -]{0,30}):\s*\n?([\s\S]*)$/);
+          if (!m) continue;
+          if (/^original$/i.test(m[1])) orig = m[2].trim();
+          else if (!best) best = m[2].trim();
+        }
+        if (best) return best;
+        if (orig) return orig;
         const esc = item.text.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return item.definition.replace(new RegExp(`^\\s*(?:${esc})\\s*[:：—–-]*\\s*`, 'i'), '').trim();
       })();
+      // Export casing by item type: words shout (UPPERCASE), phrases get a leading capital,
+      // sentences stay exactly as highlighted.
+      const quoteText = item.type === 'word' ? item.text.toUpperCase()
+        : item.type === 'phrase' ? item.text.charAt(0).toUpperCase() + item.text.slice(1)
+        : item.text;
       const BODY_BUDGET = H * 0.5;
-      let fontSize = 40;
+      // Poster sizing (option A): short content earns LARGE type — the cap scales by item type
+      // and the 50% budget (unchanged) shrinks it back down for long content. Words must stay
+      // on ONE line at their size.
+      let fontSize = item.type === 'word' ? 96 : item.type === 'phrase' ? 84 : 72;
       let lineHeight = fontSize * 1.5;
-      let annSize = fontSize - 8;
+      let annSize = Math.round(fontSize * 0.8);
       let annLead = Math.round(annSize * 1.5);
-      let defSize = fontSize - 10;
+      let defSize = Math.round(fontSize * 0.7);
       let defLead = Math.round(defSize * 1.5);
       let lines: string[] = [];
       let commentLines: string[] = [];
       let defLines: string[] = [];
+      let inputIndent = 0;
       // gap = the empty line between blocks (full line, or half when space is tight)
-      const bodyH = (gap: number) => fontSize * 2 + lines.length * lineHeight
+      const bodyH = (gap: number) => lines.length * lineHeight
         + (defLines.length ? gap + defLines.length * defLead : 0)
-        + (commentLines.length ? gap + commentLines.length * annLead : 0);
+        + (commentLines.length ? gap + annSize * 3 + commentLines.length * annLead : 0);
       do {
         lineHeight = fontSize * 1.5;
-        annSize = Math.max(12, fontSize - 8);   // user input: 4 sizes below the quote
+        annSize = Math.max(12, Math.round(fontSize * 0.8));  // RATIO model: stays 80% of the quote at every size
         annLead = Math.round(annSize * 1.5);
-        defSize = Math.max(11, fontSize - 10);  // definition: 5 sizes below the quote
+        defSize = Math.max(10, Math.round(fontSize * 0.7));   // 70% of the quote
         defLead = Math.round(defSize * 1.5);
-        lines = wrapLines(item.text, `${fontSize}px ${mainFont}`);
-        defLines = defText ? wrapLines(defText, `${defSize}px ${mainFont}`) : [];
-        commentLines = item.comment ? wrapLines(item.comment, `italic ${annSize}px ${mainFont}`) : [];
-        if (bodyH(lineHeight) <= BODY_BUDGET || fontSize <= 16) break;
+        lines = wrapLines(quoteText, `${fontSize}px ${mainFont}`);
+        defLines = defText ? wrapLines(defText, `italic ${defSize}px ${mainFont}`) : [];
+        ctx.font = `italic bold ${annSize * 2}px ${mainFont}`;
+        const mm = ctx.measureText('"');
+        inputIndent = Math.ceil(((mm.actualBoundingBoxLeft ?? 0) + (mm.actualBoundingBoxRight ?? mm.width)) || mm.width); // measured INK width
+        commentLines = item.comment ? wrapLines(item.comment, `italic ${annSize}px ${mainFont}`, contentWidth - 2 * inputIndent) : [];
+        if ((bodyH(lineHeight) <= BODY_BUDGET && (item.type !== 'word' || lines.length === 1)) || fontSize <= 16) break;
         fontSize -= 2;
       } while (fontSize > 16);
       const gapExtra = bodyH(lineHeight) <= BODY_BUDGET ? lineHeight : Math.round(lineHeight / 2);
-      ctx.font = `${fontSize}px ${mainFont}`;
-      lines = clampLines(lines, Math.max(3, Math.floor((BODY_BUDGET * 0.6) / lineHeight)));
-      if (defLines.length) {
-        ctx.font = `${defSize}px ${mainFont}`;
-        defLines = clampLines(defLines, Math.max(3, Math.floor((BODY_BUDGET * 0.5) / defLead)));
-      }
-      if (commentLines.length) {
-        ctx.font = `italic ${annSize}px ${mainFont}`;
-        commentLines = clampLines(commentLines, Math.max(2, Math.floor((BODY_BUDGET * 0.4) / annLead)));
+      // JOINT budget: the three blocks together may NEVER exceed BODY_BUDGET. At the font floor,
+      // lines are trimmed one at a time from whichever block is furthest above its minimum
+      // (quote>=3 / definition>=3 / input>=2 lines), so the watermark zone is guaranteed.
+      {
+        const trim = (arr: string[], font: string) => { ctx.font = font; return clampLines(arr, arr.length - 1); };
+        let guard = 200;
+        while (bodyH(gapExtra) > BODY_BUDGET && guard-- > 0) {
+          const overQ = lines.length - 3, overD = defLines.length - 3, overC = commentLines.length - 2;
+          if (overD >= overC && overD >= overQ && overD > 0) defLines = trim(defLines, `italic ${defSize}px ${mainFont}`);
+          else if (overC >= overQ && overC > 0) commentLines = trim(commentLines, `italic ${annSize}px ${mainFont}`);
+          else if (overQ > 0) lines = trim(lines, `${fontSize}px ${mainFont}`);
+          else break;
+        }
       }
 
       // --- Pass 2: draw ---
@@ -385,15 +414,38 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       //    underline, user input one size smaller italic accent) centered; signature+date
       //    (another size down, italic accent, right-aligned) mirror the title's top distance.
       const accent = themeHex('--neon-cyan', '#00f3ff');
+      // Personal hue — title/author, both quote marks and the name watermark follow the reader's
+      // highlight-slot colour. When the hue sits close to the card background (mustard on white),
+      // the translucent elements get an alpha boost so they stay legible.
+      const hue = (() => { const h = slotHexFor(settings); return /^#[0-9a-fA-F]{6}$/.test(h) ? h : '#fbbf24'; })();
+      const lumOf = (hex: string) => {
+        const n = parseInt(hex.slice(1), 16);
+        const f = (c: number) => { const x = c / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f((n >> 16) & 255) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255);
+      };
+      const bgRaw = themeHex('--void-1', '#050505');
+      const bgLum = /^#[0-9a-fA-F]{6}$/.test(bgRaw) ? lumOf(bgRaw) : 0;
+      const hueLum = lumOf(hue);
+      const hueContrast = (Math.max(hueLum, bgLum) + 0.05) / (Math.min(hueLum, bgLum) + 0.05);
+      const alphaBoost = hueContrast < 3 ? 1.6 : 1;
+      const markAlpha = Math.min(1, 0.5 * alphaBoost);
       const topRuleY = margin + 28;
       ctx.strokeStyle = themeHex('--fg-dim', '#334155'); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(margin, topRuleY); ctx.lineTo(W - margin, topRuleY); ctx.stroke();
-      { // date above the rule — vertically centred on the corner squares, clear of the right one
-        const d = new Date(item.timestamp);
-        const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
-        ctx.textAlign = 'right'; ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.font = `italic 14px ${mainFont}`;
-        ctx.fillText(`${mon} ${d.getDate()}, ${d.getFullYear()}`, W - margin - cs - 12, margin + cs / 2 + 5);
+      const bottomRuleY = H - margin - 28; // watermark anchor line (not drawn)
+      { // wordmark top-right — truly centred on the corner squares (middle baseline)
+        const cy = margin + cs / 2;
+        ctx.font = 'bold 16px "Share Tech Mono", "Courier New", monospace';
+        ctx.lineWidth = 0.6;
+        ctx.textBaseline = 'middle';
+        const dw = ctx.measureText('Decod').width;
+        const x0 = W - margin - cs - 12 - dw - ctx.measureText('Ebook').width;
         ctx.textAlign = 'left';
+        ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.strokeStyle = themeHex('--fg-hi', '#e2e8f0');
+        ctx.fillText('Decod', x0, cy); ctx.strokeText('Decod', x0, cy);
+        ctx.fillStyle = accent; ctx.strokeStyle = accent;
+        ctx.fillText('Ebook', x0 + dw, cy); ctx.strokeText('Ebook', x0 + dw, cy);
+        ctx.textBaseline = 'alphabetic';
       }
       // Title fills ~75% of the measure on one line — the size is derived from a reference
       // measurement and clamped; the author always sits one size below it.
@@ -407,15 +459,17 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       const titleBaseline = y;
       ctx.textAlign = 'left';
       if (item.bookTitle) {
-        ctx.fillStyle = accent; ctx.font = `bold ${titleSize}px ${mainFont}`;
-        ctx.strokeStyle = accent; ctx.lineWidth = Math.max(0.6, titleSize / 28);
+        const headInk = hue;
+        ctx.fillStyle = headInk; ctx.font = `bold ${titleSize}px ${mainFont}`;
+        ctx.strokeStyle = headInk; ctx.lineWidth = Math.max(0.6, titleSize / 28);
         const titleLine = clampLines(wrapLines(item.bookTitle, `bold ${titleSize}px ${mainFont}`), 1)[0];
         ctx.fillText(titleLine, margin, y); ctx.strokeText(titleLine, margin, y);
         y += Math.round(titleSize * 1.3);
         if (item.bookAuthor) {
           const authorSize = titleSize - 4; // two sizes below the title
           ctx.font = `italic ${authorSize}px ${mainFont}`;
-          ctx.fillText(item.bookAuthor, margin, y); y += Math.round(authorSize * 1.4);
+          const aLine = clampLines(wrapLines(item.bookAuthor, `italic ${authorSize}px ${mainFont}`), 1)[0];
+          ctx.fillText(aLine, margin, y); y += Math.round(authorSize * 1.4);
         }
       }
       const headBottom = y;
@@ -424,70 +478,115 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
       const sigSize = Math.max(10, annSize - 6); // three sizes below the user input
       const edgeGap = titleBaseline - Math.round(titleSize * 0.72); // top edge → title glyph top
       const dateBaseline = H - edgeGap;
-      const nameBaseline = dateBaseline; // date moved above the top rule — the name anchors the bottom
+      const nameBaseline = dateBaseline; // no date line — the name itself anchors the bottom
 
       const groupH = bodyH(gapExtra); // definition is counted inside bodyH now
       const bandBottom = nameBaseline - sigSize * 2.2;
       y = Math.max(headBottom + 30, headBottom + (bandBottom - headBottom - groupH) / 2) + fontSize;
-      ctx.font = `bold ${fontSize * 2}px ${mainFont}`;
-      ctx.fillStyle = accent;
-      ctx.save(); ctx.globalAlpha = 0.5;
-      ctx.fillText('"', margin, y); // open quote on its OWN line, 2× bold, theme blue @50%
-      ctx.restore();
-      y += Math.round(lineHeight * 0.85);
-      ctx.font = `${fontSize}px ${mainFont}`; // body stays at its own size — only the mark is 2×
+      ctx.font = `${fontSize}px ${mainFont}`;
       ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0');
       // Alignment follows the reader setting at export time; justify spreads word gaps
       // (except the last line / sparse lines), mirroring the reader's behaviour.
-      const justifyBody = (settings.textAlign ?? 'auto') === 'justify';
-      const drawBodyLine = (text: string, baseline: number, isLast: boolean): number => {
-        const natural = ctx.measureText(text).width;
+      const justifyBody = true; // quote/definition/input are always justified; single & last lines stay left
+      // Emoji (and other pictographs) stay UPRIGHT inside italic runs — the canvas has no
+      // per-glyph style, so lines are split into text/emoji segments and emoji draw with the
+      // italic keyword stripped from the current font.
+      const EMOJI_SPLIT = /(\p{Extended_Pictographic}(?:[\u200D\uFE0F]|\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*)/gu;
+      const fillSeg = (text: string, x: number, baseline: number) => {
+        if (!/\p{Extended_Pictographic}/u.test(text)) { ctx.fillText(text, x, baseline); return; }
+        const styled = ctx.font;
+        const upright = styled.replace(/italic\s+/, '');
+        let cx = x;
+        for (const [i, seg] of text.split(EMOJI_SPLIT).entries()) {
+          if (!seg) continue;
+          ctx.font = i % 2 ? upright : styled;
+          ctx.fillText(seg, cx, baseline);
+          cx += ctx.measureText(seg).width;
+        }
+        ctx.font = styled;
+      };
+      const drawBodyLine = (text: string, baseline: number, isLast: boolean, x0 = margin, width = contentWidth, doJust = true): number => {
+        const m0 = ctx.measureText(text);
+        const leftFix = m0.actualBoundingBoxLeft !== undefined ? m0.actualBoundingBoxLeft : 0; // ink-left = x - leftFix
+        const xs = x0 + leftFix;
+        const natural = m0.width;
         const words = text.split(' ').filter(Boolean);
-        if (!justifyBody || isLast || words.length < 2 || natural < contentWidth * 0.6) {
-          ctx.fillText(text, margin, baseline);
+        if (!justifyBody || !doJust || isLast || words.length < 2 || natural < width * 0.6) {
+          fillSeg(text, xs, baseline);
           return natural;
         }
         const wordsW = words.reduce((sum, w) => sum + ctx.measureText(w).width, 0);
-        const gap = (contentWidth - wordsW) / (words.length - 1);
-        let x = margin;
-        for (const w of words) { ctx.fillText(w, x, baseline); x += ctx.measureText(w).width + gap; }
-        return contentWidth;
+        const lastM = ctx.measureText(words[words.length - 1]);
+        const rightGap = lastM.actualBoundingBoxRight !== undefined ? lastM.width - lastM.actualBoundingBoxRight : 0;
+        const gap = (width - wordsW - leftFix + rightGap) / (words.length - 1);
+        let x = xs;
+        for (const w of words) { fillSeg(w, x, baseline); x += ctx.measureText(w).width + gap; }
+        return width;
       };
       for (let i = 0; i < lines.length && y < bodyBottom; i++) {
-        drawBodyLine(lines[i], y, i === lines.length - 1);
+        drawBodyLine(lines[i], y, i === lines.length - 1, margin, contentWidth, false); // quote: left-aligned
         y += lineHeight;
       }
       y -= lineHeight; // sit on the last baseline — each block below adds the SAME gap
       if (defLines.length && y < bodyBottom) {
         y += gapExtra + defLead;
-        ctx.fillStyle = themeHex('--neon-red', '#ff003c'); ctx.font = `${defSize}px ${mainFont}`;
-        for (const dl of defLines) { if (y > bodyBottom + defLead) break; ctx.fillText(dl, margin, y); y += defLead; }
+        ctx.fillStyle = themeHex('--fg-hi', '#e2e8f0'); ctx.font = `italic ${defSize}px ${mainFont}`;
+        for (let i = 0; i < defLines.length; i++) { if (y > bodyBottom + defLead) break; drawBodyLine(defLines[i], y, i === defLines.length - 1); y += defLead; }
         y -= defLead; // back onto the last baseline
       }
       if (commentLines.length) {
-        y += gapExtra + annLead;
-        ctx.fillStyle = themeHex('--neon-yellow', '#FCEE0A'); ctx.font = `italic ${annSize}px ${mainFont}`;
+        y += gapExtra + annSize;
+        ctx.font = `italic bold ${annSize * 2}px ${mainFont}`; // the open quote now marks the USER voice
+        ctx.fillStyle = hue;
+        ctx.save(); ctx.globalAlpha = markAlpha;
+        {
+          const q = ctx.measureText('"');
+          ctx.fillText('"', margin + (q.actualBoundingBoxLeft ?? 0), y); // INK-left on the margin line
+        }
+        ctx.restore();
+        y += Math.round(annLead * 0.425); // half the previous mark→text gap
+        ctx.fillStyle = accent; ctx.font = `italic ${annSize}px ${mainFont}`;
         for (let i = 0; i < commentLines.length; i++) {
           if (y > bodyBottom + annLead) break;
-          drawBodyLine(commentLines[i], y, i === commentLines.length - 1);
+          drawBodyLine(commentLines[i], y, i === commentLines.length - 1, margin + inputIndent, contentWidth - 2 * inputIndent, false); // input: left-aligned
           y += annLead;
         }
+        // closing mark — half a line below the input's LAST line; INK-right on the margin line
+        ctx.font = `italic bold ${annSize * 2}px ${mainFont}`;
+        ctx.fillStyle = hue;
+        ctx.save(); ctx.globalAlpha = markAlpha;
+        {
+          const q = ctx.measureText('"');
+          ctx.fillText('"', W - margin - (q.actualBoundingBoxRight ?? q.width), y + annSize);
+        }
+        ctx.restore();
       }
       if (userName) {
-        ctx.textAlign = 'right';
-        ctx.fillStyle = themeHex('--neon-yellow', '#FCEE0A'); ctx.font = `italic ${sigSize}px ${mainFont}`; // follows the user-input colour
-        ctx.fillText(`\u2014 ${userName}`, W - margin, nameBaseline); // single em dash — English attribution style (—— is the Chinese form)
+        // Watermark name (trial) — ABOVE the mirrored bottom rule, auto-sized into the free zone
+        // between the body's end and the rule: never intrudes into the 50% body band, never
+        // crosses the rule.
+        const zoneTop = y + (commentLines.length ? annSize : 0) + 10;
+        const baseline = bottomRuleY - 5;
+        ctx.font = `bold 40px ${mainFont}`;
+        const w40 = Math.max(1, ctx.measureText(userName).width);
+        let wmSize = Math.max(12, Math.min(54, Math.round(40 * (contentWidth * 0.5) / w40)));
+        const maxByZone = Math.floor((baseline - zoneTop) * 0.9);
+        wmSize = Math.max(12, Math.min(wmSize, maxByZone));
+        ctx.font = `bold ${wmSize}px ${mainFont}`;
+        const n = parseInt(hue.slice(1), 16);
+        const rgba = (a: number) => `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Math.min(1, a * alphaBoost)})`;
+        const g = ctx.createLinearGradient(0, baseline - wmSize, 0, baseline);
+        // Shallow fade: CJK glyphs carry stroke information across the WHOLE em box, so the
+        // floor stays legible (0.18) while the top-to-bottom sheen (3x) keeps the watermark feel.
+        g.addColorStop(0, rgba(0.55));
+        g.addColorStop(0.8, rgba(0.25));
+        g.addColorStop(1, rgba(0.18));
+        ctx.textAlign = 'center';
+        ctx.fillStyle = g;
+        ctx.fillText(userName, W / 2, baseline);
         ctx.textAlign = 'left';
       }
-      // Brand row
-      ctx.textAlign = 'left';
-      ctx.fillStyle = themeHex('--neon-cyan', '#00f3ff'); ctx.font = 'bold 13px "Courier New", monospace';
-      ctx.fillText('DecodEbook', margin, H - 30);
-      ctx.fillStyle = themeHex('--fg-dim', '#4a4a5a'); ctx.font = '11px "Courier New", monospace';
-      ctx.fillText('decodebook.app', margin, H - 14);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = themeHex('--fg-dim', '#4a4a5a'); ctx.font = '11px "Courier New", monospace';
-      ctx.fillText('Made with DecodEbook', W - margin, H - 22);
+      // (decodebook.app removed — the brand mark top-right is the only site reference)
 
       return canvas;
   };
