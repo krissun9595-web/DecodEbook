@@ -352,6 +352,14 @@ export default {
       // HTML names the hashed chunks → NEVER cache, or a stale shell points at old chunks.
       const h = new Headers(assetResp.headers);
       h.set('Cache-Control', 'no-store, must-revalidate');
+      // Square-thumbnail platforms (WeChat/QQ/Weibo chat cards, WhatsApp classic thumb) crop
+      // the wide 1200x630 banner badly — their crawlers get the 1080x1080 og image instead.
+      const ua = request.headers.get('User-Agent') || '';
+      if (/MicroMessenger|\bQQ\/|QQBrowser|Weibo|WhatsApp|Instagram/i.test(ua)) {
+        const html = (await assetResp.text()).replaceAll('/og-banner.png', '/og-banner-square.png');
+        h.set('Content-Type', 'text/html; charset=utf-8');
+        return new Response(html, { status: assetResp.status, statusText: assetResp.statusText, headers: h });
+      }
       return new Response(assetResp.body, { status: assetResp.status, statusText: assetResp.statusText, headers: h });
     }
     if (url.pathname.startsWith('/assets/')) {

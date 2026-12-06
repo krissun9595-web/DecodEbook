@@ -1,5 +1,6 @@
 
 
+import {exportBlob, getMarkedVideoBlob, isFreeTier } from '../utils/exportGate';
 import React, { useState, useRef, useEffect } from 'react';
 import { NativeSelect } from './ui/NativeSelect';
 import { Film, Download, RotateCcw, Settings2, MonitorPlay, Globe, Square, RefreshCw, Play, Pause, RotateCw, Volume2, VolumeX, Maximize2, Minimize2, Gauge, Share2, Sparkles } from 'lucide-react';
@@ -147,6 +148,9 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
         if (videoUrl?.startsWith('blob:')) URL.revokeObjectURL(videoUrl);
         const url = await videoSrcFromBlob(videoBlob);
         setVideoUrl(url);
+        // Free tier: encode the watermark NOW (background) so a later Share fits inside the
+        // tap's activation window instead of falling back to a download.
+        if (isFreeTier()) getMarkedVideoBlob(url, `Video-ch${chapter.id}.mp4`).catch(() => {});
         setIsPlaying(false);
         trackGeneration({ bookId, chapterIndex: chapter.id, module: 'video', provider: useSeedance ? 'seedance' : 'google', model: videoModel, inputChars: chapter.content?.length || 0 });
         const cacheKey = buildCacheKey(bookId, chapter.id, 'video', selectedStyle, selectedResolution);
@@ -411,10 +415,10 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                         <button aria-label={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                         </button>
-                        <a aria-label="Download video" href={videoUrl || '#'} download={`Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`} onClick={(e) => e.stopPropagation()} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
+                        <button aria-label="Download video" disabled={!videoUrl} onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; const bl = await getMarkedVideoBlob(videoUrl, fn); exportBlob(bl, fn, { alreadyMarked: true }); }} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             <Download size={14} />
-                        </a>
-                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const r = await fetch(videoUrl); const b = await r.blob(); const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; shareFile(b, fn, `${chapter.title} - ${selectedStyle}`); }} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
+                        </button>
+                        <button onClick={async (e) => { e.stopPropagation(); if (!videoUrl) return; const fn = `Video-ch${chapter.id}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`; const b = await getMarkedVideoBlob(videoUrl, fn); shareFile(b, fn, `${chapter.title} - ${selectedStyle}`, { alreadyMarked: true }); }} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90" title="Share"><Share2 size={14} /></button>
                         <button aria-label={isFullScreen ? "Exit full screen" : "Enter full screen"} onClick={toggleFullScreen} className="p-1 md:p-2 !min-h-0 aspect-square text-zinc-600 hover:text-neon-cyan transition hover:bg-zinc-900 rounded-full shrink-0 active:scale-90">
                             {isFullScreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                         </button>

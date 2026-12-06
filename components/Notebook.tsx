@@ -8,7 +8,8 @@ import { Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
 import { Quote } from './ui/icons';
 import JSZip from 'jszip';
-import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
+import { isFreeTier, themedWordmarkCanvas } from '../utils/exportGate';
+import { Document, Packer, Paragraph, TextRun, HeadingLevel, ImageRun, AlignmentType, Footer } from 'docx';
 import jsPDF from 'jspdf';
 
 import { Loader } from './ui/Loader';
@@ -586,7 +587,17 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
         ctx.fillText(userName, W / 2, baseline);
         ctx.textAlign = 'left';
       }
-      // (decodebook.app removed — the brand mark top-right is the only site reference)
+      // Footer brand — centred on the bottom-squares line; site line below. Both in the
+      // catalogue's unselected text colour (themed zinc-400) and the SYSTEM font.
+      {
+        const z400 = `rgb(${themeHex('--z-400-rgb', '161 161 170')})`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = z400;
+        ctx.font = `12px ${mainFont}`;
+        ctx.fillText('Made with DecodEbook', W / 2, H - margin - cs / 2);
+        ctx.font = `8px ${mainFont}`;
+        ctx.fillText('decodebook.app', W / 2, H - margin - cs / 2 + 16);
+        ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+      }
 
       return canvas;
   };
@@ -657,7 +668,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
         // by one in multi-book maps (extra "book" level) and mislabelled every card.
         const createDefinitionNode = (item: NotebookItem): MindMapNode => ({
             id: `${item.id}-def`,
-            label: item.definition || "Analysis Pending...", // Body
+            label: item.definition || '',
             note: null as any,
             type: 'definition',
             children: createNoteNode(item) // Nest note here as child
@@ -672,7 +683,8 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                 id: item.id,
                 label: item.text,
                 type: 'item',
-                children: [createDefinitionNode(item)]
+                // No definition → no placeholder node; notes hang off the item directly.
+                children: item.definition ? [createDefinitionNode(item)] : createNoteNode(item)
             }))
         });
 
@@ -1045,7 +1057,9 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                   color: level === 1 ? themeHex('--neon-cyan', '#00f3ff').replace('#', '').toUpperCase() : '000000',
                 })],
                 heading: level === 0 ? HeadingLevel.TITLE : level === 1 ? HeadingLevel.HEADING_1 : level === 2 ? HeadingLevel.HEADING_2 : undefined,
-                bullet: level > 2 ? { level: 0 } : undefined,
+                // Single-line definition/note: no bullets, both flush — items are separated by a
+                // trailing blank line instead.
+                bullet: undefined,
              })
         ];
         if (node.children) {
@@ -1053,13 +1067,36 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                 paras.push(...childrenToParagraphs(child, level + 1));
             });
         }
+        if (node.type === 'item') paras.push(new Paragraph({})); // blank line closes each item
         return paras;
     };
 
+    const docChildren = childrenToParagraphs(mindMapData, 0);
+    // Watermark lives in the PAGE FOOTER (centred), not the body. Word pages are white, so
+    // Decod renders in zinc instead of the theme's white.
+    let wmFooter: Footer | undefined;
+    if (isFreeTier()) {
+      // Word pages are white. Ebook keeps the THEME BLUE untouched (user call); Decod uses the
+      // theme's own dark fg on light themes and zinc on dark themes (whose white fg vanishes).
+      const curTheme = document.documentElement.dataset.theme || 'cyber';
+      const docxFg = (curTheme === 'paper' || curTheme === 'sepia') ? themeHex('--fg-hi', '#111111') : '#3F3F46';
+      const wm = themedWordmarkCanvas(56, 0.7, { fg: docxFg, accent: themeHex('--neon-cyan', '#00f3ff') }); // hi-res raster — shown at 96pt
+      if (wm) {
+        const b64 = wm.canvas.toDataURL('image/png').split(',')[1];
+        const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+        wmFooter = new Footer({
+          children: [new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new ImageRun({ data: bytes, transformation: { width: 96, height: Math.round(96 * wm.height / wm.width) } })],
+          })],
+        });
+      }
+    }
     const doc = new Document({
         sections: [{
             properties: {},
-            children: childrenToParagraphs(mindMapData, 0),
+            ...(wmFooter ? { footers: { default: wmFooter } } : {}),
+            children: docChildren,
         }],
     });
 
@@ -1072,7 +1109,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
     a.click();
     URL.revokeObjectURL(url);
     if (bookId) {
-      const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-docx', String(Date.now()));
+      const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-docx', 'latest');
       saveFile(key, blob, {
         filename,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -1104,18 +1141,42 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
         return topic;
     };
 
+    const rootTopic = mapNodeToTopic(mindMapData);
+    const manifestEntries: Record<string, object> = { "content.json": {}, "metadata.json": {} };
+    if (isFreeTier()) {
+      const wm = themedWordmarkCanvas(28, 0.7); // transparent — the sheet canvas is themed
+      if (wm) {
+        zip.file("resources/wordmark.png", wm.canvas.toDataURL('image/png').split(',')[1], { base64: true });
+        rootTopic.image = { src: "xap:resources/wordmark.png", height: 36 };
+        manifestEntries["resources/wordmark.png"] = {};
+      }
+    }
+    // Sheet theme mirrors the APP theme: canvas = void-1, central topic = accent, branch/sub
+    // cards = void-2 with themed text, lines = accent. XMind honours these zen-format keys.
+    const accentHex = themeHex('--neon-cyan', '#00f3ff');
+    const fgHex = themeHex('--fg-hi', '#e2e8f0');
+    // v2 (user spec): title + category rows are FRAMELESS transparent text (title/categories
+    // in theme blue); only concrete items get a card — no fill, theme-blue border, body text.
+    const sheetTheme = {
+      map: { properties: { 'svg:fill': themeHex('--void-1', '#050505'), 'line-color': accentHex } },
+      centralTopic: { properties: { 'svg:fill': 'none', 'border-line-width': '0pt', 'fo:color': accentHex, 'fo:font-family': 'Share Tech Mono', 'line-color': accentHex } },
+      mainTopic: { properties: { 'svg:fill': 'none', 'border-line-width': '0pt', 'fo:color': accentHex, 'line-color': accentHex } },
+      subTopic: { properties: { 'svg:fill': 'none', 'border-line-width': '1pt', 'border-line-color': accentHex, 'fo:color': fgHex, 'line-color': accentHex } },
+      floatingTopic: { properties: { 'svg:fill': 'none', 'fo:color': fgHex } },
+    }
     const content = [
         {
             "id": "sheet-1",
             "class": "sheet",
             "title": "Sheet 1",
-            "rootTopic": mapNodeToTopic(mindMapData)
+            "theme": sheetTheme,
+            "rootTopic": rootTopic
         }
     ];
 
     zip.file("content.json", JSON.stringify(content));
     zip.file("manifest.json", JSON.stringify({
-        "file-entries": { "content.json": {}, "metadata.json": {} }
+        "file-entries": manifestEntries
     }));
     zip.file("metadata.json", "{}");
 
@@ -1128,7 +1189,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
     a.click();
     URL.revokeObjectURL(url);
     if (bookId) {
-      const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-xmind', String(Date.now()));
+      const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-xmind', 'latest');
       saveFile(key, blob, {
         filename,
         mimeType: 'application/x-xmind',
@@ -1142,7 +1203,10 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
     }
   };
 
-  const buildMindMapPdfBlob = async (): Promise<{ blob: Blob; filename: string } | null> => {
+  // kind 'png' returns the rendered map as a shareable image (≤2560px) instead of a PDF —
+  // social targets (X, Instagram…) reject document attachments, so SHARE is always the PNG
+  // while the pro formats (xmind/docx/pdf) stay download-only.
+  const buildMindMapPdfBlob = async (kind: 'pdf' | 'png' = 'pdf'): Promise<{ blob: Blob; filename: string } | null> => {
     if (!layoutMap.nodes.length) return null;
 
     try {
@@ -1244,17 +1308,46 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
         });
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         URL.revokeObjectURL(svgUrl);
-
-        const dataUrl = canvas.toDataURL('image/png');
-
-        const isLandscape = fullW >= fullH;
-        const doc = new jsPDF({
-            orientation: isLandscape ? 'landscape' : 'portrait',
-            unit: 'pt',
-            format: [fullW, fullH],
-        });
-
-        doc.addImage(dataUrl, 'PNG', 0, 0, fullW, fullH);
+        if (kind === 'png') {
+          // Share image = an A4-ratio "page" (orientation follows the map's aspect), map
+          // fit-centred on the theme canvas — same layout rules as the PDF, raster ~200dpi.
+          const wide = fullW >= fullH;
+          const K = 2.78; // pt → px (≈200 dpi)
+          const pw = Math.round((wide ? 841.89 : 595.28) * K);
+          const ph = Math.round((wide ? 595.28 : 841.89) * K);
+          const pm = Math.round(24 * K);
+          const aw = pw - pm * 2, ah = ph - pm * 2;
+          const fitPx = Math.min(aw / canvas.width, ah / canvas.height);
+          const dw = Math.round(canvas.width * fitPx), dh = Math.round(canvas.height * fitPx);
+          const page = document.createElement('canvas');
+          page.width = pw; page.height = ph;
+          const pctx = page.getContext('2d')!;
+          pctx.fillStyle = themeHex('--void-1', '#050505');
+          pctx.fillRect(0, 0, pw, ph);
+          pctx.drawImage(canvas, (pw - dw) / 2, (ph - dh) / 2, dw, dh);
+          const png: Blob | null = await new Promise(res => page.toBlob(b => res(b), 'image/png'));
+          return png ? { blob: png, filename: `${mindMapFileBase()}.png` } : null;
+        }
+        // ONE A4 page, orientation auto (wide map → landscape). The whole map scales to fit
+        // the printable area — PDF zooms losslessly, so pagination (which guillotined rows at
+        // page seams) was the wrong tool. Free-tier wordmark sits centred in the bottom margin.
+        const isWide = fullW >= fullH;
+        const A4W = isWide ? 841.89 : 595.28, A4H = isWide ? 595.28 : 841.89, PM = 24, FOOTER = 26;
+        const availW = A4W - PM * 2;
+        const availH = A4H - PM * 2 - FOOTER;
+        const fit = Math.min(availW / fullW, availH / fullH);
+        const drawW = fullW * fit, drawH = fullH * fit;
+        const doc = new jsPDF({ orientation: isWide ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' });
+        doc.setFillColor(themeHex('--void-1', '#050505'));
+        doc.rect(0, 0, A4W, A4H, 'F');
+        doc.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', (A4W - drawW) / 2, PM + (availH - drawH) / 2, drawW, drawH);
+        if (isFreeTier()) {
+          const wmPng = themedWordmarkCanvas(48, 0.7);
+          if (wmPng) {
+            const w = 72, hW = w * (wmPng.height / wmPng.width); // 72pt = 1in, same as the DOCX mark
+            doc.addImage(wmPng.canvas.toDataURL('image/png'), 'PNG', (A4W - w) / 2, A4H - PM - hW, w, hW);
+          }
+        }
         const filename = `${mindMapFileBase()}.pdf`;
         const pdfBlob = doc.output('blob');
         return { blob: pdfBlob, filename };
@@ -1276,7 +1369,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
     a.click();
     URL.revokeObjectURL(url);
     if (bookId) {
-        const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-pdf', String(Date.now()));
+        const key = buildCacheKey(bookId, activeChapter?.id || 0, 'mind-map-pdf', 'latest');
         saveFile(key, blob, {
             filename,
             mimeType: 'application/pdf',
@@ -1374,7 +1467,7 @@ const buildStickyNoteCanvas = (item: NotebookItem): HTMLCanvasElement | null => 
                     <button onClick={exportToXmind} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as Xmind"><Network size={14}/></button>
                     <button onClick={exportToDocx} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as Docx"><FileText size={14}/></button>
                     <button onClick={exportToPdf} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Export as PDF"><FileDown size={14}/></button>
-                    <button onClick={async () => { const result = await buildMindMapPdfBlob(); if (result) shareFile(result.blob, result.filename, `Mind Map - ${mindMapData?.label || activeChapter?.title || bookTitle || 'DecodEbook'}`); }} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Share"><Share2 size={14}/></button>
+                    <button onClick={async () => { const result = await buildMindMapPdfBlob('png'); if (result) shareFile(result.blob, result.filename, `Mind Map - ${mindMapData?.label || activeChapter?.title || bookTitle || 'DecodEbook'}`); }} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-cyan text-zinc-400 hover:text-neon-cyan rounded-full transition-colors shadow-lg shrink-0" title="Share"><Share2 size={14}/></button>
                     <button onClick={() => setIsMindMapMode(false)} className="w-8 h-8 md:w-10 md:h-10 !min-h-0 flex items-center justify-center bg-void-1 border border-zinc-800 hover:border-neon-red text-neon-red rounded-full transition-colors shadow-lg shrink-0" title="Exit Map"><X size={14}/></button>
                </div>
 

@@ -280,7 +280,9 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
   const btn = 'p-1 !min-h-0 aspect-square flex items-center justify-center text-zinc-500 hover:text-neon-cyan transition active:scale-90 disabled:opacity-30 disabled:pointer-events-none';
   // Desktop columns = ONE grid over header+rows: the five data columns auto-size to the widest cell
   // in the whole table (max-content), Source takes every remaining pixel (minmax(0,1fr)).
-  const hd = 'sticky top-0 z-10 bg-void-1 text-[8px] text-zinc-600 uppercase tracking-widest pb-1 border-b border-zinc-900';
+  // bg matches .content-panel (void-2) — void-1 read as a darker chip on the panel; text
+  // matches the InfoSection body (zinc-400); header cells centre on both axes.
+  const hd = 'sticky top-0 z-10 bg-void-2 text-[8px] text-zinc-400 uppercase tracking-widest py-1 border-b border-zinc-900 flex items-center justify-center text-center';
   const cell = 'py-[3px] border-b border-zinc-900/60 whitespace-nowrap';
 
   return (

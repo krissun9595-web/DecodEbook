@@ -687,6 +687,9 @@ const App: React.FC = () => {
           setAuthGatePassed(true);
           startSession();
           installGlobalErrorCapture();
+          // Ask the browser to mark this origin's storage PERSISTENT — best-effort storage can be
+          // wiped wholesale under disk pressure (books, notes, caches all at once).
+          try { navigator.storage?.persist?.().catch(() => {}); } catch {}
           loadUserSettings(session.user.id).then(remote => {
             if (remote) {
               setSettings(prev => ({
@@ -966,17 +969,24 @@ const App: React.FC = () => {
   useEffect(() => {
     (window as any).__redefineAllDefinitions = async (language: string) => {
       const items = notebookRef.current.filter(i => i.definition);
-      if (!items.length) { console.warn('[redefine] nothing to do'); return 0; }
+      if (!items.length) { console.warn('[redefine] nothing to do (no items with definitions loaded)'); return 0; }
       console.warn(`[redefine] ${items.length} items → ${language}`);
-      let doneCount = 0;
-      for (let i = 0; i < items.length; i += 40) {
-        const chunk = items.slice(i, i + 40).map(it => ({ id: it.id, text: it.text }));
-        const updates = await batchGetDefinitions(chunk, language);
-        handleBatchUpdateDefinitions(updates);
-        doneCount += Object.keys(updates).length;
-        console.warn(`[redefine] ${doneCount}/${items.length}`);
+      let done = 0, failed = 0;
+      for (let i = 0; i < items.length; i += 20) {
+        const chunk = items.slice(i, i + 20).map(it => ({ id: it.id, text: it.text }));
+        try {
+          const updates = await batchGetDefinitions(chunk, language);
+          const n = Object.keys(updates).length;
+          if (!n) console.warn(`[redefine] chunk ${Math.floor(i / 20) + 1}: EMPTY result (model/parse issue)`);
+          else handleBatchUpdateDefinitions(updates);
+          done += n; failed += chunk.length - n;
+        } catch (e: any) {
+          failed += chunk.length;
+          console.warn(`[redefine] chunk ${Math.floor(i / 20) + 1} FAILED:`, e?.message || e);
+        }
+        console.warn(`[redefine] ${done} ok / ${failed} failed / ${items.length} total`);
       }
-      return doneCount;
+      return done;
     };
   }, []);
 

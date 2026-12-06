@@ -7,15 +7,15 @@ const BRAND_URL = 'https://decodebook.app';
 
 export type ShareAction = 'native' | 'copy' | 'download';
 
-export async function shareFile(blob: Blob, filename: string, title?: string): Promise<boolean> {
+export async function shareFile(blob: Blob, filename: string, title?: string, opts?: { alreadyMarked?: boolean }): Promise<boolean> {
   try {
-    blob = await applyExportWatermark(blob, filename); // free tier: watermarked at the door
+    if (!opts?.alreadyMarked) blob = await applyExportWatermark(blob, filename); // free tier: watermarked at the door
     const file = new File([blob], filename, { type: blob.type });
 
     const fileData: ShareData = {
       title: title || 'DecodEbook',
-      text: `${BRAND_TEXT}\n${BRAND_URL}`,
-      url: BRAND_URL, // targets that support url+files render it as a tappable link
+      text: BRAND_TEXT, // the link lives ONLY in `url` — text+url双写在 iMessage 里渲染成两条链接
+      url: BRAND_URL,
       files: [file],
     };
 

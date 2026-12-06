@@ -618,7 +618,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
 
   const handleShare = async (text: string) => {
     try {
-        if (navigator.share) await navigator.share({ text, url: 'https://decodebook.app' });
+        if (navigator.share) await navigator.share({ text: `${text}\n\n— Made with DecodEbook`, url: 'https://decodebook.app' });
         else await navigator.clipboard.writeText(text);
     } catch { /* share cancelled — ignore */ }
   };

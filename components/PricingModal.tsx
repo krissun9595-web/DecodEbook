@@ -204,7 +204,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
   const handleAuth = async () => {
     if (!email || !password) { setError('Email and password required'); return; }
     if (authMode === 'signup' && !agreedToTerms) { setError('You must agree to the Terms of Service and Privacy Policy'); return; }
-    setAuthLoading(true); setError('');
+    setAuthLoading(true); setError(''); setSuccess('');
     try {
       if (authMode === 'signup') {
         await signUp(email, password);
@@ -216,20 +216,20 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
         onAuthChange(data.user);
         setSuccess('Logged in');
       }
-    } catch (e: any) { setError(e.message || 'Authentication failed'); }
+    } catch (e: any) { setSuccess(''); setError(e.message || 'Authentication failed'); }
     finally { setAuthLoading(false); }
   };
 
   const handleForgotPassword = async () => {
     if (!email) { setError('Enter your email address first'); return; }
-    setAuthLoading(true); setError('');
+    setAuthLoading(true); setError(''); setSuccess('');
     try { await resetPassword(email); setSuccess('Password reset email sent!'); }
-    catch (e: any) { setError(e.message || 'Failed to send reset email'); }
+    catch (e: any) { setSuccess(''); setError(e.message || 'Failed to send reset email'); }
     finally { setAuthLoading(false); }
   };
 
   const handleOAuth = async (provider: 'google' | 'github' | 'x' | 'discord') => {
-    setAuthLoading(true); setError('');
+    setAuthLoading(true); setError(''); setSuccess('');
     try { await signInWithOAuth(provider); }
     catch (e: any) { setError(e.message || 'OAuth failed'); setAuthLoading(false); }
   };
@@ -771,8 +771,11 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
           ) : (
             /* ── Auth View ── */
             <div className="px-5 md:px-6 py-6 space-y-6">
-              {error && <div className="py-1"><StatusMessage variant="error" title={error} inline /></div>}
-              {success && <div className="py-1"><StatusMessage variant="success" title={success} inline /></div>}
+              {/* FIXED message slot — error/success swap in place; the form below never shifts */}
+              <div className="min-h-7 flex items-center justify-center">
+                {error ? <StatusMessage variant="error" title={error} inline />
+                  : success ? <StatusMessage variant="success" title={success} inline /> : null}
+              </div>
 
               {authMode === 'forgot' ? (
                 <div className="space-y-4">

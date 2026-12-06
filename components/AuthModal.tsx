@@ -40,7 +40,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
 
   useEffect(() => { trackFunnel('auth_open'); }, []); // funnel: gate shown
   const handleAuth = async () => {
-    trackFunnel('auth_submit', { mode: authMode, provider: 'email' });
+    trackFunnel('auth_submit', { mode, provider: 'email' });
     if (!email || !password) { setError('Email and password required'); return; }
     if (mode === 'signup' && !agreedToTerms) { setError('You must agree to the Terms of Service and Privacy Policy'); return; }
     setLoading(true); setError('');

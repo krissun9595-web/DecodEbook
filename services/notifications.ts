@@ -128,6 +128,13 @@ export async function syncAccountNotifs(userId: string | null | undefined): Prom
   return fresh;
 }
 
+// Append an app-generated notification (e.g. cache-cleanup notice). Deduped by id, capped at 50.
+export function pushLocalNotif(n: Notif): void {
+  const cur = items();
+  if (cur.some(x => x.id === n.id)) return;
+  setItems([n, ...cur].slice(0, 50));
+}
+
 export function listNotifs(): NotifView[] {
   const cleared = new Set(arr(K_CLEARED));
   const read = new Set(arr(K_READ));

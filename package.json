@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/check-types.mjs && vite build",
     "postbuild": "node scripts/check-bundle-secrets.mjs",
     "preview": "vite preview",
     "test": "npm run test:source-index && npm run test:structure-analysis && npm run test:reader-structure && npm run test:audio-book-formatting && npm run test:rollback-version && npm run test:regression && npm run test:regression-chapters",
@@ -23,6 +23,9 @@
     "test:regression-chapters": "esbuild tests/regressionChaptersEntry.ts --bundle --packages=external --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/regressionChaptersEntry.mjs && node scripts/regression-chapters.mjs"
   },
   "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "@google/genai": "1.30.0",
     "@supabase/supabase-js": "^2.101.1",
     "docx": "8.5.0",

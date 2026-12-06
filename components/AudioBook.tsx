@@ -1907,7 +1907,9 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
       for (const seg of ['rdv4', 'trv3']) {
         try {
           const rec = await getFile(buildCacheKey(bookId, 0, 'figure-image', figId, seg, targetLang));
-          if (rec?.blob) { if (!alive) return; setTr({ state: 'done', url: URL.createObjectURL(rec.blob) }); return; }
+          // Same free-tier watermark as the generate path — a reload restores via THIS path, and
+          // skipping it here silently un-watermarked every translated figure (2026-12-06 report).
+          if (rec?.blob) { const wmBlob = await applyExportWatermark(rec.blob, 'figure.png'); if (!alive) return; setTr({ state: 'done', url: URL.createObjectURL(wmBlob) }); return; }
         } catch { /* ignore */ }
       }
     })();
@@ -1966,7 +1968,7 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
         if (labels.length) await saveFile(key, out, { filename: `${buildFigureTranslationBase(caption, figId, chapterLabel, targetLang)}-Overlay.png`, mimeType: out.type, timestamp: Date.now(), bookId, bookTitle, chapterId: 0, componentSource: 'Reader_Figure', fileType: 'translation' }).catch(() => {});
       }
       if (ctrl.signal.aborted) return;
-      setTr({ state: 'done', url: URL.createObjectURL(out) });
+      setTr({ state: 'done', url: URL.createObjectURL(await applyExportWatermark(out, 'figure.png')) });
     } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure overlay] failed', e); if (!isInsufficientCreditsError(e)) logError('figure_translation', 'overlay', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
   };
   const redrawFigure = async () => {
@@ -1990,7 +1992,7 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
         await saveFile(key, out, { filename: `${buildFigureTranslationBase(caption, figId, chapterLabel, targetLang)}-Redraw.png`, mimeType: out.type, timestamp: Date.now(), bookId, bookTitle, chapterId: 0, componentSource: 'Reader_Figure', fileType: 'translation' }).catch(() => {});
       }
       if (ctrl.signal.aborted) return;
-      setTr({ state: 'done', url: URL.createObjectURL(out) });
+      setTr({ state: 'done', url: URL.createObjectURL(await applyExportWatermark(out, 'figure.png')) });
     } catch (e) { if (ctrl.signal.aborted) return; console.warn('[figure redraw] failed', e); if (!isInsufficientCreditsError(e)) logError('figure_translation', 'redraw', e); setTr({ state: isInsufficientCreditsError(e) ? 'nocredits' : 'fail', msg: figFailMsg(e) }); }
   };
 
