@@ -22,6 +22,114 @@
   .content-panel {
     @apply bg-void-2 border border-zinc-800;
   }
+  /* My Account text actions match Sign Out, including while disabled or busy. */
+  .account-action {
+    @apply flex h-[33px] w-full shrink-0 items-center justify-center rounded-sm border font-mono text-[10px] uppercase tracking-widest active:scale-[0.98];
+    min-height: 0 !important;
+  }
+  .account-billing-panel {
+    @apply h-[315px] rounded-sm p-4;
+  }
+  /* The avatar's text column is the container. Keep the complete billing link
+     beside the email even on narrow phones, without changing the 16px row. */
+  .account-billing-link {
+    @apply ml-auto flex h-4 shrink-0 items-center justify-end gap-1 whitespace-nowrap p-0 font-mono text-[9px] uppercase tracking-widest text-zinc-500 transition hover:text-neon-cyan disabled:opacity-50;
+    min-height: 0 !important;
+  }
+  @container (max-width: 17.25rem) {
+    .account-email { letter-spacing: -.03em; }
+    .account-billing-link {
+      @apply text-[8px] tracking-normal;
+    }
+  }
+  @container (max-width: 15rem) {
+    .account-billing-link svg { display: none; }
+  }
+  @container (width < 11.75rem) {
+    .account-billing-link {
+      @apply w-11 whitespace-normal text-right leading-[8px];
+    }
+  }
+  /* Keep renewal details outside the fixed-height card. Use the actual
+     account column width rather than the device's screen width. */
+  .manage-plan-heading {
+    container-type: inline-size;
+    @apply mb-3 flex items-center justify-between gap-2;
+  }
+  .manage-plan-date {
+    @apply whitespace-nowrap font-mono text-[10px] font-normal leading-[15px] text-zinc-400;
+  }
+  .plan-billing-alert {
+    @apply relative flex h-[18px] items-center gap-1 whitespace-nowrap font-mono text-[11px] font-bold text-neon-amber;
+    min-height: 0 !important;
+  }
+  button.plan-billing-alert {
+    @apply underline underline-offset-2 hover:brightness-125 disabled:opacity-50;
+  }
+  .plan-billing-alert[data-overdue="false"] { @apply text-zinc-300; }
+  /* Give the warning a larger hit area without moving the 315px card. */
+  button.plan-billing-alert::after {
+    content: '';
+    position: absolute;
+    inset: -10px 0;
+  }
+  .plan-date-short { display: none; }
+  @container (max-width: 282px) {
+    .manage-plan-date { font-size: 9px; }
+    .plan-billing-alert { font-size: 10px; }
+    .plan-billing-alert svg:last-child { display: none; }
+    .plan-date-full { display: none; }
+    .plan-date-short { display: inline; }
+  }
+  /* Subscription and Credit Packs share the same frame for every plan. */
+  .account-offer-panel {
+    container-type: inline-size;
+    @apply flex flex-col gap-3 overflow-y-auto;
+  }
+  .plan-compare-link {
+    @apply flex h-4 shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[9px] uppercase tracking-widest text-zinc-400 transition hover:text-neon-cyan;
+  }
+  .plan-action {
+    @apply mt-[9.5px] gap-1 border-neon-cyan/30 bg-neon-cyan/10 text-neon-cyan transition hover:bg-neon-cyan/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-900 disabled:text-zinc-500;
+  }
+  .pack-preview-status {
+    @apply mt-[9.5px] flex h-[33px] shrink-0 items-center justify-center rounded-sm border border-zinc-800 bg-zinc-900 font-mono text-[10px] uppercase tracking-widest text-zinc-400;
+  }
+  .manage-plan-card, .manage-pack-card {
+    @apply relative flex flex-1 flex-col items-center justify-center gap-1 rounded-sm border border-zinc-800 bg-void-1 font-bold text-fg-hi;
+  }
+  .manage-plan-name {
+    @apply tracking-widest;
+    font-size: .75rem;
+    line-height: 1.125;
+  }
+  .manage-plan-price {
+    white-space: nowrap;
+    font-size: clamp(.6875rem, 4.8cqi, .875rem);
+    line-height: 1.125;
+  }
+  .manage-plan-period {
+    @apply font-normal text-zinc-400;
+    font-size: clamp(.5rem, 3.1cqi, .625rem);
+  }
+  @container (max-width: 31rem) {
+    .manage-plan-price { font-size: clamp(.6875rem, 4.8cqi, .75rem); }
+  }
+  @container (max-width: 16.5rem) {
+    .manage-plan-name { letter-spacing: .025em; }
+  }
+  @container (max-width: 15.25rem) {
+    .plan-compare-link { @apply text-[8px] tracking-normal; }
+  }
+  @container (max-width: 14rem) {
+    .plan-compare-link svg { display: none; }
+  }
+  .manage-pack-amount {
+    @apply whitespace-nowrap text-sm leading-4;
+  }
+  @container (max-width: 22rem) {
+    .manage-pack-unit { @apply sr-only; }
+  }
   /* Primary action button (INITIATE / REGENERATE); merge .btn-go or .btn-stop for state. */
   /* min-w fits the widest label (REGENERATE) so the button keeps ONE width across
      INITIATE / REGENERATE / STOP — state change no longer resizes it (which was

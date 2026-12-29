@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-const DIST = 'dist';
+const DIST = process.argv.includes('--book-staging') ? '.wrangler/book-053-dist' : 'dist';
 // Google (AIza...), OpenAI/Anthropic (sk-..., sk-ant-...), Stripe secret/restricted (sk_live/rk_live),
 // Supabase service-role JWT has role":"service_role" embedded.
 const PATTERNS = [
@@ -23,7 +23,11 @@ function walk(dir) {
   return out;
 }
 
-if (!existsSync(DIST)) { console.log('[check-bundle-secrets] no dist/ — skipping'); process.exit(0); }
+if (!existsSync(DIST)) {
+  if (process.argv.includes('--book-staging')) throw Error('Missing built assets in '+DIST);
+  console.log('[check-bundle-secrets] no dist/ — skipping');
+  process.exit(0);
+}
 
 const hits = [];
 for (const f of walk(DIST)) {
@@ -40,4 +44,4 @@ if (hits.length) {
   console.error('A provider/secret key must never ship to the client. Check vite.config.ts `define`.\n');
   process.exit(1);
 }
-console.log('[check-bundle-secrets] clean — no secrets in dist/');
+console.log('[check-bundle-secrets] clean — no secrets in '+DIST+'/');

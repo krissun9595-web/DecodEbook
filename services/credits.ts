@@ -1,5 +1,6 @@
 import { UserTier, getAvailableCredits, fetchUserTier, TIER_CREDITS } from './stripe';
 import { gateCost } from './pricing';
+import { deliveryChecksEnabled } from '../utils/deliveryConfig';
 
 // ============================================================================
 // Client-side credit gate. Every credit-consuming action pre-checks here so the
@@ -27,31 +28,43 @@ export function isVideoBlockedError(e: unknown): boolean {
 // Latest known tier, refreshed by App.tsx whenever it fetches. Used as a fallback
 // if a fresh fetch fails mid-action.
 let cachedTier: UserTier | null = null;
-export function setCachedTier(t: UserTier | null) { cachedTier = t; }
+let balanceRevision = 0;
+export function setCachedTier(t: UserTier | null) {
+  balanceRevision++;
+  cachedTier = t ? { ...t } : null;
+}
+async function refreshBalance(): Promise<UserTier | null> {
+  // A logout, account switch or newer local charge invalidates an in-flight read.
+  const revision = balanceRevision;
+  const next = await fetchUserTier();
+  if (balanceRevision === revision) setCachedTier(next);
+  return cachedTier;
+}
 export function getCachedTier(): UserTier | null { return cachedTier; }
 
 // Optimistically reduce the cached balance by a charge that JUST happened, in the server's
-// depletion order (monthly → pack → bonus), so the very next pre-check reflects it without a
+// depletion order (monthly → bonus → pack), so the very next pre-check reflects it without a
 // round-trip — even the first "out of credits" notice fires instantly. Reconciled by the next
 // real fetchUserTier; the worker's 429 is the backstop for any drift.
 export function applyLocalCharge(credits: number): void {
   if (!cachedTier || !(credits > 0)) return;
   const monthly = TIER_CREDITS[cachedTier.tier] ?? TIER_CREDITS.free;
   if (monthly === Infinity) return; // unmetered tier
+  balanceRevision++;
   let remaining = credits;
   const monthlyRemaining = Math.max(0, monthly - (cachedTier.credits_used || 0));
   const fromMonthly = Math.min(monthlyRemaining, remaining);
   cachedTier.credits_used = (cachedTier.credits_used || 0) + fromMonthly;
   remaining -= fromMonthly;
-  if (remaining > 0 && (cachedTier.pack_credits || 0) > 0) {
-    const fromPack = Math.min(cachedTier.pack_credits, remaining);
-    cachedTier.pack_credits -= fromPack;
-    remaining -= fromPack;
-  }
   if (remaining > 0 && (cachedTier.bonus_credits || 0) > 0) {
     const fromBonus = Math.min(cachedTier.bonus_credits, remaining);
     cachedTier.bonus_credits -= fromBonus;
     remaining -= fromBonus;
+  }
+  if (remaining > 0 && (cachedTier.pack_credits || 0) > 0) {
+    const fromPack = Math.min(cachedTier.pack_credits, remaining);
+    cachedTier.pack_credits -= fromPack;
+    remaining -= fromPack;
   }
 }
 
@@ -83,10 +96,12 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
   // wait — so the "not enough credits" notice shows immediately instead of after a tier fetch.
   // Refresh the cache in the background for next time; the worker's 429 is the authoritative
   // backstop for any staleness (an over-optimistic cache still gets blocked server-side).
-  if (cachedTier) {
+  // While holds are active, recheck even a negative cache. A completed
+  // sibling request may just have released the remaining balance.
+  if (cachedTier && !deliveryChecksEnabled()) {
     const cachedAvailable = getAvailableCredits(cachedTier);
     if (cachedAvailable !== Infinity && cachedAvailable < cost) {
-      fetchUserTier().then(setCachedTier).catch(() => { /* keep cached */ });
+      refreshBalance().catch(() => { /* keep cached */ });
       return { ok: false, available: cachedAvailable, tier: (cachedTier.tier) };
     }
   }
@@ -94,8 +109,7 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
   // Cache says affordable (or none yet) → confirm with a fresh read (catches a just-ran-out).
   let tier = cachedTier;
   try {
-    tier = await fetchUserTier();
-    setCachedTier(tier);
+    tier = await refreshBalance();
   } catch {
     /* keep whatever we had cached */
   }

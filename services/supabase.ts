@@ -2,6 +2,9 @@
 import { createClient, SupabaseClient, User, Session } from '@supabase/supabase-js';
 import { readFirstTouch } from '../utils/firstTouch';
 import { trackFunnel } from '../utils/funnel';
+import { clearChatRetrievalOwner } from './chatIndex';
+import { configureBookIndexSync } from '../utils/bookIndexConfig';
+import { configureDeliveryChecks } from '../utils/deliveryConfig';
 
 // These will be set by the user in the app's connection settings.
 // Default to empty strings — the app works offline without Supabase.
@@ -46,11 +49,15 @@ export function isSupabaseConfigured(): boolean {
 }
 
 export async function bootstrapSupabase(): Promise<boolean> {
+  configureBookIndexSync(false);
+  configureDeliveryChecks(false);
   const alreadyConfigured = isSupabaseConfigured();
   try {
     const res = await fetch('/api/config');
     if (!res.ok) return alreadyConfigured;
     const data = await res.json();
+    configureBookIndexSync(data.bookIndexSync,data.bookPreparation);
+    configureDeliveryChecks(data.deliveryChecks);
     if (data.country) _detectedCountry = data.country;
     if (data.stripePlusPriceId) localStorage.setItem('stripe_plus_price_id', data.stripePlusPriceId);
     if (data.stripeProPriceId) localStorage.setItem('stripe_pro_price_id', data.stripeProPriceId);
@@ -79,25 +86,79 @@ export async function bootstrapSupabase(): Promise<boolean> {
   return alreadyConfigured;
 }
 
+// ---- Password recovery state ----
+// A recovery link signs the user in (that is how GoTrue authorises the password change), so the
+// session alone can't tell "recovering" from "signed in". We persist a marker keyed to the user
+// until the new password is saved, so a reload mid-recovery re-opens the reset form instead of
+// unlocking the app.
+const RECOVERY_KEY = 'decode_password_recovery';
+const RECOVERY_REDIRECT_PARAM = 'password_recovery';
+let _authCallbackError: string | null = null;
+
+export function markPasswordRecovery(userId: string) {
+  try { localStorage.setItem(RECOVERY_KEY, userId); } catch {}
+}
+export function clearPasswordRecovery() {
+  try { localStorage.removeItem(RECOVERY_KEY); } catch {}
+}
+/** True when `userId`'s session came from a recovery link whose password reset isn't finished. */
+export function isPasswordRecoveryPending(userId: string | null | undefined): boolean {
+  try {
+    const pending = localStorage.getItem(RECOVERY_KEY);
+    if (!pending) return false;
+    if (userId && pending === userId) return true;
+    localStorage.removeItem(RECOVERY_KEY); // stale: signed out, or a different account
+  } catch {}
+  return false;
+}
+/** One-shot: why an auth redirect (OAuth / email link) failed, for the AuthGate to show. */
+export function consumeAuthCallbackError(): string | null {
+  const e = _authCallbackError;
+  _authCallbackError = null;
+  return e;
+}
+
 export async function handleOAuthCallback(): Promise<Session | null> {
   const params = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.slice(1));
   const code = params.get('code');
-  if (!code) return null;
+  const recovery = params.get(RECOVERY_REDIRECT_PARAM) === '1';
+  const errorCode = params.get('error_code') || hash.get('error_code');
+  const clearCallbackUrl = () => window.history.replaceState(window.history.state, '', window.location.pathname);
+
+  if (!code) {
+    if (errorCode || recovery) {
+      _authCallbackError = errorCode === 'otp_expired'
+        ? 'This link expired or was used. Request a new reset link.'
+        : 'This link could not be verified. Try again in the same browser.';
+      clearCallbackUrl();
+    }
+    return null;
+  }
 
   const client = getSupabase();
   if (!client) return null;
 
   try {
     const { data, error } = await client.auth.exchangeCodeForSession(code);
-    window.history.replaceState({}, '', window.location.pathname);
-    if (error) {
-      console.error('[Supabase] OAuth code exchange failed:', error.message);
+    if (error || !data.session) {
+      _authCallbackError = 'This link could not be verified. Try again in the same browser.';
+      return null;
+    }
+    // The installed SDK includes this field at runtime, but some declarations omit it.
+    if ('redirectType' in data && data.redirectType === 'PASSWORD_RECOVERY') {
+      markPasswordRecovery(data.session.user.id);
+    } else if (recovery) {
+      // The query flag routes failures to the recovery UI. It does not authorize a password reset.
+      _authCallbackError = 'That link was not a password reset link. Request a new one.';
       return null;
     }
     return data.session;
-  } catch (e) {
-    console.error('[Supabase] OAuth code exchange error:', e);
+  } catch {
+    _authCallbackError = 'This link could not be verified. Try again in the same browser.';
     return null;
+  } finally {
+    clearCallbackUrl();
   }
 }
 
@@ -165,6 +226,7 @@ export async function signInWithOAuth(provider: 'google' | 'github' | 'x' | 'dis
 }
 
 export async function signOut() {
+  clearPasswordRecovery();
   const client = getSupabase();
   if (!client) return;
   await client.auth.signOut();
@@ -186,6 +248,8 @@ export async function deleteAccount(): Promise<void> {
     const body = await res.json().catch(() => ({} as any));
     throw new Error((body as any).error || 'Failed to delete account. Please try again or contact support@decodebook.app.');
   }
+  // Account deletion reloads the page, so finish clearing the local index first.
+  await clearChatRetrievalOwner(session.user.id);
   await client.auth.signOut().catch(() => {});
 }
 
@@ -216,8 +280,23 @@ export async function getIdentities(): Promise<any[]> {
 export async function resetPassword(email: string) {
   const client = getSupabase();
   if (!client) throw new Error('Supabase not configured');
-  const { error } = await client.auth.resetPasswordForEmail(email);
+  const redirect = new URL('/', window.location.origin);
+  redirect.searchParams.set(RECOVERY_REDIRECT_PARAM, '1');
+  const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: redirect.href });
+  if (error?.status === 429 || error?.code === 'over_email_send_rate_limit') {
+    throw new Error('Too many requests. Try again later.');
+  }
   if (error) throw error;
+}
+
+// Finish a recovery: set the new password on the recovery session, then drop the marker.
+export async function updatePassword(password: string): Promise<User | null> {
+  const client = getSupabase();
+  if (!client) throw new Error('Supabase not configured');
+  const { data, error } = await client.auth.updateUser({ password });
+  if (error) throw error;
+  clearPasswordRecovery();
+  return data.user;
 }
 
 export async function getSession(): Promise<Session | null> {
@@ -234,7 +313,7 @@ export async function getUser(): Promise<User | null> {
   return data.user;
 }
 
-export function onAuthStateChange(callback: (user: User | null) => void): (() => void) | null {
+export function onAuthStateChange(callback: (user: User | null, event: string) => void): (() => void) | null {
   const client = getSupabase();
   if (!client) return null;
   const { data: { subscription } } = client.auth.onAuthStateChange((event, session) => {
@@ -251,7 +330,9 @@ export function onAuthStateChange(callback: (user: User | null) => void): (() =>
       if (!meta.first_touch) { try { trackFunnel('signup_success', { uid: user.id }); } catch {} } // funnel: fires once per user (first-ever session)
       if (Object.keys(data).length) client.auth.updateUser({ data }).catch(() => {});
     }
-    callback(user);
+    // Only emitted by non-PKCE recovery links (the PKCE path is tagged in handleOAuthCallback).
+    if (event === 'PASSWORD_RECOVERY' && user) markPasswordRecovery(user.id);
+    callback(user, event);
   });
   return () => subscription.unsubscribe();
 }
@@ -440,6 +521,73 @@ export async function fetchFigureFromCloud(bookId: string, figId: string): Promi
   } catch { return null; }
 }
 
+// --- Profile avatar -------------------------------------------------------------------------
+// One fixed object per user at {user_id}/avatar in the dedicated private 'profile-avatars' bucket
+// (sql/044): owner-only RLS on that exact name, WebP/JPEG only, small size cap — and independent
+// of the book-media storage quota. The client always uploads a small normalised square
+// (utils/avatar.ts), never the raw file.
+//
+// LEGACY: avatars were first stored at the same path inside 'book-media'. That copy is read as a
+// fallback while no new-bucket object can be read, and is deleted on the next save / remove.
+const AVATAR_BUCKET = 'profile-avatars';
+const AVATAR_MAX_UPLOAD_BYTES = 256 * 1024;                        // mirrors the bucket's file_size_limit
+const AVATAR_UPLOAD_TYPES = new Set(['image/webp', 'image/jpeg']); // mirrors its allowed_mime_types
+function avatarPath(userId: string): string { return `${userId}/avatar`; }
+const _avatarUrls = new Map<string, string | null>(); // per-page-load cache: uid -> object URL (null = none)
+
+function setAvatarCache(userId: string, blob: Blob | null): string | null {
+  const prev = _avatarUrls.get(userId);
+  if (prev) { try { URL.revokeObjectURL(prev); } catch {} }
+  const url = blob ? URL.createObjectURL(blob) : null;
+  _avatarUrls.set(userId, url);
+  return url;
+}
+
+/** Best-effort read: an object URL for the user's avatar, or null when absent / unreachable. */
+export async function fetchAvatarUrl(userId: string): Promise<string | null> {
+  if (_avatarUrls.has(userId)) return _avatarUrls.get(userId) ?? null;
+  const client = getSupabase();
+  if (!client || !userId) return null;
+  try {
+    const path = avatarPath(userId);
+    const cur = await client.storage.from(AVATAR_BUCKET).download(path);
+    if (!cur.error && cur.data) return setAvatarCache(userId, cur.data);
+    // No readable new-bucket avatar (or the bucket isn't there yet) — try the legacy copy.
+    const old = await client.storage.from(MEDIA_BUCKET).download(path);
+    if (old.error || !old.data) return null; // absent or unreachable — not cached, so a later open retries
+    return setAvatarCache(userId, old.data);
+  } catch { return null; }
+}
+
+export async function uploadAvatar(userId: string, blob: Blob): Promise<string> {
+  const client = getSupabase();
+  if (!client) throw new Error('Supabase not configured');
+  if (!AVATAR_UPLOAD_TYPES.has(blob.type)) throw new Error('Could not process that image.');
+  if (blob.size > AVATAR_MAX_UPLOAD_BYTES) throw new Error('Processed image is too large — try a different image.');
+  const path = avatarPath(userId);
+  // cacheControl 0: the path is fixed, so a replaced image must not be served from HTTP cache.
+  const { error } = await client.storage.from(AVATAR_BUCKET)
+    .upload(path, blob, { upsert: true, contentType: blob.type, cacheControl: '0' });
+  if (error) throw new Error(error.message || 'Upload failed.');
+  // The new object now wins every read; drop the superseded legacy copy. Best-effort: if this
+  // fails it stays shadowed, and removeAvatar deletes it before touching the new one.
+  try { await client.storage.from(MEDIA_BUCKET).remove([path]); } catch {}
+  return setAvatarCache(userId, blob) as string;
+}
+
+export async function removeAvatar(userId: string): Promise<void> {
+  const client = getSupabase();
+  if (!client) throw new Error('Supabase not configured');
+  const path = avatarPath(userId);
+  // Legacy copy FIRST, and its failure aborts: deleting only the new object would let the old
+  // image reappear through the read fallback. (Removing a missing object is not an error.)
+  const legacy = await client.storage.from(MEDIA_BUCKET).remove([path]);
+  if (legacy.error) throw new Error(legacy.error.message || 'Could not remove the image.');
+  const { error } = await client.storage.from(AVATAR_BUCKET).remove([path]);
+  if (error) throw new Error(error.message || 'Could not remove the image.');
+  setAvatarCache(userId, null);
+}
+
 // --- Generated-file cloud sync (opt-in, quota-bounded) --------------------------------------
 // The GEN_FILES panel lets a user mirror selected generated deliverables (translations, audio,
 // podcasts, images, videos, mind-maps) to the same private 'book-media' bucket so they're
@@ -492,14 +640,15 @@ export async function listSyncedGenFiles(): Promise<{ keys: Set<string>; bytes: 
 export interface SyncedFileMeta { filename?: string; fileType?: string; size?: number; bookId?: string; bookTitle?: string; timestamp?: number; }
 export interface SyncedFileRow { file_key: string; filename: string; file_type: string; size: number; book_id: string; book_title: string; synced_at: number; }
 
-export async function uploadGenFileToCloud(key: string, blob: Blob, meta?: SyncedFileMeta): Promise<boolean> {
+export async function uploadGenFileToCloud(key: string, blob: Blob, meta?: SyncedFileMeta,
+  write?: { owner: string; replace: boolean }): Promise<boolean> {
   const client = getSupabase();
   if (!client || !key || !blob) return false;
   try {
     const user = await getUser();
-    if (!user) return false;
+    if (!user || (write && write.owner !== user.id)) return false;
     const { error } = await client.storage.from(MEDIA_BUCKET)
-      .upload(genFilePath(user.id, key), blob, { upsert: true, contentType: blob.type || 'application/octet-stream' });
+      .upload(genFilePath(user.id, key), blob, { upsert: write?.replace ?? true, contentType: blob.type || 'application/octet-stream' });
     if (error) {
       // The sql/039 trigger rejects an over-quota upload with this message — propagate it so the
       // caller can show the "out of space" prompt (the client meter can undercount: the server also
@@ -534,12 +683,12 @@ export async function removeGenFileFromCloud(key: string): Promise<boolean> {
 }
 
 // Pull one synced generated file's blob from the cloud (CLOUD-mode download / save).
-export async function fetchGenFileFromCloud(key: string): Promise<Blob | null> {
+export async function fetchGenFileFromCloud(key: string, owner?: string): Promise<Blob | null> {
   const client = getSupabase();
   if (!client || !key) return null;
   try {
     const user = await getUser();
-    if (!user) return null;
+    if (!user || (owner !== undefined && user.id !== owner)) return null;
     const { data, error } = await client.storage.from(MEDIA_BUCKET).download(genFilePath(user.id, key));
     if (error || !data) return null;
     return data;
@@ -647,6 +796,8 @@ export async function reconcileCloudFiles(): Promise<{ backfilled: number; remov
 }
 
 export interface CreditHistoryEntry {
+  usageRowId?: string; // distinct namespace from the ledger id
+  id?: string;       // bigint cast to text by PostgREST, before JSON parsing
   delta: number;      // negative = consumed, positive = added
   type: string;       // 'consume' | 'earn' | 'purchase' | 'bonus' | 'renewal' | 'partial-marker'
   reason: string;     // action name or description
@@ -656,37 +807,69 @@ export interface CreditHistoryEntry {
   model?: string;     // served model (consumption only) — used to show Balanced/Premium mode
 }
 
-// Unified credit history: consumption from usage_logs + additions from credit_ledger.
-// Degrades gracefully if credit_ledger doesn't exist yet (returns just consumption).
-export async function fetchCreditHistory(userId: string, limit = 50): Promise<CreditHistoryEntry[]> {
+// Notifications need the ledger alone. A failed read must not advance the
+// inbox cursor or be treated as a successfully fetched empty ledger.
+export async function fetchCreditLedger(userId: string, limit = 50, before?: Pick<CreditHistoryEntry, 'id' | 'created_at'>): Promise<CreditHistoryEntry[] | null> {
   const client = getSupabase();
-  if (!client) return [];
-  const fetchUsage = async () => {
-    let res = await client.from('usage_logs').select('action, credits_cost, created_at, book_title, model, session_id')
-      .eq('user_id', userId).order('created_at', { ascending: false }).limit(limit);
-    // session_id column may not exist yet (migration 021 not run) → retry without it.
-    if (res.error) res = await client.from('usage_logs').select('action, credits_cost, created_at, book_title, model')
-      .eq('user_id', userId).order('created_at', { ascending: false }).limit(limit);
-    return res;
+  if (!client) return null;
+  let query = client.from('credit_ledger').select('id::text, delta, type, reason, created_at')
+    .eq('user_id', userId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+  if (before) {
+    if (!/^\d+$/.test(before.id || '') || !/^[\d:T.\-+Z]+$/.test(before.created_at)) return null;
+    query = query.or(`created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`);
+  }
+  const { data, error } = await query;
+  if (error || !data || data.some(r => typeof r.id !== 'string' || !/^\d+$/.test(r.id))) return null;
+  return data.map(r => ({ id: r.id, delta: r.delta || 0, type: r.type, reason: r.reason || r.type, created_at: r.created_at }));
+}
+
+// Page by (time, id) on each source. A page boundary is never an execution
+// boundary. Never construct balances from half a session or a failed ledger read.
+export async function fetchCreditHistory(userId: string, pageSize = 500, signal?: AbortSignal): Promise<CreditHistoryEntry[]> {
+  const client = getSupabase();
+  const failed = () => new Error('Credit history unavailable.');
+  if (!client || !userId) throw failed();
+  const limit = Math.max(1, Math.min(500, Math.trunc(pageSize) || 500));
+  const pages = async (usage: boolean) => {
+    const entries: CreditHistoryEntry[] = [];
+    const seen = new Set<string>();
+    let before: { id: string; created_at: string } | undefined;
+    for (;;) {
+      if (signal?.aborted) throw failed();
+      let page: any[];
+      if (usage) {
+        let query = client.from('usage_logs')
+          .select('id::text, action, credits_cost, created_at, book_title, model, session_id')
+          .eq('user_id', userId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+        if (before) query = query.or(`created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`);
+        const {data, error} = await (signal ? query.abortSignal(signal) : query);
+        if (error || !data) throw failed();
+        page = data;
+      } else {
+        const result = await fetchCreditLedger(userId, limit, before);
+        if (!result) throw failed();
+        page = result;
+      }
+      for (const r of page) {
+        if (typeof r.id !== 'string' || !/^\d+$/.test(r.id) || seen.has(r.id) ||
+            typeof r.created_at !== 'string' || !/^[\d:T.\-+Z]+$/.test(r.created_at) ||
+            !Number.isFinite(Date.parse(r.created_at))) throw failed();
+        seen.add(r.id);
+        if (!usage) { entries.push(r); continue; }
+        // The carry-over debit is an internal transfer, represented by its bonus receipt.
+        if (r.action === 'creditCarryover') continue;
+        const partial = r.model === '__partial__' && !r.credits_cost;
+        if (!partial && !r.credits_cost) continue;
+        entries.push({ usageRowId: r.id, delta: partial ? 0 : -r.credits_cost,
+          type: partial ? 'partial-marker' : 'consume', reason: r.action,
+          book: r.book_title || undefined, created_at: r.created_at,
+          session: r.session_id || undefined, model: r.model || undefined });
+      }
+      if (page.length < limit) return entries;
+      const last = page[page.length - 1];
+      before = { id: last.id, created_at: last.created_at };
+    }
   };
-  const [usage, ledger] = await Promise.all([
-    fetchUsage(),
-    client.from('credit_ledger').select('delta, type, reason, created_at')
-      .eq('user_id', userId).order('created_at', { ascending: false }).limit(limit),
-  ]);
-  const usageRows = (usage.data || []) as any[];
-  const consume: CreditHistoryEntry[] = usageRows
-    // 'creditCarryover' is an internal accounting charge (free credits moved to bonus on upgrade) —
-    // it's represented in history by the "+N Free credits carried over" bonus line, not as a usage.
-    .filter(r => (r.credits_cost || 0) !== 0 && r.action !== 'creditCarryover')
-    .map(r => ({ delta: -(r.credits_cost || 0), type: 'consume', reason: r.action, book: r.book_title || undefined, created_at: r.created_at, session: r.session_id || undefined, model: r.model || undefined }));
-  // Zero-credit "generation stopped part-way" markers → let the UI tag the delivered work "(Partial)".
-  const markers: CreditHistoryEntry[] = usageRows
-    .filter(r => (r.credits_cost || 0) === 0 && r.model === '__partial__')
-    .map(r => ({ delta: 0, type: 'partial-marker', reason: r.action, book: r.book_title || undefined, created_at: r.created_at, session: r.session_id || undefined }));
-  const adds: CreditHistoryEntry[] = (ledger.data || [])
-    .map((r: any) => ({ delta: r.delta || 0, type: r.type, reason: r.reason || r.type, created_at: r.created_at }));
-  return [...consume, ...markers, ...adds]
-    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-    .slice(0, limit);
+  const [usage, ledger] = await Promise.all([pages(true), pages(false)]);
+  return [...usage, ...ledger].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }

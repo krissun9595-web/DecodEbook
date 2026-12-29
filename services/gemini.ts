@@ -1,3 +1,7 @@
+import { translateBatch } from '../utils/translationBatch';
+import { deliveryChecksEnabled, notifyWalletChange } from '../utils/deliveryConfig';
+import { runBatches, shareBatch } from '../utils/paidBatches';
+import { safeJsonParse } from '../utils/structuredAnswer';
 
 import { GoogleGenAI, Type, Content, Part } from "@google/genai";
 import { BookStructure, Chapter, Concept, DictionaryEntry, FileContext, MindMapNode, NotebookItem } from "../types";
@@ -7,6 +11,7 @@ import { INSUFFICIENT_CREDITS, VIDEO_BLOCKED, applyLocalCharge, isInsufficientCr
 import { extractChapterFromSource } from "../utils/sourceIndex";
 import { buildLocalTextStructure, buildStructureAnalysisText, isReadableChapterTitle } from "../utils/structureAnalysis";
 import { PDF_TEXT_EXTRACTION_VERSION } from "../utils/sourceVersion";
+import { chatDocumentVersion, type ChatSource } from '../utils/chatDocument';
 
 let _userApiKey: string | null = null;
 const DEFAULT_TEXT_MODEL = 'gemini-3.6-flash'; // translate default; geo-routed to deepseek-v4-pro for CN via setLLMModel
@@ -86,13 +91,15 @@ export const modelFor = (fn: string): string => FUNCTION_MODELS[fn] || DEFAULT_T
 // build-time/bundled key fallback — the server key stays server-side behind the /api/gemini proxy.
 const getDirectKey = () => _userApiKey || '';
 const useProxy = () => !getDirectKey();
+const guardResults = () => deliveryChecksEnabled() && useProxy();
+const missingAsset = (message:string) => guardResults() ? Object.assign(new Error(message),{status:422}) : new Error(message);
 const isGeminiModel = (model?: string) => { const m = model || _selectedModel; return !m.startsWith('gpt-') && !m.startsWith('claude-') && !m.startsWith('deepseek'); };
 // gemini-3.x Pro is a reasoning model that ONLY works with thinking (thinkingBudget 0 →
 // 400 INVALID_ARGUMENT). Flash/lite allow disabling thinking for speed/cost. So only
 // disable thinking for non-pro models; pro keeps its default (dynamic) thinking.
 const modelRequiresThinking = (model?: string) => /pro/i.test(model || '');
 const isMissingProviderKeyError = (message: string): boolean =>
-  /(?:openai|anthropic)\s+api\s+key\s+not\s+configured/i.test(message);
+  message === 'Text option not configured.' || /(?:openai|anthropic)\s+api\s+key\s+not\s+configured/i.test(message);
 
 interface TokenInfo {
   total: number;
@@ -111,40 +118,29 @@ interface TokenInfo {
 export const countCjkChars = (s: string): number =>
   (s.match(/[㐀-鿿豈-﫿぀-ヿ가-힯]/g) || []).length;
 
-// Per-EXECUTION session id (ambient). A generation calls beginUsageSession(label) before its many
-// sub-calls and endUsageSession() after; every usage_logs row it produces carries the same id + label,
-// so the Credit History groups a whole generation into ONE immutable line — and a re-run (new session)
-// is a SEPARATE line, never a rewrite of the previous one. Format: `<Friendly Label>#<uuid>`.
-let _usageSession: string | null = null;
-export const beginUsageSession = (label: string): void => {
-  const rand = (typeof crypto !== 'undefined' && (crypto as any).randomUUID) ? (crypto as any).randomUUID() : `${_currentBook.length}-${performance.now()}`;
-  _usageSession = `${label}#${rand}`;
-};
-export const endUsageSession = (): void => { _usageSession = null; };
-
-// A PREP sub-step (prompt / script / concept generation that PRECEDES the actual media call) gets its
-// OWN Credit-History line, labeled by the prep action, instead of collapsing under the media's
-// "... generation" line. Reuses the current session's random suffix so the two lines stay correlatable
-// (same execution). Falls back to a sessionless row (still labeled by action) when outside a session.
-const prepSession = (label: string): string | undefined => {
-  if (!_usageSession) return undefined;
-  return `${label}#${_usageSession.split('#')[1] || ''}`;
-};
-
-// Video models differ on content policy, so the prompt guidance must too (don't steer them identically).
-// Veo (Google) HARD-blocks real, identifiable people via RAI and fails the whole ~85s generation, so
-// steer it to symbolic/conceptual visuals. Seedance (BytePlus) doesn't apply that block, so don't
-// needlessly abstract it. Keyed by the active model → add a model's rule here as policies are learned.
-// The "no on-screen text" base applies to every model.
-// (video prompt guidance moved server-side: worker/prompts.ts videoScene)
-
-// A unique idempotency key per charge, so the durable client write (supabase.ts) can re-send a
-// row after a tab-close / crash without double-charging (ON CONFLICT DO NOTHING on usage_id).
+// Each operation holds its own immutable context across awaits. A second tab,
+// lookup or media module cannot replace the session of an in-flight operation.
 const newUsageId = (): string => {
-  try { return (crypto as any).randomUUID(); } catch { return `u-${Date.now()}-${Math.round(Math.random() * 1e9)}`; }
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 };
+
+export const beginUsageSession = (label: string, book = _currentBook) => {
+  const id = newUsageId();
+  return Object.freeze({ id, session: label + '#' + id, book, mode: _genMode, image: _imageModel, video: _videoModel, speech: _ttsModel });
+};
+export type UsageSession = ReturnType<typeof beginUsageSession>;
+const preparation = (run: UsageSession, label: string) => label + '#' + run.id;
 
 const trackUsage = (action: string, tokens: TokenInfo | number = 0, model?: string, extraUnits?: { chars?: number; cjkChars?: number; seconds?: number; images?: number }, sessionId?: string, usageId?: string) => {
+  // A direct, personal-key call has no wallet entry. With server settlement
+  // enabled only the server's posted charge can change a displayed balance.
+  if (deliveryChecksEnabled()) { notifyWalletChange(); return; }
+  if (!useProxy()) return;
   const t: TokenInfo = typeof tokens === 'number'
     ? { total: tokens, input: 0, output: 0 }
     : tokens;
@@ -156,9 +152,7 @@ const trackUsage = (action: string, tokens: TokenInfo | number = 0, model?: stri
   // charge instantly (no tier round-trip) — the reason a low-credit user's "not enough" notice
   // now appears immediately even on the boundary action.
   applyLocalCharge(creditsCost);
-  // Explicit sessionId wins over the ambient one — used to group a whole page-view's translation
-  // (current page + its prefetch) into ONE credit line, immune to the deferred translation job chain.
-  const session = sessionId ?? _usageSession;
+  const session = sessionId ?? null;
   // Explicit usageId (passed by a caller that also sent it to the worker) lets the worker's Phase-A
   // dual-write dedupe against this client write on the SAME id; otherwise generate a fresh one.
   const uid = usageId || newUsageId();
@@ -171,11 +165,12 @@ const trackUsage = (action: string, tokens: TokenInfo | number = 0, model?: stri
 // Credit History can tag the delivered-partial work as e.g. "Audio generation (Partial)". Harmless if
 // no batches were charged — the grouping simply has nothing to tag.
 export const PARTIAL_MARKER = '__partial__';
-export const logGenerationPartial = (action: string) => {
-  const session = _usageSession;
+export const logGenerationPartial = (action: string, run?: UsageSession) => {
+  if (!run || !useProxy()) return;
+  const { session, book } = run;
   const usageId = newUsageId();
   getUser().then(user => {
-    if (user) logUsage(user.id, action, 0, 0, 0, 0, 0, PARTIAL_MARKER, _currentBook || null, session, usageId);
+    if (user) logUsage(user.id, action, 0, 0, 0, 0, 0, PARTIAL_MARKER, book || null, session, usageId);
   }).catch(() => {});
 };
 
@@ -189,9 +184,30 @@ const extractTokens = (response: any): TokenInfo => {
   return { total: input + output, input, output, cached };
 };
 
-const getAuthHeaders = async (): Promise<Record<string, string>> => {
+// Keep the existing local estimate and retry behavior in the observation arm.
+// The optional validation arm only estimates a charge once it sees an image.
+function imageReply(response:any, charge:()=>void, redraw:boolean):string {
+  const guarded=guardResults();
+  if (!guarded) charge();
+  for (const part of response.candidates?.[0]?.content?.parts || []) {
+    const image=part?.inlineData;
+    if (!image || part.thought) continue;
+    if (guarded) {
+      if (typeof image.data!=='string' || !image.data.trim() ||
+          (image.mimeType && !image.mimeType.startsWith('image/'))) continue;
+      charge();
+    }
+    const mime=((guarded || redraw) && image.mimeType) || 'image/png';
+    return `data:${mime};base64,${image.data}`;
+  }
+  throw missingAsset('No image was generated.');
+}
+
+const getAuthHeaders = async (owner?: string): Promise<Record<string, string>> => {
   if (!useProxy()) return {};
   const session = await getSession();
+  if (owner !== undefined && owner !== (session?.user?.id ?? ''))
+    throw Object.assign(new Error('Account changed. Reopen the book.'), { status: 409 });
   return session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : {};
 };
 
@@ -199,7 +215,9 @@ const getAuthHeaders = async (): Promise<Record<string, string>> => {
 // usageId, so this is a no-op double vs the client's own write). Reused by getAi() (SDK calls) AND
 // the direct media fetches (image / video / seedance). Text tokens come from the response; media
 // units (chars/seconds/images) are passed here.
-type UsageMeta = { usageId?: string; action?: string; model?: string; book?: string; session?: string; chars?: number; cjkChars?: number; seconds?: number; images?: number };
+// Diagnostic hints only. The Worker never derives an entitlement or price from these.
+type TranslationPurpose = 'page' | 'prefetch' | 'fallback' | 'fragment';
+type UsageMeta = { owner?: string; purpose?: TranslationPurpose; usageId?: string; action?: string; model?: string; book?: string; session?: string; chars?: number; cjkChars?: number; seconds?: number; images?: number };
 const usageHeaders = (meta?: UsageMeta): Record<string, string> => {
   const h: Record<string, string> = {};
   if (!meta?.usageId) return h;
@@ -207,6 +225,7 @@ const usageHeaders = (meta?: UsageMeta): Record<string, string> => {
   if (meta.action)          h['X-Db-Action']  = meta.action;
   if (meta.model)           h['X-Db-Model']   = meta.model;
   if (meta.book)            h['X-Db-Book']    = encodeURIComponent(meta.book); // may be non-ASCII
+  if (meta.purpose)         h['X-Db-Purpose'] = meta.purpose;
   if (meta.session)         h['X-Db-Session'] = meta.session;
   if (meta.chars != null)   h['X-Db-Chars']   = String(meta.chars);
   if (meta.cjkChars != null)h['X-Db-Cjk']     = String(meta.cjkChars);
@@ -217,7 +236,7 @@ const usageHeaders = (meta?: UsageMeta): Record<string, string> => {
 
 const getAi = async (meta?: UsageMeta) => {
   if (useProxy()) {
-    const headers = { ...(await getAuthHeaders()), ...usageHeaders(meta) };
+    const headers = { ...(await getAuthHeaders(meta?.owner)), ...usageHeaders(meta) };
     return new GoogleGenAI({
       apiKey: 'proxy',
       httpOptions: { baseUrl: `${window.location.origin}/api/gemini`, headers },
@@ -232,14 +251,18 @@ const callUnifiedLLM = async (params: {
   systemInstruction?: string;
   generationConfig?: any;
   creditAction?: string;
+  purpose?: TranslationPurpose;
+  owner?: string;
+  usageId?: string; // one logical translation unit, including transport retries
+  book?: string;
   creditSession?: string; // groups this call's charge under a specific credit-history line
   signal?: AbortSignal;   // optional cancellation (used by chat); existing callers omit it
 }): Promise<string> => {
-  const model = params.model || resolveModel(params.creditAction);
+  const model = params.model || resolveModel(params.creditAction || 'translate');
 
   if (isGeminiModel(model)) {
-    const usageId = newUsageId();
-    const ai = await getAi({ usageId, action: params.creditAction || 'translate', model, book: _currentBook || undefined, session: params.creditSession });
+    const usageId = params.usageId || newUsageId();
+    const ai = await getAi({ owner: params.owner, usageId, action: params.creditAction || 'translate', model, book: params.book ?? _currentBook, session: params.creditSession, purpose: params.purpose });
     const config: any = {};
     if (params.systemInstruction) config.systemInstruction = params.systemInstruction;
     if (params.generationConfig) Object.assign(config, params.generationConfig);
@@ -250,8 +273,8 @@ const callUnifiedLLM = async (params: {
     return response.text || '';
   }
 
-  const llmUsageId = newUsageId();
-  const headers = { ...(await getAuthHeaders()), ...usageHeaders({ usageId: llmUsageId, action: params.creditAction || 'translate', model, book: _currentBook || undefined, session: params.creditSession }) };
+  const llmUsageId = params.usageId || newUsageId();
+  const headers = { ...(await getAuthHeaders(params.owner)), ...usageHeaders({ usageId: llmUsageId, action: params.creditAction || 'translate', model, book: params.book ?? _currentBook, session: params.creditSession, purpose: params.purpose }) };
   const res = await fetch('/api/llm/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
@@ -274,10 +297,11 @@ const callUnifiedLLM = async (params: {
     if (/insufficient credits/i.test(message)) throw new Error(INSUFFICIENT_CREDITS);
     if (res.status === 429) throw new Error('The AI service is busy right now — please wait a moment and try again.');
     if (model !== DEFAULT_TEXT_MODEL && isMissingProviderKeyError(message)) {
-      console.warn(`${message}; falling back to ${DEFAULT_TEXT_MODEL}.`);
+      console.warn('Using the default text option.');
       return callUnifiedLLM({ ...params, model: DEFAULT_TEXT_MODEL });
     }
-    throw new Error(message);
+    if (!guardResults()) throw new Error(message);
+    throw Object.assign(new Error(message),{status:res.status});
   }
   const data = await res.json() as any;
   const usage = data.usage || {};
@@ -285,32 +309,9 @@ const callUnifiedLLM = async (params: {
     total: usage.total_tokens || 0,
     input: usage.prompt_tokens || 0,
     output: usage.completion_tokens || 0,
+    cached: usage.cached_tokens ?? 0,
   }, model, undefined, params.creditSession, llmUsageId);
   return data.text || '';
-};
-
-const safeJsonParse = <T>(text: string): T => {
-  if (!text) throw new Error("Empty text provided to parser");
-  
-  // 1. Remove markdown code blocks
-  let clean = text.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
-  
-  // 2. Try direct parse
-  try {
-    return JSON.parse(clean);
-  } catch (e) {
-    // 3. Try to extract the first JSON object or array
-    const match = clean.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
-    if (match) {
-      try {
-        return JSON.parse(match[0]);
-      } catch (e2) {
-        // Fall through to error
-      }
-    }
-    console.error("JSON Parse Failed. Raw text:", text);
-    throw new Error("Failed to parse structured data from model response.");
-  }
 };
 
 export const cleanGenAiText = (text: string): string => {
@@ -340,7 +341,11 @@ const withRetry = async <T>(fn: () => Promise<T>, retries = 3, delay = 2000, sig
       throw new Error(INSUFFICIENT_CREDITS);
     }
 
-    console.warn(`Gemini API Request Failed [${code}]. Retries left: ${retries}.`);
+    // Never redispatch an ambiguous response. Transport failure can arrive
+    // after dispatch, even when the browser has no response or HTTP status.
+    if (deliveryChecksEnabled() && (error?.name === 'AbortError' ||
+        ![429, 503].includes(Number(error?.status ?? error?.response?.status ?? error?.code)))) throw error;
+    console.warn('Generation attempt failed',code,retries);
 
     const isRetryable = 
       code === 429 || 
@@ -420,10 +425,11 @@ export const translateFigureText = async (
   targetLanguage: string,
   signal?: AbortSignal,
 ): Promise<{ box: [number, number, number, number]; original: string; translated: string }[]> => {
+  const usageId = newUsageId();
+  const run = beginUsageSession('Figure translation');
   try {
     return await withRetry(async () => {
-      const usageId = newUsageId();
-      const ai = await getAi({ usageId, action: 'translateFigureText', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
+      const ai = await getAi({ usageId, action: 'translateFigureText', model: 'gemini-3.6-flash', book: run.book, session: run.session });
       const response = await ai.models.generateContent({
         model: 'gemini-3.6-flash',
         contents: {
@@ -456,7 +462,7 @@ export const translateFigureText = async (
           },
         },
       });
-      trackUsage('translateFigureText', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
+      trackUsage('translateFigureText', extractTokens(response), 'gemini-3.6-flash', undefined, run.session, usageId);
       const raw = response.text;
       if (!raw) return [];
       const data = safeJsonParse<{ labels?: any[] }>(raw);
@@ -490,10 +496,11 @@ export const redrawFigureTranslated = async (
   height?: number,
 ): Promise<string | null> => {
   const ratio = width && height ? closestRatio(width, height) : undefined;
+  const usageId = newUsageId();
+  const run = beginUsageSession('Figure redraw');
   try {
     return await withRetry(async () => {
-      const usageId = newUsageId();
-      const ai = await getAi({ usageId, action: 'redrawFigureTranslated', model: FIGURE_REDRAW_MODEL, book: _currentBook || undefined, session: _usageSession || undefined, images: 1 });
+      const ai = await getAi({ usageId, action: 'redrawFigureTranslated', model: FIGURE_REDRAW_MODEL, book: run.book, session: run.session, images: 1 });
       const response = await ai.models.generateContent({
         model: FIGURE_REDRAW_MODEL,
         contents: {
@@ -504,14 +511,7 @@ export const redrawFigureTranslated = async (
         },
         config: { abortSignal: signal, ...(ratio ? { imageConfig: { aspectRatio: ratio } } : {}) } as any,
       });
-      trackUsage('redrawFigureTranslated', extractTokens(response), FIGURE_REDRAW_MODEL, undefined, undefined, usageId);
-      for (const part of response.candidates?.[0]?.content?.parts || []) {
-        if (part.inlineData) return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
-      }
-      // The model answered but emitted no image (e.g. it returned text / declined to edit). Surface a
-      // reason the UI can show rather than a silent null.
-      const why = response.candidates?.[0]?.finishReason || response.text?.slice(0, 120) || 'no image in response';
-      throw new Error(`Image model returned no image (${why})`);
+      return imageReply(response, () => trackUsage('redrawFigureTranslated', extractTokens(response), FIGURE_REDRAW_MODEL, undefined, run.session, usageId),true);
     }, 3, 2000, signal);
   } catch (e) {
     // Propagate the real reason (credit block, API/model error, empty response) so the UI can show it
@@ -521,10 +521,11 @@ export const redrawFigureTranslated = async (
 };
 
 export const analyzeBookStructure = async (file: FileContext): Promise<BookStructure> => {
+  const usageId = newUsageId();
+  const run = beginUsageSession('Book analysis');
   try {
     return await withRetry(async () => {
-      const usageId = newUsageId();
-      const ai = await getAi({ usageId, action: 'analyzeBookStructure', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
+      const ai = await getAi({ usageId, action: 'analyzeBookStructure', model: 'gemini-3.6-flash', book: run.book, session: run.session });
 
       // Switched to gemini-3.6-flash to prevent 429 Resource Exhausted errors on Pro quota
       const response = await ai.models.generateContent({
@@ -565,7 +566,7 @@ export const analyzeBookStructure = async (file: FileContext): Promise<BookStruc
         }
       });
 
-      trackUsage('analyzeBookStructure', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
+      trackUsage('analyzeBookStructure', extractTokens(response), 'gemini-3.6-flash', undefined, run.session, usageId);
       if (!response.text) throw new Error("Empty response from model");
 
       const data = safeJsonParse<any>(response.text);
@@ -618,13 +619,23 @@ export const analyzeBookStructure = async (file: FileContext): Promise<BookStruc
   }
 };
 
-export const translateSentences = async (sentences: string[], targetLanguage: string, sessionId?: string): Promise<string[]> => {
-  if (sentences.length === 0) return [];
-  // All of this call's batches log under ONE credit line. When the reader passes a shared sessionId,
-  // a page's translation AND its next-page prefetch combine into a single line; otherwise this call is
-  // its own "Translation" line. Explicit (not ambient) so it's immune to the deferred job chain.
-  const rand = (typeof crypto !== 'undefined' && (crypto as any).randomUUID) ? (crypto as any).randomUUID() : String(sentences.length);
-  const creditSession = sessionId || `Translation#${rand}`;
+export const translateSentences = async (
+  sentences: string[], targetLanguage: string, sessionId?: string, prefetch = false,
+  view?: {
+    run: UsageSession;
+    owner?: string;
+    current: () => boolean;
+    delivered: (source:string, translation:string) => void;
+  },
+): Promise<string[]> => {
+  const guarded = deliveryChecksEnabled();
+  if (sentences.length === 0 || (guarded && prefetch)) return [];
+  const creditSession = sessionId || view?.run.session || 'Translation#' + newUsageId();
+  const context = { creditSession, book: view?.run.book ?? _currentBook,
+    model: resolveModel('translate', view?.run.mode), owner: guarded ? view?.owner : undefined };
+  const checkView = () => {
+    if (guarded && view && !view.current()) throw new DOMException('Aborted', 'AbortError');
+  };
   const batchSize = 10;
   const results: string[] = [];
   const SEGMENT_ID_PREFIX = 'DBSEG';
@@ -673,15 +684,21 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
       !/\b(?:who|which|that|with|without|because|while|when|where|helped|acknowledge|acknowledgments?|friendship|families)\b/iu.test(trimmed);
   };
 
+  const fragments = new Map<string, { id:string; result?:string }>();
   const translateShortFragment = async (fragment: string): Promise<string> => {
+    checkView();
+    const part = fragments.get(fragment) ?? { id:newUsageId() };
+    if (part.result) return part.result;
+    if (guarded) fragments.set(fragment, part);
     const text = await callUnifiedLLM({
       contents: {
         parts: [{ text: pref('phrase', { lang: targetLanguage, fragment }) }]
       },
       creditAction: 'translate',
-      creditSession,
+      ...context, usageId: part.id, purpose: prefetch ? 'prefetch' : 'fragment',
     });
-    return cleanGenAiText(text || '').trim();
+    part.result = cleanGenAiText(text || '').trim();
+    return part.result;
   };
 
   const translateNameListPassage = async (sentence: string): Promise<string | null> => {
@@ -737,27 +754,8 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
 
   const buildSegmentId = (absoluteIndex: number): string => `${SEGMENT_ID_PREFIX}_${absoluteIndex.toString().padStart(4, '0')}`;
 
-  const parseAlignedBatch = (
-    value: unknown,
-    batchItems: { id: string; text: string }[]
-  ): string[] | null => {
-    if (!Array.isArray(value)) return null;
-
-    const byId = new Map<string, string>();
-    for (const item of value) {
-      if (!item || typeof item !== 'object') return null;
-      const entry = item as { id?: unknown; translation?: unknown };
-      if (typeof entry.id !== 'string' || typeof entry.translation !== 'string') return null;
-      if (byId.has(entry.id)) return null;
-      byId.set(entry.id, entry.translation.trim());
-    }
-
-    if (byId.size !== batchItems.length) return null;
-    const aligned = batchItems.map(item => byId.get(item.id) || '');
-    return aligned.every(Boolean) ? aligned : null;
-  };
-
-  const translateSinglePassage = async (sentence: string): Promise<string> => {
+  const translateSinglePassage = async (sentence: string, usageId:string|undefined, fallback = false): Promise<string> => {
+    checkView();
     const deterministicListTranslation = await translateNameListPassage(sentence);
     if (deterministicListTranslation) return deterministicListTranslation;
 
@@ -767,14 +765,17 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
         parts: [{ text: pref('passage', { lang: targetLanguage, tokenPrefix: NAME_TOKEN_PREFIX, passage: protectedPassage.text }) }]
       },
       creditAction: 'translate',
-      creditSession,
+      ...context, usageId, purpose: prefetch ? 'prefetch' : fallback ? 'fallback' : 'page',
     });
     return restoreProtectedNames(cleanGenAiText(text || '').trim(), protectedPassage.names);
   };
 
   for (let i = 0; i < sentences.length;) {
     if (isLongSemicolonList(sentences[i])) {
-      results.push(await withRetry(() => translateSinglePassage(sentences[i])));
+      const passageId=guarded ? newUsageId() : undefined;
+      const translated = await withRetry(() => translateSinglePassage(sentences[i],passageId));
+      if (guarded) view?.delivered(sentences[i], translated);
+      results.push(translated);
       i += 1;
       continue;
     }
@@ -785,13 +786,16 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
       i += 1;
     }
 
-    const batchResult = await withRetry(async () => {
+    const batchId=guarded ? newUsageId() : undefined;
+    const segmentIds=new Map<string,string>();
+    const batchResult = await translateBatch(batch,async () => {
+      checkView();
       const text = await callUnifiedLLM({
         contents: {
           parts: [{ text: pref('segments', { lang: targetLanguage, count: batch.length, batchJson: JSON.stringify(batch) }) }]
         },
         creditAction: 'translate',
-        creditSession,
+        ...context, usageId: batchId, purpose: prefetch ? 'prefetch' : 'page',
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: {
@@ -807,13 +811,11 @@ export const translateSentences = async (sentences: string[], targetLanguage: st
           }
         }
       });
-      const parsed = safeJsonParse<unknown>(text || "[]");
-      const aligned = parseAlignedBatch(parsed, batch);
-      if (aligned) return aligned;
-
-      console.warn('Translation batch failed strict id alignment; falling back to single-segment translation.');
-      return Promise.all(batch.map(item => translateSinglePassage(item.text)));
-    });
+      return safeJsonParse<unknown>(text || "[]");
+    },item=>{
+      if (guarded && !segmentIds.has(item.id)) segmentIds.set(item.id,newUsageId());
+      return translateSinglePassage(item.text,segmentIds.get(item.id),true);
+    },withRetry,guarded,view?.delivered);
     results.push(...batchResult);
     if (i < sentences.length) {
         await new Promise(r => setTimeout(r, 200));
@@ -861,7 +863,7 @@ export const generatePodcastAudio = async (
   language: string = 'English',
   onPhase?: (phase: 'script' | 'audio') => void,
   // RESUME support (all optional → caller owns the cache; gemini stays decoupled from fileCache):
-  //  signal      → STOP aborts per-line TTS (finished lines already cached, in-flight line not billed)
+  //  signal      → STOP cancels the wait and stops scheduling new TTS lines
   //  lineCache   → reuse a previously-synthesized line (no charge) / persist each completed line
   //  cachedScript→ on resume, reuse the already-paid script so the dialogue (and line keys) match
   //  onScript    → emit the fresh script immediately so the caller can cache it before line TTS
@@ -869,148 +871,150 @@ export const generatePodcastAudio = async (
   opts?: {
     signal?: AbortSignal;
     onProgress?: (done: number, total: number) => void;
-    lineCache?: { get: (voice: string, text: string) => Promise<string | null>; set: (voice: string, text: string, b64: string) => void };
+    lineCache?: { get: (voice: string, text: string) => Promise<string | null>; set: (voice: string, text: string, b64: string) => Promise<void> | void };
+    run?: UsageSession;
     cachedScript?: { script: string; episodeTitle: string };
-    onScript?: (script: string, episodeTitle: string) => void;
+    onScript?: (script: string, episodeTitle: string) => Promise<void> | void;
   }
 ): Promise<{ audio: string; script: string; episodeTitle: string }> => {
-  return withRetry(async () => {
-    let parsedResponse: { script: string, episodeTitle: string };
-    if (opts?.cachedScript?.script) {
-      parsedResponse = opts.cachedScript; // RESUME: reuse the already-paid script (same dialogue → line cache keys match)
-      parsedResponse.script = ensureFirstSpeakerLabeled(parsedResponse.script, hosts.host1, hosts.host2); // also fix a pre-fix cached script
-    } else {
+  const run = opts?.run ?? beginUsageSession('Audio generation');
+  const scriptSession = preparation(run, 'Podcast script');
+  let parsedResponse: { script: string, episodeTitle: string };
+  if (opts?.cachedScript?.script) {
+    parsedResponse = { ...opts.cachedScript }; // RESUME: reuse the already-paid script (same dialogue → line cache keys match)
+    parsedResponse.script = ensureFirstSpeakerLabeled(parsedResponse.script, hosts.host1, hosts.host2); // also fix a pre-fix cached script
+  } else {
     onPhase?.('script');
-    const scriptModel = resolveModel('podcastScript');
+    const scriptModel = resolveModel('podcastScript',run.mode);
     const usageId = newUsageId();
-    const ai = await getAi({ usageId, action: 'podcastScript', model: scriptModel, book: _currentBook || undefined, session: prepSession('Podcast script') });
-    const scriptResponse = await ai.models.generateContent({
-      model: scriptModel,
-      contents: {
-        parts: [
-          getChapterPart(file, chapter), // only THIS chapter — not the whole book (the podcast is per-chapter); huge saving on large books
-          { text: pref('podcastScript', { tone, lang: language, title: chapter.title, host1: hosts.host1, host2: hosts.host2, desc1: hosts.desc1, desc2: hosts.desc2 }) }
-        ]
-      },
-      config: {
-        responseMimeType: "application/json",
-        ...(modelRequiresThinking(scriptModel) ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            episodeTitle: { type: Type.STRING },
-            script: { type: Type.STRING }
-          },
-          required: ["episodeTitle", "script"]
+    const scriptResponse = await withRetry(async () => {
+      const ai = await getAi({ usageId, action: 'podcastScript', model: scriptModel, book: run.book, session: scriptSession });
+      return ai.models.generateContent({
+        model: scriptModel,
+        contents: {
+          parts: [
+            getChapterPart(file, chapter), // only THIS chapter — not the whole book (the podcast is per-chapter); huge saving on large books
+            { text: pref('podcastScript', { tone, lang: language, title: chapter.title, host1: hosts.host1, host2: hosts.host2, desc1: hosts.desc1, desc2: hosts.desc2 }) }
+          ]
+        },
+        config: {
+          responseMimeType: "application/json",
+          ...(modelRequiresThinking(scriptModel) ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              episodeTitle: { type: Type.STRING },
+              script: { type: Type.STRING }
+            },
+            required: ["episodeTitle", "script"]
+          }
         }
-      }
-    });
-
-    trackUsage('podcastScript', extractTokens(scriptResponse), scriptModel, undefined, undefined, usageId);
+      });
+    }, 3, 2000, opts?.signal);
+    trackUsage('podcastScript', extractTokens(scriptResponse), scriptModel, undefined, scriptSession, usageId);
     parsedResponse = safeJsonParse<{ script: string, episodeTitle: string }>(scriptResponse.text || "{}");
     if (!parsedResponse.script) throw new Error("Script generation failed");
     parsedResponse.script = ensureFirstSpeakerLabeled(parsedResponse.script, hosts.host1, hosts.host2); // model sometimes drops the first "Alex:"
-    opts?.onScript?.(parsedResponse.script, parsedResponse.episodeTitle); // cache the fresh (normalized) script NOW so a partial stop can resume
+    await opts?.onScript?.(parsedResponse.script, parsedResponse.episodeTitle); // cache the fresh (normalized) script NOW so a partial stop can resume
+  }
+
+  // Parse script into speaker/text lines
+  const cleanedLines = parsedResponse.script
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .split('\n')
+    .filter((l: string) => l.trim().length > 0);
+
+  const voiceMap: Record<string, string> = {
+    [hosts.host1.toLowerCase()]: hosts.voice1,
+    [hosts.host2.toLowerCase()]: hosts.voice2,
+  };
+
+  const dialogueLines: { speaker: string; text: string; voice: string }[] = [];
+  for (const line of cleanedLines) {
+    const m = line.match(new RegExp(`^\\s*(?:${hosts.host1}|${hosts.host2})\\s*:\\s*`, 'i'));
+    if (!m) continue;
+    const rawName = m[0].replace(/:\s*$/, '').trim();
+    const voice = voiceMap[rawName.toLowerCase()] || hosts.voice1;
+    const text = line.substring(m[0].length).trim();
+    if (text) dialogueLines.push({ speaker: rawName, text, voice });
+  }
+
+  if (dialogueLines.length === 0) throw new Error("No dialogue lines parsed from script");
+
+  onPhase?.('audio');
+  // Per-line single-speaker TTS — each line locked to its voice. Cache-first per line so a STOP +
+  // re-run RESUMES: finished lines are reused (no re-charge) and only the missing ones synthesize.
+  const BATCH_SIZE = 3;
+  const total = dialogueLines.length;
+  const audioChunks: string[] = new Array(total);
+  let done = 0;
+  opts?.onProgress?.(0, total);
+  const lineAudio = shareBatch<string>();
+  const stopped = () => !!opts?.signal?.aborted;
+  await runBatches(dialogueLines, BATCH_SIZE, async (line, idx) => {
+    const audio = await lineAudio(JSON.stringify([line.voice,line.text]), async () => {
+      const cached = await opts?.lineCache?.get(line.voice, line.text).catch(() => null);
+      if (cached) return cached;
+      if (stopped()) throw new DOMException('Aborted','AbortError');
+      const result = await generateSpeech(line.text, line.voice, opts?.signal, run);
+      await opts?.lineCache?.set(line.voice, line.text, result);
+      return result;
+    });
+    audioChunks[idx] = audio;
+    done++;
+    opts?.onProgress?.(done, total);
+  }, stopped);
+  if (stopped()) throw new DOMException('Aborted','AbortError');
+
+  // Normalize each segment individually, then concatenate
+  const TARGET_PEAK = 0.9 * 32767;
+  const normalizedSegments: Uint8Array[] = [];
+  for (const b64 of audioChunks) {
+    const raw = window.atob(b64);
+    const sampleCount = Math.floor(raw.length / 2);
+    const samples = new Int16Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+      samples[i] = raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8);
     }
-
-    // Parse script into speaker/text lines
-    const cleanedLines = parsedResponse.script
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .split('\n')
-      .filter((l: string) => l.trim().length > 0);
-
-    const voiceMap: Record<string, string> = {
-      [hosts.host1.toLowerCase()]: hosts.voice1,
-      [hosts.host2.toLowerCase()]: hosts.voice2,
-    };
-
-    const dialogueLines: { speaker: string; text: string; voice: string }[] = [];
-    for (const line of cleanedLines) {
-      const m = line.match(new RegExp(`^\\s*(?:${hosts.host1}|${hosts.host2})\\s*:\\s*`, 'i'));
-      if (!m) continue;
-      const rawName = m[0].replace(/:\s*$/, '').trim();
-      const voice = voiceMap[rawName.toLowerCase()] || hosts.voice1;
-      const text = line.substring(m[0].length).trim();
-      if (text) dialogueLines.push({ speaker: rawName, text, voice });
+    let peak = 0;
+    for (let i = 0; i < sampleCount; i++) {
+      const abs = Math.abs(samples[i]);
+      if (abs > peak) peak = abs;
     }
-
-    if (dialogueLines.length === 0) throw new Error("No dialogue lines parsed from script");
-
-    onPhase?.('audio');
-    // Per-line single-speaker TTS — each line locked to its voice. Cache-first per line so a STOP +
-    // re-run RESUMES: finished lines are reused (no re-charge) and only the missing ones synthesize.
-    const BATCH_SIZE = 3;
-    const total = dialogueLines.length;
-    const audioChunks: string[] = new Array(total);
-    let done = 0;
-    opts?.onProgress?.(0, total);
-    for (let i = 0; i < total; i += BATCH_SIZE) {
-      if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError'); // STOP → finished lines kept+cached, rest not billed
-      const batch = dialogueLines.slice(i, i + BATCH_SIZE);
-      await Promise.all(batch.map(async (line, bi) => {
-        const idx = i + bi;
-        try {
-          const cached = await opts?.lineCache?.get(line.voice, line.text);
-          if (cached) { audioChunks[idx] = cached; done++; opts?.onProgress?.(done, total); return; } // reuse → no charge
-        } catch { /* not cached → synthesize */ }
-        if (opts?.signal?.aborted) return;
-        const res = await generateSpeech(line.text, line.voice, opts?.signal);
-        audioChunks[idx] = res;
-        opts?.lineCache?.set(line.voice, line.text, res); // persist so a resume reuses it
-        done++; opts?.onProgress?.(done, total);
-      }));
-    }
-    if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-
-    // Normalize each segment individually, then concatenate
-    const TARGET_PEAK = 0.9 * 32767;
-    const normalizedSegments: Uint8Array[] = [];
-    for (const b64 of audioChunks) {
-      const raw = window.atob(b64);
-      const sampleCount = Math.floor(raw.length / 2);
-      const samples = new Int16Array(sampleCount);
+    if (peak > 0 && peak < 16384) {
+      const gain = TARGET_PEAK / peak;
       for (let i = 0; i < sampleCount; i++) {
-        samples[i] = raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8);
+        samples[i] = Math.max(-32768, Math.min(32767, Math.round(samples[i] * gain)));
       }
-      let peak = 0;
-      for (let i = 0; i < sampleCount; i++) {
-        const abs = Math.abs(samples[i]);
-        if (abs > peak) peak = abs;
-      }
-      if (peak > 0 && peak < 16384) {
-        const gain = TARGET_PEAK / peak;
-        for (let i = 0; i < sampleCount; i++) {
-          samples[i] = Math.max(-32768, Math.min(32767, Math.round(samples[i] * gain)));
-        }
-      }
-      normalizedSegments.push(new Uint8Array(samples.buffer));
     }
+    normalizedSegments.push(new Uint8Array(samples.buffer));
+  }
 
-    const totalLen = normalizedSegments.reduce((acc, s) => acc + s.length, 0);
-    const combined = new Uint8Array(totalLen);
-    let offset = 0;
-    for (const seg of normalizedSegments) {
-      combined.set(seg, offset);
-      offset += seg.length;
-    }
-    let binary = '';
-    const CHUNK = 8192;
-    for (let i = 0; i < combined.length; i += CHUNK) {
-      binary += String.fromCharCode(...combined.subarray(i, i + CHUNK));
-    }
-    const finalAudio = window.btoa(binary);
+  const totalLen = normalizedSegments.reduce((acc, s) => acc + s.length, 0);
+  const combined = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const seg of normalizedSegments) {
+    combined.set(seg, offset);
+    offset += seg.length;
+  }
+  let binary = '';
+  const CHUNK = 8192;
+  for (let i = 0; i < combined.length; i += CHUNK) {
+    binary += String.fromCharCode(...combined.subarray(i, i + CHUNK));
+  }
+  const finalAudio = window.btoa(binary);
 
-    // NOTE: the podcast audio is billed by the per-line generateSpeech('tts') calls above (each is a
-    // real TTS API call). The old aggregate trackUsage('podcastAudio') here double-charged the same
-    // dialogue, so it's removed.
-    return { audio: finalAudio, script: parsedResponse.script, episodeTitle: parsedResponse.episodeTitle };
-  });
+  // NOTE: the podcast audio is billed by the per-line generateSpeech('tts') calls above (each is a
+  // real TTS API call). The old aggregate trackUsage('podcastAudio') here double-charged the same
+  // dialogue, so it's removed.
+  return { audio: finalAudio, script: parsedResponse.script, episodeTitle: parsedResponse.episodeTitle };
 };
 
-export const extractConcepts = async (file: FileContext, chapter: Chapter): Promise<Concept[]> => {
+export const extractConcepts = async (file: FileContext, chapter: Chapter, run = beginUsageSession('Concept extraction')): Promise<Concept[]> => {
+  const usageId = newUsageId();
+  const session = preparation(run, 'Concept extraction');
   return withRetry(async () => {
-    const usageId = newUsageId();
-    const ai = await getAi({ usageId, action: 'extractConcepts', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: prepSession('Concept extraction') });
+    const ai = await getAi({ usageId, action: 'extractConcepts', model: 'gemini-3.6-flash', book: run.book, session });
     const response = await ai.models.generateContent({
       model: "gemini-3.6-flash",
       contents: {
@@ -1036,22 +1040,25 @@ export const extractConcepts = async (file: FileContext, chapter: Chapter): Prom
         }
       }
     });
-    trackUsage('extractConcepts', extractTokens(response), 'gemini-3.6-flash', undefined, undefined, usageId);
+    trackUsage('extractConcepts', extractTokens(response), 'gemini-3.6-flash', undefined, session, usageId);
     return safeJsonParse<Concept[]>(response.text || "[]");
   });
 };
 
 const isFalImageModel = (model: string) => model.startsWith('fal-ai/');
 
-export const generateConceptImage = async (visualPrompt: string, style: string = 'Digital Art', aspectRatio: string = '1:1'): Promise<string> => {
-  if (isFalImageModel(_imageModel)) {
+export const generateConceptImage = async (visualPrompt: string, style: string = 'Digital Art', aspectRatio: string = '1:1', run = beginUsageSession('Image generation')): Promise<string> => {
+  const usageId = newUsageId();
+  if (isFalImageModel(run.image)) {
     return withRetry(async () => {
       const authHeaders = await getAuthHeaders();
+      const billing = usageHeaders({ usageId, action: 'generateImage', model: run.image, images: 1,
+        book: run.book, session: run.session });
       const res = await fetch('/api/fal/image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        headers: { 'Content-Type': 'application/json', ...authHeaders, ...billing },
         body: JSON.stringify({
-          model: _imageModel,
+          model: run.image,
           prompt: `${style} style: ${visualPrompt}`,
           aspect_ratio: aspectRatio,
           resolution: '2K',
@@ -1059,13 +1066,14 @@ export const generateConceptImage = async (visualPrompt: string, style: string =
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: 'Image generation failed' }));
-        const message = (err as any).error || 'fal.ai image generation failed';
+        const message = (err as any).error || 'Image generation failed.';
         if (/insufficient credits/i.test(message)) throw new Error(INSUFFICIENT_CREDITS);
         if (res.status === 429) throw new Error('The AI service is busy right now — please wait a moment and try again.');
         throw new Error(message);
       }
       const data = await res.json() as any;
-      trackUsage('generateImage');
+      if (guardResults() && !data?.imageUrl) throw missingAsset('No image was generated.');
+      trackUsage('generateImage', 0, run.image, { images: 1 }, run.session, usageId);
       return data.imageUrl;
     });
   }
@@ -1076,10 +1084,9 @@ export const generateConceptImage = async (visualPrompt: string, style: string =
   }
 
   return withRetry(async () => {
-    const usageId = newUsageId();
-    const ai = await getAi({ usageId, action: 'generateImage', model: _imageModel, book: _currentBook || undefined, session: _usageSession || undefined, images: 1 });
+    const ai = await getAi({ usageId, action: 'generateImage', model: run.image, book: run.book, session: run.session, images: 1 });
     const response = await ai.models.generateContent({
-      model: _imageModel,
+      model: run.image,
       contents: { parts: [{ text: `${style} style: ${visualPrompt}` }] },
       config: {
           imageConfig: {
@@ -1088,19 +1095,16 @@ export const generateConceptImage = async (visualPrompt: string, style: string =
           }
       }
     });
-    trackUsage('generateImage', extractTokens(response), _imageModel, undefined, undefined, usageId);
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
-      if (part.inlineData) return `data:image/png;base64,${part.inlineData.data}`;
-    }
-    throw new Error("No image generated");
+    return imageReply(response, () => trackUsage('generateImage', extractTokens(response), run.image, undefined, usageId),false);
   });
 };
 
 
 export const translateDictionary = async (entries: DictionaryEntry[], targetLanguage: string): Promise<DictionaryEntry[]> => {
   if (entries.length === 0) return [];
+  const charge = { usageId: newUsageId(), creditSession: beginUsageSession('Translation').session, book: _currentBook, model: resolveModel('translate') };
   return withRetry(async () => {
-    const text = await callUnifiedLLM({
+    const text = await callUnifiedLLM({ ...charge,
       contents: {
         parts: [{ text: `Translate the following dictionary entries to ${targetLanguage}. Return JSON array.\n\nEntries: ${JSON.stringify(entries)}` }]
       },
@@ -1178,13 +1182,13 @@ const extractInteractionPcmBase64 = (data: any): string | null => {
   return btoa(out);
 };
 
-export const generateSpeech = async (text: string, voiceName: string = 'Kore', signal?: AbortSignal): Promise<string> => {
+export const generateSpeech = async (text: string, voiceName: string = 'Kore', signal?: AbortSignal, run = beginUsageSession('Audio generation')): Promise<string> => {
+  const usageId = newUsageId();
   return withRetry(async () => {
-    const usageId = newUsageId();
     const cjk = countCjkChars(text);
-    const meta: UsageMeta = { usageId, action: 'tts', model: _ttsModel, book: _currentBook || undefined, session: _usageSession || undefined, chars: text.length, cjkChars: cjk };
+    const meta: UsageMeta = { usageId, action: 'tts', model: run.speech, book: run.book, session: run.session, chars: text.length, cjkChars: cjk };
     const body = JSON.stringify({
-      model: _ttsModel,
+      model: run.speech,
       input: [{ type: 'user_input', content: [{ type: 'text', text }] }],
       response_format: { type: 'audio', mime_type: 'audio/l16' }, // headerless 24 kHz PCM
       generation_config: { speech_config: [{ voice: voiceName }] },
@@ -1196,7 +1200,7 @@ export const generateSpeech = async (text: string, voiceName: string = 'Kore', s
     const headers: Record<string, string> = proxied
       ? { ...(await getAuthHeaders()), ...usageHeaders(meta), 'Content-Type': 'application/json' }
       : { 'Content-Type': 'application/json', 'x-goog-api-key': getDirectKey() };
-    // STOP cancels the in-flight request → fetch rejects BEFORE trackUsage, so a stopped batch isn't billed.
+    // A stop aborts the wait. Already completed server-side parts can still be settled.
     const res = await fetch(url, { method: 'POST', headers, body, signal });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -1207,15 +1211,16 @@ export const generateSpeech = async (text: string, voiceName: string = 'Kore', s
     }
     const data = await res.json();
     const audioB64 = extractInteractionPcmBase64(data);
-    if (!audioB64) throw new Error('Failed to generate audio');
-    trackUsage('tts', 0, _ttsModel, { chars: text.length, cjkChars: cjk }, undefined, usageId);
+    if (!audioB64) throw missingAsset('No audio was generated.');
+    trackUsage('tts', 0, run.speech, { chars: text.length, cjkChars: cjk }, run.session, usageId);
     return audioB64;
   }, 3, 2000, signal);
 };
 
 export const translateText = async (text: string, targetLanguage: string): Promise<string> => {
+  const charge = { usageId: newUsageId(), creditSession: beginUsageSession('Translation').session, book: _currentBook, model: resolveModel('translate') };
   return withRetry(async () => {
-    return callUnifiedLLM({
+    return callUnifiedLLM({ ...charge,
       contents: {
         parts: [{ text: pref('translate', { lang: targetLanguage, text }) }]
       },
@@ -1225,8 +1230,9 @@ export const translateText = async (text: string, targetLanguage: string): Promi
 };
 
 export const getQuickDefinition = async (text: string, language: string): Promise<string> => {
+  const charge = { usageId: newUsageId(), creditSession: beginUsageSession('Definition').session, book: _currentBook, model: resolveModel('quickDefinition') };
   return withRetry(async () => {
-    const result = await callUnifiedLLM({
+    const result = await callUnifiedLLM({ ...charge,
       contents: {
         parts: [{ text: pref('defineIn', { lang: language, text }) }]
       },
@@ -1245,16 +1251,17 @@ export const getBilingualDefinition = async (
   text: string,
   targetLanguage: string | null,
 ): Promise<{ original: string; translated: string | null }> => {
+  const charge = { usageId: newUsageId(), creditSession: beginUsageSession('Definition').session, book: _currentBook, model: resolveModel('quickDefinition') };
   return withRetry(async () => {
     if (!targetLanguage) {
-      const result = await callUnifiedLLM({
+      const result = await callUnifiedLLM({ ...charge,
         contents: { parts: [{ text: pref('defineOwn', { text }) }] },
         creditAction: 'quickDefinition',
       });
       if (!result?.trim()) throw new Error("Empty definition generated");
       return { original: result.trim(), translated: null };
     }
-    const result = await callUnifiedLLM({
+    const result = await callUnifiedLLM({ ...charge,
       contents: { parts: [{ text: pref('defineBoth', { lang: targetLanguage, text }) }] },
       creditAction: 'quickDefinition',
       generationConfig: {
@@ -1266,7 +1273,7 @@ export const getBilingualDefinition = async (
         },
       },
     });
-    const parsed = JSON.parse(result);
+    const parsed = safeJsonParse<{original:string; translated?:string}>(result);
     if (!parsed?.original) throw new Error("Empty definition generated");
     return { original: String(parsed.original).trim(), translated: parsed.translated ? String(parsed.translated).trim() : null };
   });
@@ -1274,8 +1281,9 @@ export const getBilingualDefinition = async (
 
 export const batchGetDefinitions = async (items: { id: string, text: string }[], language: string): Promise<Record<string, string>> => {
   if (items.length === 0) return {};
+  const charge = { usageId: newUsageId(), creditSession: beginUsageSession('Definition').session, book: _currentBook, model: resolveModel('quickDefinition') };
   return withRetry(async () => {
-    const text = await callUnifiedLLM({
+    const text = await callUnifiedLLM({ ...charge,
       contents: {
         parts: [{ text: `Provide concise one-sentence definitions in ${language} for the following items. Return a JSON array of objects, each containing an "id" field (matching the input) and a "definition" field. \n\nItems: ${JSON.stringify(items)}` }]
       },
@@ -1337,12 +1345,8 @@ export const generateSummaryVideo = async (
   cachedPrompt?: string,          // RESUME: reuse an already-paid prompt (skip the videoPrompt charge)
   onPrompt?: (prompt: string) => void // emit the fresh prompt so the caller can cache it before the render
 ): Promise<Blob> => {
-  // One per-execution session so the video prompt + the render fold into ONE "Video generation"
-  // history line, and two separate videos never merge into one.
-  beginUsageSession('Video generation');
-  try {
-  return await withRetry(async () => {
-    const ai = await getAi();
+    const run = beginUsageSession('Video generation');
+    const promptSession = preparation(run, 'Video prompt');
     let videoPrompt: string;
     if (cachedPrompt) {
       videoPrompt = cachedPrompt; // RESUME: reuse the already-paid prompt → no videoPrompt charge
@@ -1351,20 +1355,20 @@ export const generateSummaryVideo = async (
     // Dedicated client for the prompt call ONLY, so the worker meters videoPrompt (a text
     // generateContent — safe to buffer) without tagging the generateVideos/poll requests.
     const vpUsageId = newUsageId();
-    const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: prepSession('Video prompt') });
-    const promptResponse = await promptAi.models.generateContent({
+    const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: run.book, session: promptSession });
+    const promptResponse = await withRetry(() => promptAi.models.generateContent({
       model: "gemini-3.6-flash",
       contents: {
         parts: [
           getChapterPart(file, chapter),
-          { text: pref('videoScene', { title: chapter.title, style, videoModel: _videoModel }) }
+          { text: pref('videoScene', { title: chapter.title, style, videoModel: run.video }) }
         ]
       },
       config: {
         thinkingConfig: { thinkingBudget: 0 }
       }
-    });
-    trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, undefined, vpUsageId);
+    }), 3, 2000, signal);
+    trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, promptSession, vpUsageId);
     videoPrompt = promptResponse.text || `Visual summary of ${chapter.title} in style of ${style}`;
     onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
     }
@@ -1374,9 +1378,10 @@ export const generateSummaryVideo = async (
     // charge when the operation reports done. The worker reads `done` from a CLONE and streams the
     // original body untouched (safe — unlike the earlier buffer-and-return that broke playback).
     const usageId = newUsageId();
-    const pollAi = await getAi({ usageId, action: 'videoVeo', model: _videoModel, book: _currentBook || undefined, session: _usageSession || undefined, seconds: VIDEO_SECONDS_DEFAULT });
-    let operation = await ai.models.generateVideos({
-      model: _videoModel,
+    const pollAi = await getAi({ usageId, action: 'videoVeo', model: run.video, book: run.book, session: run.session, seconds: VIDEO_SECONDS_DEFAULT });
+    // A transport failure while polling must never start a second render.
+    let operation = await pollAi.models.generateVideos({
+      model: run.video,
       prompt: videoPrompt,
       config: {
         numberOfVideos: 1,
@@ -1389,10 +1394,9 @@ export const generateSummaryVideo = async (
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError'); // STOP → stop polling before `done` → worker never charges
       onStatus("Synthesizing temporal data...");
       await abortableDelay(5000, signal);
-      operation = await pollAi.operations.getVideosOperation({operation: operation});
+      operation = await withRetry(() => pollAi.operations.getVideosOperation({operation}), 3, 2000, signal);
     }
 
-    trackUsage('videoVeo', { total: 0, input: videoPrompt.length, output: 0 }, _videoModel, undefined, undefined, usageId);
     onStatus("Finalizing transmission...");
     const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
     if (!downloadLink) {
@@ -1403,6 +1407,7 @@ export const generateSummaryVideo = async (
       if (reasons.length) console.warn('[veo] content filtered:', reasons[0]);
       throw new Error(VIDEO_BLOCKED);
     }
+    trackUsage('videoVeo', { total: 0, input: videoPrompt.length, output: 0 }, run.video, undefined, run.session, usageId);
     const authHeaders = await getAuthHeaders();
     const response = useProxy()
       ? await fetch('/api/gemini/video-download', {
@@ -1414,10 +1419,6 @@ export const generateSummaryVideo = async (
           headers: { 'x-goog-api-key': getDirectKey() },
         });
     return await assertVideoBlob(response);
-  });
-  } finally {
-    endUsageSession();
-  }
 };
 
 export const generateSeedanceVideo = async (
@@ -1431,38 +1432,40 @@ export const generateSeedanceVideo = async (
   cachedPrompt?: string,          // RESUME: reuse an already-paid prompt (skip the videoPrompt charge)
   onPrompt?: (prompt: string) => void // emit the fresh prompt so the caller can cache it before the render
 ): Promise<Blob> => {
-  // One per-execution session so prompt + render fold into ONE "Video generation" line.
-  beginUsageSession('Video generation');
-  try {
+  const run = beginUsageSession('Video generation');
+  const promptSession = preparation(run, 'Video prompt');
   let videoPrompt: string;
   if (cachedPrompt) {
     videoPrompt = cachedPrompt; // RESUME: reuse the already-paid prompt → no videoPrompt charge
   } else {
   onStatus("Crafting visual narrative...");
   const vpUsageId = newUsageId();
-  const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: _currentBook || undefined, session: _usageSession || undefined });
+  const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: run.book, session: promptSession });
   const promptResponse = await promptAi.models.generateContent({
     model: "gemini-3.6-flash",
     contents: {
       parts: [
         getChapterPart(file, chapter),
-        { text: pref('videoScene', { title: chapter.title, style, videoModel: _videoModel }) }
+        { text: pref('videoScene', { title: chapter.title, style, videoModel: run.video }) }
       ]
     },
     config: { thinkingConfig: { thinkingBudget: 0 } }
   });
-  trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, undefined, vpUsageId);
+  trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, promptSession, vpUsageId);
   videoPrompt = promptResponse.text || `Visual summary of ${chapter.title} in style of ${style}`;
   onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
   }
 
   onStatus("Transmitting to Cine Core...");
   const authHeaders = await getAuthHeaders();
+  const seedanceAction = run.video.includes('fast') ? 'videoSeedanceFast' : 'videoSeedance';
+  const usageId = newUsageId();
+  const dbHeaders = usageHeaders({ usageId, action: seedanceAction, model: run.video, book: run.book, session: run.session, seconds: VIDEO_SECONDS_DEFAULT });
   const createRes = await fetch('/api/seedance/generate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...authHeaders },
+    headers: { 'Content-Type': 'application/json', ...authHeaders, ...dbHeaders },
     body: JSON.stringify({
-      model: _videoModel,
+      model: run.video,
       prompt: videoPrompt,
       resolution,
       ratio: '16:9',
@@ -1478,9 +1481,6 @@ export const generateSeedanceVideo = async (
   // Meter at COMPLETION: the poll requests carry the metering headers so the worker records the
   // charge on the poll that reports 'succeeded' (not on download). Same usageId as the client's
   // trackUsage below → deduped to one row.
-  const seedanceAction = _videoModel.includes('fast') ? 'videoSeedanceFast' : 'videoSeedance';
-  const usageId = newUsageId();
-  const dbHeaders = usageHeaders({ usageId, action: seedanceAction, model: _videoModel, book: _currentBook || undefined, session: _usageSession || undefined, seconds: VIDEO_SECONDS_DEFAULT });
   let status = 'queued';
   let videoUrl: string | null = null;
   let tokensUsed = 0;
@@ -1494,14 +1494,16 @@ export const generateSeedanceVideo = async (
       body: JSON.stringify({ taskId }),
       signal,
     });
+    if (!pollRes.ok) throw new Error('Could not check the video. Try again later.');
     const pollData = await pollRes.json() as any;
+    if (!['queued','running','pending','processing','succeeded','failed'].includes(pollData.status)) throw new Error('Video generation interrupted.');
     status = pollData.status;
     videoUrl = pollData.videoUrl;
     if (pollData.tokensUsed) tokensUsed = pollData.tokensUsed;
   }
 
   if (status === 'failed' || !videoUrl) throw new Error('Video generation failed');
-  trackUsage(seedanceAction, { total: tokensUsed, input: videoPrompt.length, output: 0 }, _videoModel, undefined, undefined, usageId);
+  trackUsage(seedanceAction, { total: tokensUsed, input: videoPrompt.length, output: 0 }, run.video, undefined, run.session, usageId);
 
   onStatus("Finalizing transmission...");
   const dlRes = await fetch('/api/seedance/download', {
@@ -1510,42 +1512,55 @@ export const generateSeedanceVideo = async (
     body: JSON.stringify({ url: videoUrl }),
   });
   return await assertVideoBlob(dlRes);
-  } finally {
-    endUsageSession();
+};
+
+// Reuse the existing account library's extracted source. Compute this once per open document,
+// including after a cloud restore. No second copy of the book is written to chat storage.
+export interface ChatSession { source: ChatSource; searchText: string; }
+export async function createChatSession(file: FileContext, owner: string, bookId: string): Promise<ChatSession> {
+  if (!file.content || !bookId) throw new Error('Missing book content');
+  const part = getFilePart(file);
+  const extractor = JSON.stringify([file.sourceKind || '', file.sourceExtractorVersion || '']);
+  const hash = await chatDocumentVersion(owner, bookId, extractor, part);
+  let searchText = file.isText ? file.content.slice(0, 2000000) : '';
+  if (!file.isText) {
+    // Text and audio helpers also run in Node, where PDF.js cannot initialize a DOM.
+    const { getDocument } = await import('pdfjs-dist');
+    const bytes = Uint8Array.from(atob(file.content), c => c.charCodeAt(0));
+    const loading = getDocument({ data: bytes });
+    const pages: string[] = [];
+    try {
+      const pdf = await loading.promise;
+      let length = 0;
+      for (let n = 1; n <= pdf.numPages && length < 2_000_000; n++) {
+        const page = await pdf.getPage(n);
+        const content = await page.getTextContent();
+        const text = content.items.map(item => 'str' in item ? item.str : '').filter(Boolean).join(' ');
+        if (text.trim()) {
+          const block = `[Page ${n}]\n${text}`;
+          length += block.length + (pages.length ? 2 : 0);
+          pages.push(block);
+        }
+        page.cleanup();
+      }
+    } finally { await loading.destroy(); }
+    searchText = pages.join('\n\n').slice(0, 2000000);
+    if (!searchText.trim()) throw new Error('This PDF has no searchable text.');
   }
-};
+  return { source: {bookId, extractor, hash}, searchText };
+}
 
-// Stateless chat session: holds the document context + running conversation history. Each turn is a
-// fresh callUnifiedLLM call (Gemini is stateless under the hood, so this is token-equivalent to the
-// old ai.chats.sendMessage) — which means every message gets its own usage_id and is worker-metered
-// like every other generation (needed for server-authoritative billing). Same external interface as
-// before, so AIAssistant only changes the state type.
-const CHAT_SYSTEM_INSTRUCTION = pref('chatSys');
-export interface ChatSession { docParts: Part[]; history: Content[]; }
+export const usesPersonalChatKey = () => !useProxy();
 
-export const createChatSession = async (file: FileContext, history: Content[] = []): Promise<ChatSession> => {
-  return { docParts: [getFilePart(file)], history: [...history] };
-};
-
-export const sendMessageToChat = async (chat: ChatSession, message: string | Part[], signal?: AbortSignal): Promise<string> => {
-  const userParts: Part[] = typeof message === 'string' ? [{ text: message }] : message;
-  // The document is the first user turn (as before), then the accumulated dialogue, then this message.
-  const contents: Content[] = [
-    { role: 'user', parts: chat.docParts },
-    ...chat.history,
-    { role: 'user', parts: userParts },
-  ];
-  const text = await callUnifiedLLM({
-    model: resolveModel('chat'),
-    contents,
-    systemInstruction: CHAT_SYSTEM_INSTRUCTION,
-    creditAction: 'chat',
-    creditSession: `Chat#${newUsageId()}`, // one credit-history line per message
-    signal,
+// Existing personal-key mode stays direct and never creates a DecodEbook usage row.
+export async function sendPersonalChat(model: string, contents: Content[], signal: AbortSignal) {
+  if (!getDirectKey() || model !== resolveModel('chat')) throw new Error('Chat configuration changed');
+  const ai = new GoogleGenAI({ apiKey: getDirectKey() });
+  const result = await ai.models.generateContent({
+    model, contents, config: {
+      abortSignal: signal,
+      ...(!modelRequiresThinking(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+    },
   });
-  // Persist the turn for continuity on the next message (the SDK Chat did this internally).
-  chat.history.push({ role: 'user', parts: userParts });
-  chat.history.push({ role: 'model', parts: [{ text }] });
-  return text;
-};
-
+  return result.text || '';
+}

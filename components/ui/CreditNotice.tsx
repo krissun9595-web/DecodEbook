@@ -8,9 +8,12 @@ import { gateCost } from '../../services/pricing';
 // balance-aware: a user with SOME credits (just not enough for this action) sees
 // "Not enough credits" + what they have and what it needs — not a misleading
 // "Out of credits". Free users are steered to upgrade; pro users to buy a pack.
-export const CreditNotice: React.FC<{ tier: 'free' | 'plus' | 'pro'; action?: string; className?: string }> = ({ tier, action, className }) => {
+export const CreditNotice: React.FC<{
+  tier: 'free' | 'plus' | 'pro'; action?: string; className?: string;
+  quote?: {available:number; maximum:number};
+}> = ({ tier, action, className, quote }) => {
   const cached = getCachedTier();
-  const available = cached ? getAvailableCredits(cached) : 0;
+  const available = quote?.available ?? (cached ? getAvailableCredits(cached) : 0);
   const hasSome = available > 0 && available !== Infinity;
   const needed = action ? gateCost(action) : 0;
 
@@ -27,7 +30,7 @@ export const CreditNotice: React.FC<{ tier: 'free' | 'plus' | 'pro'; action?: st
     <StatusMessage
       variant="hazard"
       title={hasSome ? 'Not enough credits' : 'Out of credits'}
-      sub={detail + cta}
+      sub={quote ? `This reply needs up to ${quote.maximum} credits. You have ${available} available. No credits used.` : detail + cta}
       action={{
         label: tier === 'free' ? 'Upgrade' : 'Buy Extra Credits',
         onClick: () => openAccount(tier === 'free' ? 'upgrade' : 'packs'),

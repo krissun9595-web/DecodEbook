@@ -1,0 +1,5 @@
+{"step":"size","at":1797954168167,"ok":true,"fixed":{"ok":true,"tokens":9953,"cached":null,"ms":116},"first":{"ok":true,"tokens":9972,"cached":null,"ms":97},"last":{"ok":true,"tokens":10103,"cached":null,"ms":104},"elapsed":339}
+{"step":"limit","at":1797954168168,"generations":13,"caches":2,"ceiling":0.119042,"max":10103,"large":false}
+{"step":"ordinary-1","at":1797954169522,"ok":true,"ms":1333,"firstMs":1279,"match":true,"stop":true,"modelMatch":true,"input":9972,"cached":null,"output":7,"thoughts":null,"tools":null,"total":9979,"elapsed":1353}
+{"step":"create","at":1797954171860,"ok":true,"ms":2318,"tokens":9953,"created":1797954171693,"expires":1797955069635,"observed":1797954171850,"modelMatch":true,"elapsed":2338}
+{"step":"cleanup-main","at":1797954173582,"ok":true,"status":200,"ms":1400,"elapsed":1721}

@@ -9,7 +9,10 @@
 <link rel="canonical" href="https://decodebook.app/faq" />
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
 {"@type":"Question","name":"Which file formats are supported?","acceptedAnswer":{"@type":"Answer","text":"PDF, EPUB, TXT, MD, and HTML, up to 50 MB per file. Chapters, figures, footnotes, indexes, and two-column layouts are preserved faithfully."}},
-{"@type":"Question","name":"Is my book private?","acceptedAnswer":{"@type":"Answer","text":"Yes. Your files are processed for you alone, stored in per-user isolated space, encrypted at rest, and never used to train AI models."}},
+{"@type":"Question","name":"Is my book private?","acceptedAnswer":{"@type":"Answer","text":"Your library is private by default. DecodEbook does not use your content to train its own models. AI providers process your content under their own terms."}},
+{"@type":"Question","name":"How does AI Assistant search my book?","acceptedAnswer":{"@type":"Answer","text":"Before checking your balance, AI Assistant may send all searchable text in sections to an AI service, up to the first two million characters. Your browser saves the search index when possible. Answers use selected passages, recent chat and your question. A new device or edition may need a new index."}},
+{"@type":"Question","name":"Why is book search paused when I still have credits?","acceptedAnswer":{"@type":"Answer","text":"Book indexing and search have separate daily limits for each account and for the service. They reset at 00:00 UTC. If indexing pauses, you can still ask about books already indexed in this browser while searches are available. A question stopped at this step uses no credits."}},
+{"@type":"Question","name":"Why are some older chats missing?","acceptedAnswer":{"@type":"Answer","text":"Chat history is saved in this browser for your account and book version. Try the original browser, account and edition. Older chats without a verified account stay separate and are never sent with new questions."}},
 {"@type":"Question","name":"Do my free credits reset?","acceptedAnswer":{"@type":"Answer","text":"No — the 500 free credits are a one-time starter grant. Paid plans (Plus and Pro) get a fresh monthly allowance that resets each cycle, and purchased credit packs never expire."}},
 {"@type":"Question","name":"What happens when I run out of credits?","acceptedAnswer":{"@type":"Answer","text":"Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro, or buy a one-time credit pack."}},
 {"@type":"Question","name":"Can I use DecodEbook on my phone?","acceptedAnswer":{"@type":"Answer","text":"Yes — the full app works in any modern mobile browser, and your library syncs across devices through the cloud."}},
@@ -17,10 +20,10 @@
 {"@type":"Question","name":"Which languages can DecodEbook translate into?","acceptedAnswer":{"@type":"Answer","text":"20+ languages for translation, narration, podcasts, and the AI tutor. Set your target language in settings and switch it anytime."}},
 {"@type":"Question","name":"Does it work offline?","acceptedAnswer":{"@type":"Answer","text":"Generated audio, podcasts, and videos cache to your device and replay offline. Creating new generations requires a connection."}},
 {"@type":"Question","name":"Do I pay again to re-open or replay something?","acceptedAnswer":{"@type":"Answer","text":"Never. Generate once, replay forever — saved results re-open free, and replays are never re-billed."}},
-{"@type":"Question","name":"What are Core and Ultra modes?","acceptedAnswer":{"@type":"Answer","text":"Core uses cost-optimized AI models; Ultra uses the most capable ones. The mode sets both output quality and the credit cost of each action, shown in the in-app table."}},
+{"@type":"Question","name":"What are Core and Ultra modes?","acceptedAnswer":{"@type":"Answer","text":"Core uses cost-optimized AI models; Ultra uses the most capable ones. Core is designed for everyday reading tasks. Ultra uses more capable models where available and can cost more credits. Some actions cost the same in both modes, and the final credit cost can vary with the length of the input or output."}},
 {"@type":"Question","name":"Are figures and diagrams translated too?","acceptedAnswer":{"@type":"Answer","text":"Yes. Text inside figures is translated as an overlay in Core mode, or fully redrawn in high fidelity in Ultra mode."}},
 {"@type":"Question","name":"How do I cancel my subscription?","acceptedAnswer":{"@type":"Answer","text":"Through the billing portal in My Account, anytime. Your plan stays active until the end of the paid period, and purchased credit packs remain yours."}},
-{"@type":"Question","name":"Can I delete my account and data?","acceptedAnswer":{"@type":"Answer","text":"Yes. Account deletion removes your books, files, and usage records. Contact support@decodebook.app or use the in-app option."}},
+{"@type":"Question","name":"Can I delete my account and data?","acceptedAnswer":{"@type":"Answer","text":"Use the in-app option or contact support@decodebook.app. To remove local copies, clear site data on each device. Save anything you want to keep first."}},
 {"@type":"Question","name":"Can I download what I generate?","acceptedAnswer":{"@type":"Answer","text":"Yes — audio, scripts, images, and videos can be downloaded, exported, and shared. Your generated files are listed in one panel with optional cross-device sync."}},
 {"@type":"Question","name":"Do exports have a watermark?","acceptedAnswer":{"@type":"Answer","text":"Free exports carry a small DecodEbook mark; Plus and Pro export clean files. Upgrading also removes the mark from everything you generated before."}}
 ]}</script>
@@ -49,6 +52,7 @@
   .nav-links a:hover { color:#fff; text-decoration:none; }
   .lede { font-size:1.05rem; color:#e4e4e7; }
   .q { color:#e4e4e7; font-weight:600; margin:1.6em 0 .2em; }
+  .q[id] { scroll-margin-top:66px; }
 </style>
 </head>
 <body>
@@ -65,9 +69,15 @@
 
   <h2>Privacy</h2>
   <p class="q">Is my book private?</p>
-  <p>Yes. Your files are processed for you alone, stored in per-user isolated space, encrypted at rest, and never used to train AI models.</p>
+  <p>Your library is private by default. DecodEbook does not use your content to train its own models. AI providers process your content under their own terms.</p>
+  <p class="q">How does AI Assistant search my book?</p>
+  <p>Before checking your balance, AI Assistant may send all searchable text in sections to an AI service, up to the first two million characters. Your browser saves the search index when possible. Answers use selected passages, recent chat and your question. A new device or edition may need a new index.</p>
+  <p class="q">Why is book search paused when I still have credits?</p>
+  <p>Book indexing and search have separate daily limits for each account and for the service. They reset at 00:00 UTC. If indexing pauses, you can still ask about books already indexed in this browser while searches are available. A question stopped at this step uses no credits.</p>
+  <p class="q" id="chat-history">Why are some older chats missing?</p>
+  <p>Chat history is saved in this browser for your account and book version. Try the original browser, account and edition. Older chats without a verified account stay separate and are never sent with new questions.</p>
   <p class="q">Can I delete my account and data?</p>
-  <p>Yes. Account deletion removes your books, files, and usage records. Contact <a href="mailto:support@decodebook.app">support@decodebook.app</a> or use the in-app option.</p>
+  <p>Use the in-app option or contact <a href="mailto:support@decodebook.app">support@decodebook.app</a>. To remove local copies, clear site data on each device. Save anything you want to keep first.</p>
 
   <h2>Credits &amp; Billing</h2>
   <p class="q">Do my free credits reset?</p>
@@ -80,8 +90,9 @@
   <p>Never. Generate once, replay forever — saved results re-open free, and replays are never re-billed.</p>
   <p class="q">How do I cancel my subscription?</p>
   <p>Through the billing portal in My Account, anytime. Your plan stays active until the end of the paid period, and purchased credit packs remain yours.</p>
-  <p class="q">What are Core and Ultra modes?</p>
-  <p>Core uses cost-optimized AI models; Ultra uses the most capable ones. The mode sets both output quality and the credit cost of each action, shown in the in-app table. See <a href="/pricing">Pricing</a>.</p>
+  <p class="q" id="core-and-ultra">What are Core and Ultra modes?</p>
+  <p>Core uses cost-optimized models for everyday reading tasks. Ultra uses more capable models where available and can cost more credits. For example, Core translates text in figures as an overlay, while Ultra redraws the figure with the translated labels in place.</p>
+  <p>Change modes in System Config under Target Language. Some actions cost the same in both modes, and the final cost can vary with the input or output length. See My Account → Credit Balance for actual usage. See <a href="/docs/core-vs-ultra">Core vs. Ultra</a> for estimated costs and feature comparisons.</p>
 
   <h2>Using DecodEbook</h2>
   <p class="q">Which languages can DecodEbook translate into?</p>

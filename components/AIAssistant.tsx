@@ -1,35 +1,25 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { MessageSquare, X, Send, Cpu, Loader2, Minimize2, Maximize2, Minus, Mic, Square, StopCircle, AlertTriangle, Pencil, Copy, Check, RefreshCw, Share2, Volume2, Speech, Clock, MessageSquarePlus, MoreHorizontal, Pin, Trash2 } from 'lucide-react';
-import { createChatSession, sendMessageToChat, ChatSession, countCjkChars } from '../services/gemini';
+import { createChatSession, type ChatSession, type GenMode, countCjkChars } from '../services/gemini';
 import { FileContext } from '../types';
-import { Content } from "@google/genai";
-import { ensureCredits, isInsufficientCreditsError, getCachedTier, openAccount, OPEN_ACCOUNT_EVENT } from '../services/credits';
+import { useChatTurn, creditLabel, RECORDED_QUESTION, type Message } from './useChatTurn';
+import { ensureCredits, isInsufficientCreditsError, getCachedTier, OPEN_ACCOUNT_EVENT } from '../services/credits';
 import { playPronunciationAudio, stopPronunciationAudio } from '../services/pronunciationAudio';
-import { logError } from '../utils/analytics';
 import { creditsForAction } from '../services/pricing';
 import { getSelectedVoice } from '../services/voicePreference';
+import { watchRemovedBooks } from '../services/chatLibrary';
 import { CreditNotice } from './ui/CreditNotice';
 
 interface Props {
   fileContext: FileContext | null;
   bookTitle?: string;
   bookId?: string;
+  owner?: string;
+  mode: GenMode;
+  refreshBalance: (owner: string) => Promise<void>;
 }
 
-interface Message {
-  role: 'user' | 'model';
-  text: string;
-}
-
-// Chat history persists per book in localStorage so it survives a page refresh (it was memory-only
-// in a useRef before, which is why the conversation vanished on reload). Capped to the last 100 turns.
-const chatKey = (bookId: string) => `decode_chat_${bookId}`;
-const loadChatHistory = (bookId: string): Message[] => {
-  try { const raw = localStorage.getItem(chatKey(bookId)); const a = raw ? JSON.parse(raw) : null; return Array.isArray(a) ? a : []; } catch { return []; }
-};
-const saveChatHistory = (bookId: string, msgs: Message[]) => {
-  try { localStorage.setItem(chatKey(bookId), JSON.stringify(msgs.slice(-100))); } catch {}
-};
+const historyKey = (session: ChatSession) => 'decode_chats_v2.' + session.source.hash;
 
 // Multiple conversations per book (history list). Each session is one conversation.
 interface ChatSessionRecord {
@@ -52,8 +42,7 @@ const relativeTime = (ts: number): string => {
   if (days < 7) return `${days}d`;
   try { return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch { return `${days}d`; }
 };
-const sessionsKey = (bookId: string) => `decode_chats_${bookId}`;
-const greeting = (bookTitle?: string): Message => ({ role: 'model', text: `AI Assistant on, "${bookTitle || 'Unknown Source'}". \nReady for query.` });
+const greeting = (bookTitle?: string): Message => ({ role: 'model', localGreeting: true, text: `AI Assistant on, "${bookTitle || 'Unknown Source'}". \nReady for query.` });
 const newSessionId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const deriveTitle = (msgs: Message[]): string => {
   const firstUser = msgs.find(m => m.role === 'user');
@@ -65,18 +54,48 @@ const makeSession = (bookTitle?: string): ChatSessionRecord => {
   const now = Date.now();
   return { id: newSessionId(), title: 'New chat', messages: [greeting(bookTitle)], createdAt: now, updatedAt: now };
 };
-// Loads the per-book session list; migrates the old single-conversation key on first read.
-const loadSessions = (bookId: string): ChatSessionRecord[] => {
+// Local transcripts are keyed by the verified document's account + book + revision.
+// Unscoped legacy keys have no owner. Leave them intact and never include them in a prompt.
+const loadSessions = (key: string): ChatSessionRecord[] => {
   try {
-    const raw = localStorage.getItem(sessionsKey(bookId));
-    if (raw) { const a = JSON.parse(raw); if (Array.isArray(a) && a.length) return a; }
-    const old = loadChatHistory(bookId);
-    if (old.length > 0) { const now = Date.now(); return [{ id: newSessionId(), title: deriveTitle(old), messages: old, createdAt: now, updatedAt: now }]; }
-  } catch {}
-  return [];
+    const list = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(list) ? list.filter(s => typeof s?.id === 'string' && Array.isArray(s.messages)) : [];
+  } catch { return []; }
 };
-const saveSessions = (bookId: string, list: ChatSessionRecord[]) => {
-  try { localStorage.setItem(sessionsKey(bookId), JSON.stringify(list.slice(-50))); } catch {}
+
+// A background tab must not overwrite an unrelated conversation saved by a newer tab.
+const saveSessions = (key: string | undefined, before: ChatSessionRecord[], after: ChatSessionRecord[]) => {
+  if (!key) return;
+  const changes = after.filter(s => !before.includes(s));
+  const removed = before.filter(s => !after.some(next => next.id === s.id));
+  if (!changes.length && !removed.length) return;
+  try {
+    const latest = new Map(loadSessions(key).map(s => [s.id, s]));
+    for (const s of removed) latest.delete(s.id);
+    for (const s of changes) {
+      const old = before.find(prev => prev.id === s.id);
+      const other = latest.get(s.id);
+      if (old && other) {
+        if (old.messages === s.messages) {
+          // Renaming or pinning a stale row must not undo another tab's reply.
+          latest.set(s.id, { ...other,
+            ...(s.pinned !== old.pinned ? {pinned:s.pinned} : {}),
+            ...(s.title !== old.title ? {title:s.title,customTitle:s.customTitle} : {}),
+          });
+          continue;
+        }
+        const saved = JSON.stringify(other.messages);
+        if (saved !== JSON.stringify(s.messages) && saved !== JSON.stringify(old.messages)) {
+          // Both tabs answered from the same earlier turn. Preserve the other branch.
+          const id = newSessionId();
+          latest.set(id, { ...other, id });
+        }
+      }
+      latest.set(s.id, s);
+    }
+    const saved = [...latest.values()].sort((a,b) => a.updatedAt - b.updatedAt).slice(-50);
+    localStorage.setItem(key, JSON.stringify(saved));
+  } catch { /* Keep the current chat usable without persistent storage. */ }
 };
 
 // Lightweight markdown → React renderer for assistant replies (paragraphs, bullet/numbered lists,
@@ -127,7 +146,7 @@ const MarkdownText: React.FC<{ text: string }> = ({ text }) => {
   return <div className="space-y-2">{blocks}</div>;
 };
 
-export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId }) => {
+export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId, owner, mode, refreshBalance }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
   // Default position
@@ -136,22 +155,24 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [dragStartPosition, setDragStartPosition] = useState({ x: 0, y: 0 });
   
+  // Library merges may replace metadata (e.g. bookmarks) without changing the request.
+  // Pin only the fields used to construct the submitted document.
+  const [removedBooks, setRemovedBooks] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => watchRemovedBooks(owner, id => {
+    setRemovedBooks(prev => prev.has(id) ? prev : new Set(prev).add(id));
+  }), [owner]);
+  const removed = !!bookId && removedBooks.has(bookId);
+  const { content, isText, sourceKind, sourceExtractorVersion } = fileContext ?? {};
+  const mime = isText ? 'text/plain' : fileContext?.mimeType;
+  const sourceFile = React.useMemo<FileContext | null>(() =>
+    removed || content == null || isText == null ? null : { content, isText, mimeType: mime ?? '', sourceKind, sourceExtractorVersion },
+  [removed, content, isText, mime, sourceKind, sourceExtractorVersion]);
   const [chatSession, setChatSession] = useState<ChatSession | null>(null);
+  const sessionKey = chatSession ? historyKey(chatSession) : undefined;
+  const [sourceError, setSourceError] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
   const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
-
-  const checkChatQuota = async (): Promise<boolean> => {
-    try {
-      const check = await ensureCredits('chat');
-      if (!check.ok) { setCreditTier(check.tier); return false; }
-      setCreditTier(null);
-      return true;
-    } catch {
-      return true;
-    }
-  };
 
   // Voice Input State
   const [isRecording, setIsRecording] = useState(false);
@@ -176,11 +197,12 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   useEffect(() => { setMenuOpenId(null); setRenamingId(null); }, [isOpen, showHistory]);
   const commitRename = () => {
     const t = renameDraft.trim();
-    if (renamingId && t) setSessions(prev => { const next = prev.map(x => (x.id === renamingId ? { ...x, title: t, customTitle: true } : x)); saveSessions(bookId, next); return next; });
+    if (renamingId && t) setSessions(prev => prev.map(x =>
+      x.id === renamingId ? { ...x, title: t, customTitle: true } : x));
     setRenamingId(null);
   };
   const [isMobile, setIsMobile] = useState(false);
-  const prevBookId = useRef<string | null>(null);
+  const voiceVersion = useRef(0);
 
   const sphereRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
@@ -191,42 +213,81 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const EXPANDED_HEIGHT = 450;
   const SPHERE_SIZE = 64;
 
-  useEffect(() => {
-    if (!fileContext || !bookId) {
-       setChatSession(null);
-       setMessages([]);
-       setSessions([]);
-       setActiveId(null);
-       return;
-    }
-
-    let list = loadSessions(bookId);
-    if (list.length === 0) list = [makeSession(bookTitle)];
-    const active = list[list.length - 1];   // most recently updated conversation
-
-    setSessions(list);
-    setActiveId(active.id);
-    setMessages(active.messages);
+  // A book can be re-extracted under the same ID. Clear the previous turn synchronously
+  // and ignore late work after a book or account switch. Preparing a document is local.
+  useLayoutEffect(() => {
+    setInput('');
+    setEditingIndex(null);
+    setEditText('');
+    setCreditTier(null);
+    setRenamingId(null);
+    setChatSession(null);
+    setSourceError(false);
+    setMessages([]);
+    setSessions([]);
+    setActiveId(null);
     setShowHistory(false);
     setMenuOpenId(null);
+  }, [owner, bookId, sourceFile]);
 
-    (async () => {
-      const session = await createChatSession(fileContext, active.messages.map(m => ({ role: m.role, parts: [{ text: m.text }] })));
-      setChatSession(session);
-    })();
+  // A delayed permission result or recording must never become part of another turn.
+  useLayoutEffect(() => {
+    setIsRecording(false);
+    return () => {
+      voiceVersion.current++;
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      if (recognition) {
+        recognition.onresult = recognition.onerror = recognition.onend = null;
+        recognition.abort?.();
+      }
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+      if (recorder) {
+        recorder.onstop = null;
+        if (recorder.state !== 'inactive') recorder.stop();
+        recorder.stream.getTracks().forEach(t => t.stop());
+      }
+    };
+  }, [owner, bookId, sourceFile, activeId, mode]);
 
-    prevBookId.current = bookId;
-  }, [bookId, fileContext]);
-
-  // Persist the active conversation back into the per-book session list on every change.
   useEffect(() => {
-    if (!bookId || !activeId || messages.length === 0) return;
+    if (!isOpen || chatSession || !bookId || !sourceFile) return;
+    let cancelled = false;
+    setSourceError(false);
+    createChatSession(sourceFile, owner || '', bookId).then(session => {
+      if (cancelled) return;
+      const list = loadSessions(historyKey(session));
+      if (list.length === 0) list.push(makeSession(bookTitle));
+      const active = list[list.length - 1];
+      setSessions(list);
+      setActiveId(active.id);
+      setMessages(active.messages);
+      setChatSession(session);
+    }).catch(() => { if (!cancelled) setSourceError(true); });
+    return () => { cancelled = true; };
+  }, [owner, bookId, sourceFile, bookTitle, isOpen, chatSession]);
+
+  // Commit storage effects only after a render. Opening a book or switching versions
+  // starts from a snapshot and must not write the old account's sessions to the new key.
+  const snapshot = useRef<{key?: string; list: ChatSessionRecord[]}>({list: []});
+  useEffect(() => {
+    const before = snapshot.current;
+    if (sessionKey && sessionKey === before.key) saveSessions(sessionKey, before.list, sessions);
+    snapshot.current = { key: sessionKey, list: sessions };
+  }, [sessionKey, sessions]);
+
+  // Only a new answer or an explicit user edit changes persisted history.
+  useEffect(() => {
+    if (!sessionKey || !activeId || !messages.length) return;
     setSessions(prev => {
-      const next = prev.map(s => (s.id === activeId ? { ...s, messages, title: s.customTitle ? s.title : deriveTitle(messages), updatedAt: Date.now() } : s));
-      saveSessions(bookId, next);
+      if (!prev.some(s => s.id === activeId && s.messages !== messages)) return prev;
+      const next = prev.map(s => s.id === activeId
+        ? { ...s, messages, title: s.customTitle ? s.title : deriveTitle(messages), updatedAt: Date.now() }
+        : s);
       return next;
     });
-  }, [messages, bookId, activeId]);
+  }, [messages, sessionKey, activeId]);
 
   // Dragging Logic (mouse + touch)
   useEffect(() => {
@@ -390,27 +451,27 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
     setIsFullScreen(true);
   };
 
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  // ... (existing refs)
-
-  const handleStop = () => {
-      if (isLoading) {
-          if (abortControllerRef.current) {
-              abortControllerRef.current.abort();
-              abortControllerRef.current = null;
-          }
-          setIsLoading(false);
-          if (isRecording) {
-            recognitionRef.current?.stop();
-            mediaRecorderRef.current?.stop();
-            // Tracks are cleaned up in onstop
-            setIsRecording(false);
-          }
-      }
+  const turn = useChatTurn({
+    owner, mode, file: sourceFile, title: bookTitle, bookId, activeId,
+    session: chatSession, messages, visible: isOpen, refreshBalance,
+    onAnswer: ({question, prefix, voice}, reply) => {
+      if (!prefix && !voice) setInput('');
+      setEditingIndex(null);
+      setEditText('');
+      setMessages(prev => [...(prefix ?? prev), {role:'user', text:question}, reply]);
+    },
+  });
+  const isLoading = !!turn.busy;
+  const blocked = isLoading || !!turn.ticket || !chatSession;
+  const discard = () => { turn.clearNotice(); setCreditTier(null); };
+  const handleSend = () => {
+    if (blocked || isRecording || editingIndex !== null || !input.trim()) return;
+    setCreditTier(null);
+    void turn.request(input.trim());
   };
 
   const handleRecordToggle = async () => {
+    discard();
     // Primary: browser Speech-to-Text. Transcribes speech into the input box (editable before
     // sending) with no extra model call. Falls back to MediaRecorder + Gemini for browsers without it.
     const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -422,6 +483,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
         return;
     }
 
+    const version = ++voiceVersion.current;
     if (SR) {
         try {
             const rec = new SR();
@@ -430,6 +492,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
             rec.continuous = false;
             let settled = input.trim() ? input.trim() + ' ' : '';
             rec.onresult = (e: any) => {
+                if (version !== voiceVersion.current) return;
                 let interim = '';
                 for (let i = e.resultIndex; i < e.results.length; i++) {
                     const t = e.results[i][0].transcript;
@@ -453,6 +516,10 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
     {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (version !== voiceVersion.current) {
+                stream.getTracks().forEach(t => t.stop());
+                return;
+            }
             const recorder = new MediaRecorder(stream);
             const chunks: BlobPart[] = [];
             
@@ -461,47 +528,23 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                 // Release tracks
                 stream.getTracks().forEach(track => track.stop());
 
+                if (version !== voiceVersion.current) return;
+                mediaRecorderRef.current = null;
                 const blob = new Blob(chunks, { type: 'audio/webm' });
                 const reader = new FileReader();
                 reader.readAsDataURL(blob);
                 reader.onloadend = async () => {
+                    if (version !== voiceVersion.current) return;
                     const base64data = reader.result as string;
                     const parts = base64data.split(',');
                     const mimeType = parts[0].split(':')[1].split(';')[0];
                     const base64Content = parts[1];
                     
-                    if (!chatSession) return;
-
-                    const allowed = await checkChatQuota();
-                    if (!allowed) return;
-
-                    setMessages(prev => [...prev, { role: 'user', text: '[Audio Input]' }]);
-                    setIsLoading(true);
-                    
-                    // Create new AbortController
-                    const controller = new AbortController();
-                    abortControllerRef.current = controller;
-
-                    try {
-                        const messagePayload = [
-                            { inlineData: { mimeType, data: base64Content } },
-                            { text: "Respond to this audio input." }
-                        ];
-                        
-                        const response = await sendMessageToChat(chatSession, messagePayload as any, controller.signal);
-                        setMessages(prev => [...prev, { role: 'model', text: response }]);
-                    } catch(e: any) {
-                         if (isInsufficientCreditsError(e)) {
-                            setCreditTier(getCachedTier()?.tier ?? 'free');
-                         } else if (controller.signal.aborted) {
-                            setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
-                         } else {
-                            setMessages(prev => [...prev, { role: 'model', text: "Couldn't process the audio. Please try again." }]);
-                         }
-                    } finally {
-                        setIsLoading(false);
-                        abortControllerRef.current = null;
-                    }
+                    setCreditTier(null);
+                    await turn.request(RECORDED_QUESTION, undefined, [
+                        { inlineData: { mimeType, data: base64Content } },
+                        { text: "Respond to this audio input." }
+                    ]);
                 };
             };
             
@@ -509,103 +552,34 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
             recorder.start();
             setIsRecording(true);
         } catch (e) {
+            if (version !== voiceVersion.current) return;
             console.error("Mic permission denied or error", e);
             alert("Could not access microphone.");
         }
     }
   };
 
-  const handleSend = async () => {
-    if (!input.trim() || !chatSession) return;
-
-    const allowed = await checkChatQuota();
-    if (!allowed) return;
-
-    const userMsg = input.trim();
-    setInput('');
-    setMessages(prev => [...prev, { role: 'user', text: userMsg }]);
-    setIsLoading(true);
-
-    // Create new AbortController
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-        const response = await sendMessageToChat(chatSession, userMsg, controller.signal);
-        setMessages(prev => [...prev, { role: 'model', text: response }]);
-    } catch (e: any) {
-        if (isInsufficientCreditsError(e)) {
-            setCreditTier(getCachedTier()?.tier ?? 'free');
-        } else if (controller.signal.aborted) {
-            setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
-        } else {
-            logError('chat', 'send', e);
-            setMessages(prev => [...prev, { role: 'model', text: "Something went wrong. Please try again." }]);
-        }
-    } finally {
-        setIsLoading(false);
-        abortControllerRef.current = null;
-    }
-  };
-
   const startEdit = (idx: number) => {
+    discard();
     setEditingIndex(idx);
-    setEditText(messages[idx]?.text ?? '');
+    const text = messages[idx]?.text;
+    setEditText(text === RECORDED_QUESTION ? '' : text ?? '');
   };
-  const cancelEdit = () => { setEditingIndex(null); setEditText(''); };
+  const cancelEdit = () => { discard(); setEditingIndex(null); setEditText(''); };
 
-  // Rebuild the chat session from a truncated prefix and re-ask `userText` — the shared core of
-  // both "edit a message" and "regenerate a reply" (DeepSeek-style: everything after is dropped).
-  const runFromPrefix = async (prefix: Message[], userText: string) => {
-    if (!fileContext) return;
-    const apiHistory: Content[] = prefix.map(m => ({ role: m.role, parts: [{ text: m.text }] }));
-    setMessages([...prefix, { role: 'user', text: userText }]);
-    setIsLoading(true);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-        const session = await createChatSession(fileContext, apiHistory);
-        setChatSession(session);
-        const response = await sendMessageToChat(session, userText, controller.signal);
-        setMessages(prev => [...prev, { role: 'model', text: response }]);
-    } catch (e: any) {
-        if (isInsufficientCreditsError(e)) {
-            setCreditTier(getCachedTier()?.tier ?? 'free');
-        } else if (controller.signal.aborted) {
-            setMessages(prev => [...prev, { role: 'model', text: "Request cancelled — what can I help you with?" }]);
-        } else {
-            logError('chat', 'send', e);
-            setMessages(prev => [...prev, { role: 'model', text: "Something went wrong. Please try again." }]);
-        }
-    } finally {
-        setIsLoading(false);
-        abortControllerRef.current = null;
-    }
+  // An edited or regenerated branch replaces the old transcript only after delivery.
+  const submitEdit = (idx: number) => {
+    if (blocked || !editText.trim()) return;
+    setCreditTier(null);
+    void turn.request(editText.trim(), messages.slice(0, idx));
   };
-
-  // Edit a previous user message and regenerate from that point.
-  const submitEdit = async (idx: number) => {
-    const newText = editText.trim();
-    if (!newText || !fileContext || isLoading) return;
-    const allowed = await checkChatQuota();
-    if (!allowed) return;
-    const prefix = messages.slice(0, idx);
-    setEditingIndex(null);
-    setEditText('');
-    await runFromPrefix(prefix, newText);
-  };
-
-  // Regenerate a tutor reply: re-ask the user message that preceded it.
-  const regenerate = async (modelIdx: number) => {
-    if (!fileContext || isLoading) return;
+  const regenerate = (modelIdx: number) => {
+    if (blocked) return;
     let userIdx = modelIdx - 1;
     while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--;
-    if (userIdx < 0) return;
-    const allowed = await checkChatQuota();
-    if (!allowed) return;
-    await runFromPrefix(messages.slice(0, userIdx), messages[userIdx].text);
+    if (userIdx < 0 || messages[userIdx].text === RECORDED_QUESTION) return;
+    setCreditTier(null);
+    void turn.request(messages[userIdx].text, messages.slice(0, userIdx));
   };
 
   const handleCopy = async (idx: number, text: string) => {
@@ -668,14 +642,14 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   // still empty (greeting only) so repeated clicks don't stack blank sessions.
   const newChat = () => {
     if (!bookId) return;
+    discard();
     setShowHistory(false);
     setEditingIndex(null);
     if (!messages.some(m => m.role === 'user')) return;
     const rec = makeSession(bookTitle);
-    setSessions(prev => { const next = [...prev, rec]; saveSessions(bookId, next); return next; });
+    setSessions(prev => [...prev, rec]);
     setActiveId(rec.id);
     setMessages(rec.messages);
-    if (fileContext) (async () => { const s = await createChatSession(fileContext, []); setChatSession(s); })();
   };
 
   // Open a past conversation from the history list into the chat window.
@@ -686,7 +660,6 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
     setEditingIndex(null);
     setActiveId(id);
     setMessages(rec.messages);
-    if (fileContext) (async () => { const s = await createChatSession(fileContext, rec.messages.map(m => ({ role: m.role, parts: [{ text: m.text }] }))); setChatSession(s); })();
   };
 
   // Share the WHOLE conversation as a plain-text transcript.
@@ -699,7 +672,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
   const togglePin = (id: string) => {
     if (!bookId) return;
     setMenuOpenId(null);
-    setSessions(prev => { const next = prev.map(s => (s.id === id ? { ...s, pinned: !s.pinned } : s)); saveSessions(bookId, next); return next; });
+    setSessions(prev => prev.map(s => s.id === id ? { ...s, pinned: !s.pinned } : s));
   };
 
   const deleteSession = (id: string) => {
@@ -712,17 +685,14 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
       if (fallback) {
         setActiveId(fallback.id);
         setMessages(fallback.messages);
-        if (fileContext) (async () => { const s = await createChatSession(fileContext, fallback.messages.map(m => ({ role: m.role, parts: [{ text: m.text }] }))); setChatSession(s); })();
       } else {
         const rec = makeSession(bookTitle);
         next.push(rec);
         setActiveId(rec.id);
         setMessages(rec.messages);
-        if (fileContext) (async () => { const s = await createChatSession(fileContext, []); setChatSession(s); })();
       }
     }
     setSessions(next);
-    saveSessions(bookId, next);
   };
 
   // Opening: the panel is still expanding/laying out — a smooth scroll started now strands the
@@ -771,6 +741,10 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
         {!isOpen && (
             <div 
                 ref={sphereRef}
+                role="button"
+                aria-label="Open AI Assistant"
+                tabIndex={0}
+                onKeyDown={e => { if (e.key==='Enter' || e.key===' ') { e.preventDefault(); setIsOpen(true); } }}
                 onMouseDown={handleMouseDown}
                 onTouchStart={handleTouchStart}
                 onClick={handleClick}
@@ -801,7 +775,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                             onClick={(e) => { e.stopPropagation(); setShowHistory(v => !v); }}
                             onMouseDown={(e) => e.stopPropagation()}
                             className={`p-2 rounded transition-colors ${showHistory ? 'text-neon-cyan bg-neon-cyan/10' : 'text-zinc-500 hover:text-neon-cyan hover:bg-neon-cyan/10'}`}
-                            title="Chat history"
+                            disabled={isLoading || isRecording} title="Chat history"
                         >
                             <Clock size={14} />
                         </button>
@@ -811,7 +785,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                             onClick={(e) => { e.stopPropagation(); newChat(); }}
                             onMouseDown={(e) => e.stopPropagation()}
                             className="p-2 hover:bg-neon-cyan/10 text-zinc-500 hover:text-neon-cyan transition-colors rounded"
-                            title="New chat"
+                            disabled={isLoading || isRecording} title="New chat"
                         >
                             <MessageSquarePlus size={14} />
                         </button>
@@ -915,8 +889,8 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                         <div className="w-full p-3 text-[11px] leading-relaxed content-font tracking-wide shadow-lg bg-neon-cyan/10 text-neon-cyan border border-neon-cyan/40 rounded-t-lg rounded-bl-lg">
                                             <textarea
                                                 ref={(el) => { if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; } }}
-                                                value={editText}
-                                                onChange={(e) => { setEditText(e.target.value); e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`; }}
+                                                value={editText} disabled={isLoading}
+                                                onChange={(e) => { discard(); setEditText(e.target.value); e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`; }}
                                                 onKeyDown={(e) => {
                                                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitEdit(idx); }
                                                     if (e.key === 'Escape') { cancelEdit(); }
@@ -927,14 +901,14 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                             />
                                         </div>
                                         <div className="flex items-center justify-end gap-3 mt-1 px-1 h-7">
-                                            <button onClick={cancelEdit} className="text-[10px] font-mono text-zinc-400 hover:text-fg-hi transition-colors">Cancel</button>
-                                            <button onClick={() => submitEdit(idx)} disabled={!editText.trim() || isLoading} className="text-[10px] font-mono text-neon-cyan hover:text-fg-hi transition-colors disabled:opacity-40">Send</button>
+                                            <button onClick={cancelEdit} disabled={isLoading} className="text-[10px] font-mono text-zinc-400 hover:text-fg-hi transition-colors">Cancel</button>
+                                            <button onClick={() => submitEdit(idx)} disabled={!editText.trim() || blocked} className="text-[10px] font-mono text-neon-cyan hover:text-fg-hi transition-colors disabled:opacity-40">Send</button>
                                         </div>
                                     </>
                                 ) : (
                                     <>
                                         <div className={`
-                                            p-3 text-[11px] leading-relaxed content-font tracking-wide shadow-lg
+                                            p-3 text-[11px] leading-relaxed content-font tracking-wide shadow-lg max-w-full [overflow-wrap:anywhere]
                                             ${isUser
                                                 ? 'bg-neon-cyan/10 text-neon-cyan border border-neon-cyan/40 rounded-t-lg rounded-bl-lg'
                                                 : 'bg-zinc-900 text-zinc-300 border border-zinc-700 rounded-t-lg rounded-br-lg'
@@ -942,16 +916,21 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                                         `}>
                                             {msg.role === 'model' ? <MarkdownText text={msg.text} /> : msg.text}
                                         </div>
-                                        <div className={`flex items-center gap-3 mt-1 px-1 h-7 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                                        {!isUser && typeof msg.charged==='number' && (
+                                          <p className="mt-1 font-mono text-[11px] text-zinc-400">
+                                            {creditLabel(msg.charged)} used{msg.partial ? ' · Reply limit reached' : ''}
+                                          </p>
+                                        )}
+                                        <div className={`flex flex-wrap items-center gap-1 md:gap-3 mt-1 px-1 min-h-7 ${isUser ? 'justify-end' : 'justify-start'}`}>
                                             {isUser ? (
-                                                <button onClick={() => startEdit(idx)} disabled={isLoading} title="Edit" className="p-1.5 text-zinc-500 hover:text-neon-cyan transition-colors disabled:opacity-30">
+                                                <button onClick={() => startEdit(idx)} disabled={blocked || isRecording} title="Edit" className="p-1.5 text-zinc-500 hover:text-neon-cyan transition-colors disabled:opacity-30">
                                                     <Pencil size={12} />
                                                 </button>
                                             ) : (idx !== 0 && (
                                                 <>
-                                                    <button onClick={() => regenerate(idx)} disabled={isLoading} title="Regenerate" className="p-1.5 text-zinc-500 hover:text-neon-cyan transition-colors disabled:opacity-30">
+                                                    {messages[idx-1]?.text !== RECORDED_QUESTION && <button onClick={() => regenerate(idx)} disabled={blocked || isRecording || editingIndex!==null} title="Regenerate" className="p-1.5 text-zinc-500 hover:text-neon-cyan transition-colors disabled:opacity-30">
                                                         <RefreshCw size={12} />
-                                                    </button>
+                                                    </button>}
                                                     <button onClick={() => handleCopy(idx, msg.text)} title="Copy" className="p-1.5 text-zinc-500 hover:text-neon-cyan transition-colors">
                                                         {copiedIndex === idx ? <Check size={12} /> : <Copy size={12} />}
                                                     </button>
@@ -973,22 +952,39 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                         </div>
                         );
                     })}
+                    {removed ? (
+                      <p role="alert" className="text-[11px] leading-4 text-neon-red">This book was removed in another tab. Reload your library to continue.</p>
+                    ) : (sourceError || !sourceFile) && (
+                      <p role="alert" className="text-[11px] leading-4 text-neon-red">Could not prepare this book for chat. Reopen the book and try again. No credits used.</p>
+                    )}
+                    {turn.personal && messages.length===1 && !blocked && !turn.notice && !turn.shortfall && (
+                      <p className="text-[11px] leading-4 text-zinc-400">
+                        Your personal key is used for AI replies. Charges from that account may apply.
+                      </p>
+                    )}
                     {isLoading && (
                         <div className="flex justify-start relative z-10">
                             <div className="bg-zinc-900 p-2 rounded rounded-bl-none flex items-center gap-2 border border-zinc-700">
                                 <Loader2 size={12} className="animate-spin text-neon-cyan" />
-                                <span className="text-[10px] text-zinc-500 font-mono animate-pulse">PROCESSING_DATA...</span>
+                                <span role="status" className="text-[11px] text-zinc-300">
+                                  {turn.busy==='checking' ? 'Searching the book…' : turn.busy==='stopping' ? 'Checking status…' : 'Preparing reply…'}
+                                  {turn.busy==='sending' && !turn.personal && <span className="block text-zinc-400">Stopping the wait may still use credits.</span>}
+                                </span>
                             </div>
                         </div>
                     )}
                     <div ref={messagesEndRef} />
                 </div>
 
-                {/* Out-of-credits HAZARD notice — the same component/colour the modules show, centred in
-                    the chat area just above the input (mirrors the INITIATE "out of credits" frame). */}
-                {creditTier && (
-                  <div className="shrink-0 px-4 py-3">
-                    <CreditNotice tier={creditTier} />
+                {(turn.notice || turn.ticket) && (
+                  <div role="status" className="shrink-0 px-3 py-2 text-xs leading-4 text-zinc-300">
+                    {turn.notice || 'Checking the previous charge…'}
+                    {turn.ticket && <button disabled={turn.checkingStatus} onClick={turn.check} className="ml-2 text-neon-cyan underline">Check status</button>}
+                  </div>
+                )}
+                {(turn.shortfall || creditTier) && (
+                  <div className="max-h-[45%] shrink-0 overflow-y-auto px-3 py-2">
+                    <CreditNotice tier={turn.shortfall?.tier ?? creditTier!} quote={turn.shortfall ?? undefined} />
                   </div>
                 )}
 
@@ -998,7 +994,7 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                         onClick={(e) => { e.stopPropagation(); handleRecordToggle(); }}
                         onMouseDown={(e) => e.stopPropagation()}
                         className={`p-2 !min-h-0 aspect-square border rounded-sm transition-all active:scale-95 ${isRecording ? 'bg-neon-red border-neon-red text-white animate-pulse' : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-[var(--on-accent)]'}`}
-                        title={isRecording ? "Stop Recording" : "Voice Input"}
+                        disabled={blocked || editingIndex!==null} title={isRecording ? "Stop Recording" : "Voice Input"}
                     >
                         {isRecording ? <Square size={16} fill="currentColor" /> : <Mic size={16} />}
                     </button>
@@ -1007,20 +1003,20 @@ export const AIAssistant: React.FC<Props> = ({ fileContext, bookTitle, bookId })
                         <input
                             type="text"
                             value={input}
-                            onChange={(e) => { setInput(e.target.value); if (creditTier) setCreditTier(null); }}
-                            onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+                            onChange={(e) => { discard(); setInput(e.target.value); }}
+                            onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !e.repeat && handleSend()}
                             onMouseDown={(e) => e.stopPropagation()}
                             placeholder={isRecording ? "Listening..." : "Input command..."}
                             className="ios-nozoom w-full bg-void-1 border border-zinc-700 rounded-sm px-3 py-2 text-xs text-neon-cyan focus:border-neon-cyan focus:outline-none font-mono placeholder:text-zinc-500 disabled:opacity-50"
-                            disabled={isRecording || isLoading}
+                            disabled={isRecording || isLoading || editingIndex!==null}
                         />
                     </div>
                     <button
-                        onClick={(e) => { e.stopPropagation(); if (isLoading) handleStop(); else handleSend(); }}
-                        disabled={isLoading ? false : (!input.trim() || isRecording)}
+                        onClick={(e) => { e.stopPropagation(); if (isLoading) turn.stop(); else handleSend(); }}
+                        disabled={isLoading ? turn.busy==='stopping' : (blocked || !input.trim() || isRecording || editingIndex!==null)}
                         onMouseDown={(e) => e.stopPropagation()}
-                        aria-label={isLoading ? "Stop generation" : "Send message"}
-                        title={isLoading ? "Stop Generation" : "Send"}
+                        aria-label={isLoading ? "Stop waiting" : "Send"}
+                        title={isLoading ? "Stop waiting" : "Send"}
                         className={`p-2 !min-h-0 aspect-square border rounded-sm transition-all active:scale-95 ${isLoading
                             ? 'bg-neon-red border-neon-red text-white hover:bg-neon-red/80'
                             : 'bg-neon-cyan/10 border-neon-cyan text-neon-cyan hover:bg-neon-cyan hover:text-[var(--on-accent)] disabled:opacity-50 disabled:cursor-not-allowed'}`}

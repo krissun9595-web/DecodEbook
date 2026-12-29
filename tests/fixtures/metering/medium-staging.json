@@ -1,0 +1,63 @@
+{
+  "batches": [
+    {
+      "loggedAt": "2026-12-27T17:39:14.264Z",
+      "elapsedMs": 9794,
+      "input": 475,
+      "output": 362,
+      "thought": 1186,
+      "old": 2,
+      "full": 6,
+      "posted": 6,
+      "capped": false
+    },
+    {
+      "loggedAt": "2026-12-27T17:39:27.725Z",
+      "elapsedMs": 9617,
+      "input": 423,
+      "output": 286,
+      "thought": 898,
+      "old": 2,
+      "full": 5,
+      "posted": 5,
+      "capped": false
+    }
+  ],
+  "thinking": "medium",
+  "browserElapsedMs": null,
+  "workerAtTest": "medium",
+  "balanceBefore": 1000,
+  "balanceAfter": 989,
+  "invocationComparison": {
+    "high": {
+      "worker": "baseline",
+      "calls": [
+        {
+          "eventAt": "2026-12-27T14:44:28.112Z",
+          "wallMs": 16264
+        },
+        {
+          "eventAt": "2026-12-27T14:44:46.603Z",
+          "wallMs": 18013
+        },
+        {
+          "eventAt": "2026-12-27T14:44:53.020Z",
+          "wallMs": 5898
+        }
+      ]
+    },
+    "medium": {
+      "worker": "medium",
+      "calls": [
+        {
+          "eventAt": "2026-12-27T17:39:14.450Z",
+          "wallMs": 10378
+        },
+        {
+          "eventAt": "2026-12-27T17:39:27.725Z",
+          "wallMs": 9944
+        }
+      ]
+    }
+  }
+}

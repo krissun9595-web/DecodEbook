@@ -18,6 +18,7 @@ export function CloseButton({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       aria-label={label}
       className={`text-zinc-500 hover:text-fg-hi transition-colors active:scale-90 !min-h-0 aspect-square flex items-center justify-center ${className}`}

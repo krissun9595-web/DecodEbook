@@ -4,7 +4,7 @@ import { exportBlob, applyExportWatermark, confirmFreeExport } from '../utils/ex
 import { NativeSelect } from './ui/NativeSelect';
 import { Play, Pause, RotateCcw, RotateCw, Mic2, Download, FileDown, Settings2, Activity, Radio, Globe, Square, Loader as LoaderIcon, AlertCircle, RefreshCw, Minimize2, Maximize2, Zap, Share2, Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
-import { generatePodcastAudio, logGenerationPartial } from '../services/gemini';
+import { generatePodcastAudio, logGenerationPartial, beginUsageSession, type UsageSession } from '../services/gemini';
 import { Chapter, FileContext, AppSettings } from '../types';
 import { Loader } from './ui/Loader';
 import { LoaderScroll } from './ui/LoaderScroll';
@@ -64,6 +64,8 @@ const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 // Module-level store for in-flight podcast generation.
 // Survives component unmount/remount so generation isn't lost on tab switch.
 interface InFlightPodcast {
+  signal: AbortSignal;
+  run: UsageSession;
   promise: Promise<{ audioBlob: Blob; script: string; episodeTitle: string } | null>;
   abort: () => void;
 }
@@ -162,7 +164,6 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
   const scriptContainerRef = useRef<HTMLDivElement | null>(null);
   const segmentRefs = useRef<(HTMLDivElement | null)[]>([]);
   const animationRef = useRef<number | null>(null);
-  const abortRef = useRef<boolean>(false);
   
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -334,12 +335,12 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
 
       // 2. Re-attach to in-flight generation if one exists
       const inflight = inflightPodcastMap.get(key);
-      if (inflight && !cancelled) {
+      if (inflight && !inflight.signal.aborted && !cancelled) {
         setIsLoading(true);
         setHasInitiated(true);
         try {
           const result = await inflight.promise;
-          if (cancelled || podcastGenKeyRef.current !== key) return;
+          if (cancelled || inflight.signal.aborted || podcastGenKeyRef.current !== key) return;
           if (result) {
             setAudioSrc(URL.createObjectURL(result.audioBlob));
             setScript(result.script);
@@ -363,27 +364,25 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
 
   const handleToggleGeneration = async () => {
     if (isLoading) {
-      abortRef.current = true;
-      genAbortRef.current?.abort(); // stop per-line TTS NOW → finished lines kept+cached, rest not billed
       const key = podcastGenKeyRef.current;
       const inflight = inflightPodcastMap.get(key);
       if (inflight) inflight.abort();
-      inflightPodcastMap.delete(key);
       setIsLoading(false);
       setHasInitiated(true);
       setPartial(true); // script + finished lines are cached → RESUME
-      logGenerationPartial('podcastAudio'); // stopped part-way → tag delivered work "(Partial)"
+      logGenerationPartial('podcastAudio', inflight?.run); // stopped part-way → tag delivered work "(Partial)"
       return;
     }
 
     const genKey = buildCacheKey(bookId, chapter.id, 'podcast-audio', selectedTone, selectedLanguage);
     podcastGenKeyRef.current = genKey;
 
-    // If already in-flight, don't start another
-    if (inflightPodcastMap.has(genKey)) return;
-
-    // Podcast = script + audio, both metered. Gate before charging.
+    const prior = inflightPodcastMap.get(genKey);
+    if (prior && !prior.signal.aborted) return;
+    if (prior) await prior.promise.catch(() => null);
+    if (podcastGenKeyRef.current !== genKey || inflightPodcastMap.has(genKey)) return;
     const gate = await ensureCredits('podcastAudio');
+    if (podcastGenKeyRef.current !== genKey || inflightPodcastMap.has(genKey)) return;
     if (!gate.ok) { setCreditTier(gate.tier); return; }
 
     // Only a RESUME (stopped mid-generation) reuses the paid script + finished lines. A REGENERATE must
@@ -401,9 +400,10 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
     setHasInitiated(true);
     setError(null);
     setCreditTier(null);
-    abortRef.current = false;
+    const run = beginUsageSession('Audio generation',bookTitle);
     const genAbort = new AbortController();
     genAbortRef.current = genAbort;
+    let scriptSaved = resuming;
 
     // Capture values for the closure (survives unmount)
     const capturedFileContext = fileContext;
@@ -426,22 +426,23 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
         const lineKey = (voice: string, text: string) => buildCacheKey(capturedBookId, capturedChapter.id, 'podcast-line', capturedTone, capturedLanguage, voice, hashLine(text));
         const lineCache = {
           get: async (voice: string, text: string) => { try { const f = await getFile(lineKey(voice, text)); return f ? await f.blob.text() : null; } catch { return null; } },
-          set: (voice: string, text: string, b64: string) => { saveFile(lineKey(voice, text), new Blob([b64], { type: 'text/plain' }), { filename: 'podcast-line', mimeType: 'text/plain', timestamp: Date.now(), bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapter.id, componentSource: 'podcast', fileType: 'podcast-line' }).catch(() => {}); },
+          set: async (voice: string, text: string, b64: string) => { await saveFile(lineKey(voice, text), new Blob([b64], { type: 'text/plain' }), { filename: 'podcast-line', mimeType: 'text/plain', timestamp: Date.now(), bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapter.id, componentSource: 'podcast', fileType: 'podcast-line' }).catch(() => {}); },
         };
         const result = await generatePodcastAudio(capturedFileContext, capturedChapter, capturedTone, capturedHosts, targetLang,
           (phase) => setPodProgress(phase === 'script' ? 'WRITING_SCRIPT...' : 'GENERATING_AUDIO...'),
           {
-            signal: genAbort.signal,
+            run, signal: genAbort.signal,
             onProgress: (d, t) => setPodProgress(`VOICE_${d}_OF_${t}...`),
             lineCache,
             cachedScript,
-            onScript: (script, title) => {
+            onScript: async (script, title) => {
               // Cache the fresh script IMMEDIATELY so a partial STOP leaves a resumable state.
-              saveFile(scriptKey, new Blob([script], { type: 'text/plain' }), { filename: `Script-${capturedLanguage}-${capturedChapterLabel}-${titleCase(capturedTone, 20)}-${capturedHosts.host1}&${capturedHosts.host2}.txt`, mimeType: 'text/plain', timestamp: Date.now(), bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapter.id, componentSource: 'podcast', fileType: 'podcast-script' }).catch(() => {});
+              await saveFile(scriptKey, new Blob([script], { type: 'text/plain' }), { filename: `Script-${capturedLanguage}-${capturedChapterLabel}-${titleCase(capturedTone, 20)}-${capturedHosts.host1}&${capturedHosts.host2}.txt`, mimeType: 'text/plain', timestamp: Date.now(), bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapter.id, componentSource: 'podcast', fileType: 'podcast-script' }).catch(() => {});
+              scriptSaved = true;
               writePodcastTitle(genKey, title);
             },
           });
-        if (abortRef.current) return null;
+        if (genAbort.signal.aborted) return null;
         const audioBlob = pcmToWavBlob(result.audio);
 
         // Cache results (runs even if component is unmounted)
@@ -472,15 +473,19 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
         trackGeneration({ bookId: capturedBookId, chapterIndex: capturedChapter.id, module: 'podcast', provider: 'gemini', inputChars: capturedChapter.content?.length || 0 });
         return { audioBlob, script: result.script, episodeTitle: result.episodeTitle || capturedChapter.title };
       } catch (e: any) {
-        console.error(e);
+        if (genAbort.signal.aborted) return null;
+        if (scriptSaved) {
+          if (podcastGenKeyRef.current === genKey) setPartial(true);
+          logGenerationPartial('podcastAudio', run);
+        }
         trackGeneration({ bookId: capturedBookId, chapterIndex: capturedChapter.id, module: 'podcast', status: 'failed', errorMessage: e?.message });
         throw e;
       } finally {
-        inflightPodcastMap.delete(genKey);
+        if (inflightPodcastMap.get(genKey)?.run === run) inflightPodcastMap.delete(genKey);
       }
     })();
 
-    inflightPodcastMap.set(genKey, { promise: genPromise, abort: () => { abortRef.current = true; genAbort.abort(); } });
+    inflightPodcastMap.set(genKey, { run, signal:genAbort.signal, promise:genPromise, abort: () => genAbort.abort() });
 
     try {
       const result = await genPromise;
@@ -492,12 +497,12 @@ export const PodcastPlayer: React.FC<Props> = ({ chapter, allChapters, fileConte
         setActiveIndex(-1);
       }
     } catch (e: any) {
-      if (!abortRef.current) {
+      if (!genAbort.signal.aborted && podcastGenKeyRef.current === genKey) {
         if (isInsufficientCreditsError(e)) setCreditTier(getCachedTier()?.tier ?? 'free');
         else setError(e.message ? scrubVendor(e.message) : "Failed to generate podcast. Please try again.");
       }
     } finally {
-      if (!abortRef.current && podcastGenKeyRef.current === genKey) {
+      if (genAbortRef.current === genAbort && podcastGenKeyRef.current === genKey) {
         setIsLoading(false);
       }
     }

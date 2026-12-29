@@ -5,36 +5,45 @@ import { Upload, BookOpen, Headphones, Image as ImageIcon, BookA, Film, Menu, X,
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
 import { BookStructure, Chapter, AppView, Tab, FileContext, AppSettings, LibraryItem, NotebookItem, ReaderPageTarget, PdfOutlineItem, themesEnabled } from './types';
-import { analyzeBookStructure, getQuickDefinition, batchGetDefinitions, setGeminiApiKey, setTTSModel, setImageModel, setVideoModel, setCurrentBook, getGenerationMode, GenMode } from './services/gemini';
+import { analyzeBookStructure, getQuickDefinition, batchGetDefinitions, setGeminiApiKey, setTTSModel, setImageModel, setVideoModel, setCurrentBook, getGenerationMode, setGenerationMode, GenMode } from './services/gemini';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthGate } from './components/AuthModal';
 import { GlobalContextLayer } from './components/GlobalContextLayer';
 import { Loader } from './components/ui/Loader';
 import { LoaderScroll } from './components/ui/LoaderScroll';
 import { AIAssistant } from './components/AIAssistant';
+import { clearChatRetrievalOwner } from './services/chatIndex';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
-import { AccountPanel } from './components/PricingModal';
+import { AccountPanel, type AccountSection } from './components/PricingModal';
 import { GeneratedFilesPanel } from './components/GeneratedFilesPanel'; // eager: small (~36KB) + frequently opened → instant, no LOADING_MODULE
 import { LandingPage } from './components/LandingPage';
 import BrandMark from './components/ui/BrandMark';
 import { CloseButton } from './components/ui/CloseButton';
-import { fetchUserTier, UserTier } from './services/stripe';
+import { fetchUserTier, UserTier, reconcileSubscriptionCheckout } from './services/stripe';
 import { NotificationsPanel } from './components/NotificationsPanel';
-import { syncDerivedNotifs, syncAccountNotifs, unreadCount, takeAnnouncementToast, getLocalNotifState, mergeRemoteNotifState, Notif } from './services/notifications';
+import { syncDerivedNotifs, syncAccountNotifs, markRead, type PlanMessage, unreadCount, takeAnnouncementToast, getLocalNotifState, mergeRemoteNotifState, Notif } from './services/notifications';
 import { setCachedTier, OPEN_ACCOUNT_EVENT, ensureCredits, isInsufficientCreditsError, getCachedTier } from './services/credits';
+import { deliveryChecksEnabled, WALLET_CHANGED } from './utils/deliveryConfig';
 import { CreditNotice } from './components/ui/CreditNotice';
 import { StatusMessage } from './components/ui/StatusMessage';
+import { StatusBadge } from './components/ui/StatusBadge';
 import { InfoTooltip, InfoSection } from './components/ui/InfoTooltip';
-import { getSession, loadUserSettings, saveUserSettings, isSupabaseConfigured, bootstrapSupabase, onAuthStateChange, handleOAuthCallback } from './services/supabase';
+import { getSession, loadUserSettings, saveUserSettings, isSupabaseConfigured, bootstrapSupabase, onAuthStateChange, handleOAuthCallback, isPasswordRecoveryPending, consumeAuthCallbackError, signOut as supabaseSignOut } from './services/supabase';
 import { startSession, trackEvent, trackBookAction, trackNavigation, trackGeneration, installGlobalErrorCapture } from './utils/analytics';
 import { captureFirstTouch } from './utils/firstTouch';
 import { trackFunnel } from './utils/funnel';
 captureFirstTouch(); // first-touch utm/referrer — must run before OAuth redirects rewrite the URL
 import { scrubVendor } from './utils/scrubVendor';
-import { GUIDE_BOOK_ID, buildWelcomeGuideItem, hasCurrentGuide } from './services/welcomeGuide';
+import { GUIDE_BOOK_ID } from './services/welcomeGuide';
 import { trackReferralClick, registerReferralSignup } from './services/referral';
-import { saveBookToCloud, deleteBookFromCloud, loadLibraryFromCloud, saveNotebookToCloud, loadNotebookFromCloud, saveReadingPosition, loadReadingPositions, saveNotifStateToCloud, loadNotifStateFromCloud, mergeLibrary, mergeNotebook, debounce } from './services/librarySync';
-import { saveFile, getFile, deleteFile, listFiles, buildCacheKey, clearBook } from './services/fileCache';
+import { saveReadingPosition, saveNotifStateToCloud, loadNotifStateFromCloud, debounce } from './services/librarySync';
+import { LibrarySession } from './services/librarySession';
+import { useBookIndexRestore } from './components/useBookIndexRestore';
+import { indexProgress, type PrepareBook } from './services/bookPreparation';
+import { bookPreparationEnabled } from './utils/bookIndexConfig';
+import { prepareAccountBook } from './services/accountBook';
+import { usesPersonalChatKey } from './services/gemini';
+import { saveFile, getFile, deleteFile, listFiles, buildCacheKey } from './services/fileCache';
 import { buildChaptersFromOutline, buildSourceIndexedChapters, computeSourceHash, expandTopicSectionsIntoChapters, findHeadingOffsetByTitle, headingMatchesTitle, isUsableEpubOutline, isUsablePdfOutline, splitDetectedBackMatter } from './utils/sourceIndex';
 import { PDF_TEXT_EXTRACTION_VERSION, EPUB_TEXT_EXTRACTION_VERSION, expectedExtractorVersion, isStaleExtraction } from './utils/sourceVersion';
 import { isReadableChapterTitle } from './utils/structureAnalysis';
@@ -141,15 +150,15 @@ const TARGET_LANGUAGES = [
   'Vietnamese',
 ];
 
-const sourceCacheKey = (bookId: string, version = SOURCE_CACHE_VERSION) =>
-  buildCacheKey(bookId, SOURCE_CACHE_CHAPTER_ID, 'source-file', version);
+const sourceCacheKey = (bookId: string, owner: string, version = SOURCE_CACHE_VERSION) =>
+  buildCacheKey(bookId, SOURCE_CACHE_CHAPTER_ID, 'source-file', owner ? owner + ':' + version : version);
 
 // The ORIGINAL uploaded file bytes (PDF/EPUB), kept so a book whose extraction engine is stale can be
 // re-extracted automatically (no manual re-upload). One per book, overwritten on re-upload; best-effort
 // (a save failure — e.g. quota — just falls back to the re-upload prompt). NOT versioned by engine: it's
 // the raw file, engine-independent, so it survives extractor bumps.
-const originalFileKey = (bookId: string) =>
-  buildCacheKey(bookId, SOURCE_CACHE_CHAPTER_ID, 'original-file', 'v1');
+const originalFileKey = (bookId: string, owner: string) =>
+  buildCacheKey(bookId, SOURCE_CACHE_CHAPTER_ID, 'original-file', owner ? owner + ':v1' : 'v1');
 
 const isSovereignIndividualTitle = (value?: string): boolean =>
   /sovereign\s+individual/iu.test(value || '');
@@ -246,11 +255,11 @@ const hydrateLibraryItem = (item: LibraryItem): LibraryItem => {
   };
 };
 
-const saveSourceToCache = async (item: LibraryItem): Promise<void> => {
+const saveSourceToCache = async (item: LibraryItem, owner: string): Promise<void> => {
   if (!item.fileContext.content) return;
   const content = sanitizeInternalLinkMarkup(item.fileContext.content);
   const blob = new Blob([content], { type: 'text/plain' });
-  await saveFile(sourceCacheKey(item.book.id), blob, {
+  await saveFile(sourceCacheKey(item.book.id, owner), blob, {
     filename: `source-${item.book.id}.txt`,
     mimeType: item.fileContext.mimeType,
     timestamp: Date.now(),
@@ -261,33 +270,34 @@ const saveSourceToCache = async (item: LibraryItem): Promise<void> => {
   });
 };
 
-const purgeSovereignIndividualDerivedCache = async (item: LibraryItem): Promise<void> => {
+const purgeSovereignIndividualDerivedCache = async (item: LibraryItem, owner: string): Promise<void> => {
   const purgeKey = `${SOVEREIGN_CACHE_PURGE_PREFIX}:${item.book.id}`;
   if (localStorage.getItem(purgeKey) === '1') return;
   if (!isSovereignIndividualTitle(item.book.title)) return;
 
   if (item.fileContext.content) {
-    await saveSourceToCache(item);
+    await saveSourceToCache(item, owner);
   }
 
-  const currentSourceKey = sourceCacheKey(item.book.id);
-  const keepKey = originalFileKey(item.book.id); // never purge the ORIGINAL file — it's needed to re-extract
+  const currentSourceKey = sourceCacheKey(item.book.id, owner);
+  const keepKey = originalFileKey(item.book.id, owner); // never purge the ORIGINAL file — it's needed to re-extract
   const files = await listFiles(item.book.id);
   await Promise.all(files
-    .filter(file => file.key !== currentSourceKey && file.key !== keepKey)
+    .filter(file => file.key !== currentSourceKey && file.key !== keepKey &&
+      file.fileType !== 'original-file' && file.fileType !== 'source-file')
     .map(file => deleteFile(file.key).catch(() => undefined))
   );
   localStorage.setItem(purgeKey, '1');
 };
 
-const restoreLibrarySources = async (items: LibraryItem[]): Promise<LibraryItem[]> => {
+const restoreLibrarySources = async (items: LibraryItem[], owner: string): Promise<LibraryItem[]> => {
   const restored = await Promise.all(items.map(async item => {
     // (A) Stale PDF extraction: purge the cached text so a re-upload re-extracts cleanly. The
     // source cache key is shared across engine versions (it uses SOURCE_CACHE_VERSION, not the
     // extractor version), so after a rollback it would otherwise keep handing back the old text.
     // hydrateLibraryItem then drops the stale content, surfacing the re-upload prompt (B).
     if (isStaleExtraction(item.fileContext.sourceKind, item.fileContext.sourceExtractorVersion)) {
-      deleteFile(sourceCacheKey(item.book.id)).catch(() => undefined);
+      deleteFile(sourceCacheKey(item.book.id, owner)).catch(() => undefined);
       return hydrateLibraryItem(item);
     }
     if (item.fileContext.content) return hydrateLibraryItem(item);
@@ -299,7 +309,7 @@ const restoreLibrarySources = async (items: LibraryItem[]): Promise<LibraryItem[
       ];
       let cached = null;
       for (const version of sourceVersions) {
-        cached = await getFile(sourceCacheKey(item.book.id, version));
+        cached = await getFile(sourceCacheKey(item.book.id, owner, version));
         if (cached) break;
       }
       if (!cached) return item;
@@ -319,7 +329,12 @@ const restoreLibrarySources = async (items: LibraryItem[]): Promise<LibraryItem[
   return restored;
 };
 
-const App: React.FC = () => {
+// Reserve the width of ULTRA so every footer indicator shares the same center.
+function SidebarIndicator({ children }: { children: React.ReactNode }) {
+  return <span className="ml-auto flex w-7 shrink-0 items-center justify-center">{children}</span>;
+}
+
+const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
   const [view, setView] = useState<AppView>(AppView.LANDING);
   // Version E is the only landing shown in production; the A–D/F/G variants and the ?v= switcher were retired.
   // Landing variant: E live; H = sticky-scroll tour redesign, served on the preview
@@ -341,21 +356,15 @@ const App: React.FC = () => {
   const unsubRef = useRef<(() => void) | null>(null);
 
   const [library, setLibrary] = useState<LibraryItem[]>([]);
-  // Built-in welcome guide: permanent + undeletable. Ensure the CURRENT version is
-  // always present (covers first login, deletion attempts via old bundles, stale
-  // content after reload, and future GUIDE_VERSION bumps). Appended at the END so
-  // the user's own books stay on top.
-  useEffect(() => {
-    if (hasCurrentGuide(library)) return;
-    const guide = buildWelcomeGuideItem();
-    setLibrary(prev => hasCurrentGuide(prev) ? prev : [...prev.filter(it => it.book.id !== GUIDE_BOOK_ID), guide]);
-    saveSourceToCache(guide).catch(() => {});
-  }, [library]);
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
-  const [cloudSynced, setCloudSynced] = useState(false);
-
-  // Notebook State
-  const [notebook, setNotebook] = useState<NotebookItem[]>([]);
+  const [notebook, showNotebook] = useState<NotebookItem[]>([]);
+  const [libraryWarning, setSyncWarning] = useState<string | null>(null);
+  const librarySession = useRef<LibrarySession | null>(null);
+  const [visibleOwner, setVisibleOwner] = useState<string | null>(null);
+  const userNavigated = useRef(false);
+  // Capture this render's account instance for late edits, e.g. an async definition.
+  const sessionForNotes = librarySession.current;
+  const setNotebook = (edit: (items: NotebookItem[]) => NotebookItem[]) => sessionForNotes?.editNotes(edit);
 
   const activeBook = library.find(item => item.book.id === activeBookId)?.book || null;
   const activeFileContext = library.find(item => item.book.id === activeBookId)?.fileContext || null;
@@ -412,6 +421,7 @@ const App: React.FC = () => {
     // so a fixed index lands on the wrong page. The anchor is located in whatever pagination the reader
     // has and RE-located after re-pagination.
     setActiveChapterPageTarget({ type: 'text', anchor: hit.anchor });
+    userNavigated.current = true;
     setActiveChapterId(hit.chapterId);
     if (currentUser && activeBookId) debouncedReadingSync(currentUser.id, activeBookId, hit.chapterId);
     closeSidebarMobile();
@@ -467,18 +477,27 @@ const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>(Tab.AUDIOBOOK);
   const [isSidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [preparationLabel, setPreparationLabel] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploadCreditTier, setUploadCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [showLibraryList, setShowLibraryList] = useState(false);
   const [pendingLanguagePromptBookId, setPendingLanguagePromptBookId] = useState<string | null>(null);
   
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isAccountOpen, setIsAccountOpen] = useState(false);
+  const [accountSection, setAccountSection] = useState<AccountSection | null>(null);
+  const isAccountOpen = accountSection !== null;
   const [genMode, setGenMode] = useState<GenMode>(getGenerationMode());
+  const handleGenerationModeChange = (mode: GenMode) => {
+    setGenerationMode(mode);
+    setGenMode(mode);
+    try { localStorage.setItem('generation_mode', mode); } catch {}
+  };
   const [isFilesOpen, setIsFilesOpen] = useState(false);
+  const [inboxItemId, setInboxItemId] = useState<string>();
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [inboxRevision, setInboxRevision] = useState(0);
   const [notifUnread, setNotifUnread] = useState(() => { try { return unreadCount(); } catch { return 0; } });
-  const [notifToast, setNotifToast] = useState<Notif | null>(null);
+  const [notifToast, setNotifToast] = useState<(Notif & { transient?: boolean }) | null>(null);
   // Non-fatal persistence warning (e.g. IndexedDB unavailable during upload).
   const [cacheWarning, setCacheWarning] = useState<string | null>(null);
   useEffect(() => {
@@ -486,41 +505,129 @@ const App: React.FC = () => {
     const t = setTimeout(() => setCacheWarning(null), 15000);
     return () => clearTimeout(t);
   }, [cacheWarning]);
-  const [userTier, setUserTier] = useState<UserTier | null>(null);
-  // Keep the credits helper's cache in sync so any module's pre-check sees the
-  // current balance without threading the tier through every component.
-  const applyUserTier = (t: UserTier) => { setUserTier(t); setCachedTier(t); };
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  // The chat panel is keyed by account, so it cannot see the previous owner's ID.
+  const chatIndexOwner = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previous = chatIndexOwner.current;
+    if (previous && previous !== currentUser?.id) void clearChatRetrievalOwner(previous);
+    chatIndexOwner.current = currentUser?.id;
+  }, [currentUser?.id]);
+  const registeredAt = currentUser?.created_at;
+  const [tierSnapshot, setTierSnapshot] = useState<{ owner: string; data: UserTier } | null>(null);
+  const userTier = tierSnapshot && tierSnapshot.owner === currentUser?.id ? tierSnapshot.data : null;
+  const activeInboxUser = useRef<string | undefined>(undefined);
+  const tierRequestVersion = useRef(0);
+  const refreshTierFor = useCallback(async (owner: string) => {
+    if (activeInboxUser.current !== owner) return;
+    const version = ++tierRequestVersion.current;
+    const data = await fetchUserTier().catch(() => null);
+    if (data && activeInboxUser.current === owner && tierRequestVersion.current === version) {
+      setTierSnapshot({ owner, data });
+      setCachedTier(data);
+    }
+  }, []);
+  // Coalesce multi-batch activity. A later read covers streamed media whose
+  // ledger entry can finish just after the browser receives the response.
+  useEffect(() => {
+    const owner = currentUser?.id;
+    if (!owner) return;
+    let first: ReturnType<typeof setTimeout> | undefined;
+    let last: ReturnType<typeof setTimeout> | undefined;
+    const sync = () => {
+      if (!first) first = setTimeout(() => { first = undefined; void refreshTierFor(owner); }, 250);
+      clearTimeout(last);
+      last = setTimeout(() => void refreshTierFor(owner), 1800);
+    };
+    window.addEventListener(WALLET_CHANGED, sync);
+    return () => {
+      clearTimeout(first);
+      clearTimeout(last);
+      window.removeEventListener(WALLET_CHANGED, sync);
+    };
+  }, [currentUser?.id, refreshTierFor]);
+  const planSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const uid = currentUser?.id;
+    activeInboxUser.current = uid;
+    setCachedTier(null);
+    ++tierRequestVersion.current;
+    setTierSnapshot(null);
+    if (uid) void refreshTierFor(uid);
+    setNotifToast(previous => previous?.ownerId && previous.ownerId !== currentUser?.id ? null : previous);
+    return () => {
+      activeInboxUser.current = undefined;
+      if (planSyncTimer.current) clearTimeout(planSyncTimer.current);
+      planSyncTimer.current = null;
+    };
+  }, [currentUser?.id]);
+  const refreshAccountInbox = useCallback(async (tier?: UserTier | null) => {
+    const uid = currentUser?.id;
+    if (!uid) return;
+    const fresh = await syncAccountNotifs(uid, tier);
+    if (activeInboxUser.current !== uid) return;
+    setInboxRevision(r => r + 1);
+    if (fresh.length) setNotifToast({ ...fresh[fresh.length - 1], ownerId: uid });
+    setNotifUnread(unreadCount(uid, registeredAt));
+  }, [currentUser?.id, registeredAt]);
+  const handleTierChanged = useCallback(() => {
+    const uid = currentUser?.id;
+    if (!uid || activeInboxUser.current !== uid) return;
+    void refreshTierFor(uid);
+    // The tier refresh reads the ledger immediately. A cancellation or
+    // resumption note can arrive after unrelated receipts. Keep both reads until logout.
+    if (planSyncTimer.current) clearTimeout(planSyncTimer.current);
+    planSyncTimer.current = setTimeout(() => {
+      planSyncTimer.current = setTimeout(() => {
+        planSyncTimer.current = null;
+        refreshAccountInbox().catch(() => {});
+      }, 5500);
+      refreshAccountInbox().catch(() => {});
+    }, 2500);
+  }, [currentUser?.id, refreshAccountInbox]);
   // Fold live tier state into notifications (bonus grant / 90% usage) whenever it changes; a freshly
   // generated one pops a toast. Also refresh the sidebar unread badge.
   useEffect(() => {
-    const fresh = syncDerivedNotifs(userTier);
+    const fresh = syncDerivedNotifs(userTier, currentUser?.id);
     if (fresh.length) setNotifToast(fresh[fresh.length - 1]);
-    setNotifUnread(unreadCount());
+    setNotifUnread(unreadCount(currentUser?.id, registeredAt));
     // Account events (carryover/bonus/subscribe/cancel/pack) come from the credit_ledger — async.
-    syncAccountNotifs(currentUser?.id).then(acct => {
-      if (acct.length) setNotifToast(acct[acct.length - 1]);
-      setNotifUnread(unreadCount());
+    refreshAccountInbox(userTier).catch(() => {});
+  }, [userTier, currentUser?.id, registeredAt, refreshAccountInbox]);
+  const openInbox = (itemId?: string) => {
+    if (itemId) markRead(itemId, currentUser?.id);
+    setInboxItemId(itemId);
+    setNotifUnread(unreadCount(currentUser?.id, registeredAt));
+    setIsNotifOpen(true);
+    const uid = currentUser?.id;
+    syncAccountNotifs(uid).then(() => {
+      if (activeInboxUser.current === uid) {
+        setNotifUnread(unreadCount(uid, registeredAt));
+        setInboxRevision(r => r + 1);
+      }
     }).catch(() => {});
-  }, [userTier]);
-  // On mount, pop the newest not-yet-seen app-update announcement once as a push toast.
-  useEffect(() => {
-    const a = takeAnnouncementToast();
-    if (a) { setNotifToast(a); setNotifUnread(unreadCount()); }
-  }, []);
+  };
   useEffect(() => {
     if (!notifToast) return;
     const t = setTimeout(() => setNotifToast(null), 6000);
     return () => clearTimeout(t);
   }, [notifToast]);
-  // A blocked action's "Upgrade / Buy Credits" CTA fires this; open MY_ACCOUNT
-  // (which already shows Upgrade for free tiers and Credit_Packs for pro).
+  // Route blocked actions to the subscription or credit pack panel in My Account.
   React.useEffect(() => {
-    const open = () => setIsAccountOpen(true);
+    const open = (event: Event) => {
+      const section = (event as CustomEvent).detail?.section;
+      setAccountSection(section === 'packs' || section === 'upgrade' ? section : 'overview');
+    };
     window.addEventListener(OPEN_ACCOUNT_EVENT, open);
     return () => window.removeEventListener(OPEN_ACCOUNT_EVENT, open);
   }, []);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authGatePassed, setAuthGatePassed] = useState(false);
+  // Password recovery: a reset link yields a real session, but the app stays locked behind the
+  // AuthGate's set-new-password form until the password is saved. Holds the account email while
+  // active. The ref mirrors it for the auth listener (registered once, so it can't read state).
+  const [passwordRecovery, setPasswordRecovery] = useState<string | null>(null);
+  const passwordRecoveryRef = useRef(false);
+  const [authGateNotice, setAuthGateNotice] = useState('');
   const [configReady, setConfigReady] = useState(false);
 
   // Browser Back from the auth gate returns to the landing. Leaving the landing pushes a history
@@ -610,43 +717,6 @@ const App: React.FC = () => {
         window.history.replaceState({}, '', window.location.pathname);
       }
 
-      const savedNotebook = localStorage.getItem('notebook');
-      if (savedNotebook) setNotebook(JSON.parse(savedNotebook));
-
-      const savedLibrary = localStorage.getItem('library');
-      if (savedLibrary) {
-        const parsed = JSON.parse(savedLibrary);
-        // Extraction-version audit — opt-in (set localStorage.dbgVersion = '1' to enable). Dumps each
-        // book's recorded vs expected extractor version + staleness on load.
-        try {
-          if (localStorage.getItem('dbgVersion') === '1') {
-            console.log('%c[extraction-version] expected  PDF =', 'color:#00e5ff', PDF_TEXT_EXTRACTION_VERSION, ' EPUB =', EPUB_TEXT_EXTRACTION_VERSION);
-            console.table(parsed.map((it: any) => ({
-              title: it?.book?.title,
-              kind: it?.fileContext?.sourceKind,
-              recorded: it?.fileContext?.sourceExtractorVersion ?? '(none)',
-              expected: expectedExtractorVersion(it?.fileContext?.sourceKind) ?? '(n/a)',
-              stale: isStaleExtraction(it?.fileContext?.sourceKind, it?.fileContext?.sourceExtractorVersion),
-            })));
-          }
-        } catch {}
-        setLibrary(parsed);
-        if (parsed.length > 0) setView(AppView.UPLOAD);
-        restoreLibrarySources(parsed).then(restored => {
-          if (cancelled) return;
-          setLibrary(restored);
-          const firstUsable = restored.find(item => item.fileContext.content);
-          if (firstUsable && !activeBookId) {
-            setActiveBookId(firstUsable.book.id);
-            if (firstUsable.book.chapters.length > 0) {
-              setActiveChapterPageTarget('first');
-              setActiveChapterId(firstUsable.book.chapters[0].id);
-            }
-            setView(AppView.DASHBOARD);
-          }
-        }).catch(e => console.warn('[source-cache] Failed to restore sources:', e));
-      }
-
       const savedSettings = localStorage.getItem('app_settings');
       if (savedSettings) {
         try {
@@ -656,7 +726,7 @@ const App: React.FC = () => {
           // default→saved transition fires the language-change effect); this just applies any
           // remaining fields + migrations.
           setSettings(prev => ({ ...prev, ...parsed }));
-          if (parsed.geminiKey) setGeminiApiKey(parsed.geminiKey);
+          // A personal key is restored only from settings owned by this session.
           // Models are admin-set per function (services/gemini.ts FUNCTION_MODELS); user
           // model settings are no longer applied.
         } catch (e) {}
@@ -665,12 +735,29 @@ const App: React.FC = () => {
       // Handle Stripe checkout return
       const paramsAfterCheckout = new URLSearchParams(window.location.search);
       const checkoutParam = paramsAfterCheckout.get('checkout') || paramsAfterCheckout.get('pack');
+      const checkoutAttempt = paramsAfterCheckout.get('checkout') === 'success' && paramsAfterCheckout.get('attempt');
       if (checkoutParam === 'success') {
         window.history.replaceState({}, '', window.location.pathname);
-        setTimeout(() => { fetchUserTier().then(applyUserTier).catch(() => {}); }, 2000);
+        for (const delay of [2000, 8000]) setTimeout(() => {
+          const uid = activeInboxUser.current;
+          if (uid) void refreshTierFor(uid);
+        }, delay);
+      }
+      // Back from the Stripe-hosted Plus → Pro upgrade Checkout: reopen My_Account; ManagePlan
+      // picks the outcome up from sessionStorage and sends the update to My_Inbox.
+      const planParam = paramsAfterCheckout.get('plan');
+      if (planParam === 'return' || planParam === 'cancelled') {
+        try { sessionStorage.setItem('plan_return', JSON.stringify({ result: planParam, order: paramsAfterCheckout.get('order') || '' })); } catch {}
+        window.history.replaceState({}, '', window.location.pathname);
+        setAccountSection('upgrade');
+      } else if (paramsAfterCheckout.get('billing') === 'return') {
+        // Portal returns carry no outcome. Reopen the account for a fresh plan and balance.
+        window.history.replaceState({}, '', window.location.pathname);
+        setAccountSection('upgrade');
       }
 
       bootstrapSupabase().then(async () => {
+        if (cancelled) return;
         // LLM allocation is admin-set per function (services/gemini.ts FUNCTION_MODELS).
         // Geo-routing removed — model allocation will be decided later alongside media rates.
         // "Continue without account" was removed (anonymous users can't reach any
@@ -682,73 +769,72 @@ const App: React.FC = () => {
         if (oauthSession) return oauthSession;
         return getSession();
       }).then(session => {
+        if (cancelled) return;
+        if (session?.user && isPasswordRecoveryPending(session.user.id)) {
+          // Arrived via a reset link (or reloaded mid-reset): don't unlock or hydrate anything.
+          passwordRecoveryRef.current = true;
+          setPasswordRecovery(session.user.email || '');
+          return;
+        }
+        if (!session?.user) isPasswordRecoveryPending(null);
+        // A failed callback still needs a visible explanation when a previous session is present.
+        const linkError = consumeAuthCallbackError();
+        if (linkError) { setAuthGateNotice(linkError); setAuthGateMode('login'); setView(AppView.UPLOAD); }
         if (session?.user) {
           setCurrentUser(session.user);
           setAuthGatePassed(true);
+          if (checkoutAttempt) {
+            const owner = session.user.id;
+            const verifyCheckout = async (attempt: number) => {
+              if (cancelled || activeInboxUser.current !== owner) return;
+              const result = await reconcileSubscriptionCheckout(checkoutAttempt).catch(() => null);
+              if (cancelled || activeInboxUser.current !== owner) return;
+              if (result?.status === 'applied') {
+                void refreshTierFor(owner);
+                return;
+              }
+              if ((!result || result.status === 'processing') && attempt < 3) {
+                setTimeout(() => verifyCheckout(attempt + 1), 2500 * (attempt + 1));
+                return;
+              }
+              setNotifToast({ id: 'checkout-return', type: 'billing', ownerId: owner, transient: true, ts: Date.now(),
+                title: 'Checking your subscription',
+                preview: 'Your subscription is not confirmed yet. Please check Billing & invoices before paying again.' });
+            };
+            setTimeout(() => verifyCheckout(0), 400);
+          }
           startSession();
           installGlobalErrorCapture();
           // Ask the browser to mark this origin's storage PERSISTENT — best-effort storage can be
           // wiped wholesale under disk pressure (books, notes, caches all at once).
           try { navigator.storage?.persist?.().catch(() => {}); } catch {}
-          loadUserSettings(session.user.id).then(remote => {
-            if (remote) {
-              setSettings(prev => ({
-                ...prev,
-                targetLanguage: remote.target_language || prev.targetLanguage,
-                highlightColor: (remote.highlight_color as any) || prev.highlightColor,
-                textSize: (remote.text_size as any) || prev.textSize,
-                lineHeight: (remote.line_height as any) || prev.lineHeight,
-                letterSpacing: (remote.letter_spacing as any) || prev.letterSpacing,
-                font: remote.font || prev.font,
-                llmModel: remote.llm_model || prev.llmModel,
-                ttsModel: remote.tts_model || prev.ttsModel,
-                imageModel: remote.image_model || prev.imageModel,
-                videoModel: remote.video_model || prev.videoModel,
-                geminiKey: remote.gemini_key || prev.geminiKey,
-                openrouterKey: remote.openrouter_key || prev.openrouterKey,
-              }));
-            }
-          }).catch(e => console.warn('[Supabase] Failed to load settings:', e));
-          fetchUserTier().then(applyUserTier).catch(() => {});
-          // Cloud library sync
-          const uid = session.user.id;
-          // My_Inbox cross-device state: merge the remote row in; the notifUnread change persists the union.
-          loadNotifStateFromCloud(uid).then(remote => { mergeRemoteNotifState(remote); setNotifUnread(unreadCount()); }).catch(() => {});
-          Promise.all([loadLibraryFromCloud(uid), loadNotebookFromCloud(uid), loadReadingPositions(uid)]).then(([cloudLib, cloudNotes, positions]) => {
-            setLibrary(prev => {
-              const { merged, toUpload, toDelete } = mergeLibrary(prev, cloudLib);
-              const hydrated = merged.map(hydrateLibraryItem);
-              toUpload.filter(item => item.book.id !== GUIDE_BOOK_ID).map(hydrateLibraryItem).forEach(item => saveBookToCloud(uid, item).catch(() => {}));
-              hydrated.forEach(item => saveSourceToCache(item).catch(() => {}));
-              // Collapse duplicate copies of one book (accumulated cross-device / cross-extractor-
-              // version because book.id is a random UUID): purge each loser's cloud row + cache.
-              toDelete.forEach(loser => {
-                deleteBookFromCloud(uid, loser.book.id).catch(() => {});
-                clearBook(loser.book.id).catch(() => {});
-              });
-              if (hydrated.length > 0 && !activeBookId) {
-                const firstBook = hydrated[0];
-                setActiveBookId(firstBook.book.id);
-                const pos = positions[firstBook.book.id];
-                setActiveChapterPageTarget('first');
-                if (pos != null) setActiveChapterId(pos);
-                else if (firstBook.book.chapters.length > 0) setActiveChapterId(firstBook.book.chapters[0].id);
-                if (hydrated.some(m => m.fileContext.content)) setView(AppView.DASHBOARD);
-              }
-              return hydrated;
-            });
-            setNotebook(prev => {
-              const merged = mergeNotebook(prev, cloudNotes);
-              return merged;
-            });
-            setCloudSynced(true);
-          }).catch(e => console.warn('[sync] Cloud sync failed:', e));
         }
       }).catch(e => console.warn('[Supabase] Failed to get session:', e))
         .finally(() => {
+          if (cancelled) return;
           setConfigReady(true);
           // Listen for OAuth callback redirects after client is ready
-          const cleanup = onAuthStateChange((user) => {
+          const cleanup = onAuthStateChange((user, event) => {
+            if (event === 'SIGNED_OUT') {
+              librarySession.current?.close();
+              if (chatIndexOwner.current) void clearChatRetrievalOwner(chatIndexOwner.current);
+              chatIndexOwner.current = undefined;
+              setCurrentUser(null);
+              setAccountSection(null);
+              setIsNotifOpen(false);
+              setActiveTab(Tab.AUDIOBOOK);
+              setAuthGatePassed(false);
+              setAuthGateMode('login');
+              setView(AppView.UPLOAD);
+              return;
+            }
+            if (user && (event === 'PASSWORD_RECOVERY' || isPasswordRecoveryPending(user.id))) {
+              passwordRecoveryRef.current = true;
+              setPasswordRecovery(user.email || '');
+            }
+            // While a reset is pending, session events (INITIAL_SESSION, TOKEN_REFRESHED, the
+            // USER_UPDATED from saving the password) must not unlock the app.
+            if (passwordRecoveryRef.current) return;
             if (user) {
               setCurrentUser(user);
               setAuthGatePassed(true);
@@ -768,48 +854,132 @@ const App: React.FC = () => {
       };
   }, []);
 
-  useEffect(() => {
-      try {
-        localStorage.setItem('notebook', JSON.stringify(notebook));
-      } catch (e) {
-        console.warn('Failed to save notebook to localStorage:', e);
-      }
-      if (currentUser && cloudSynced) debouncedNotebookSync(currentUser.id, notebook);
-  }, [notebook]);
+  // Restore once per authenticated owner, regardless of how the session arrived.
+  // A recovery session and a signed-out browser never receive a private library.
+  const libraryOwner = !configReady || passwordRecovery !== null || authGateNotice
+    ? null : currentUser?.id || (isSupabaseConfigured() ? null : '');
+  React.useLayoutEffect(() => {
+    userNavigated.current = false;
+    setVisibleOwner(libraryOwner);
+    readingPositionRef.current.clear();
+    setCollapsedParts(new Set());
+    setLibrary([]);
+    showNotebook([]);
+    setActiveBookId(null);
+    setActiveChapterId(null);
+    setShowLibraryList(false);
+    setPendingLanguagePromptBookId(null);
+    setIsProcessing(false);
+    setPreparationLabel(null);
+    setIsFilesOpen(false);
+    setIsSettingsOpen(false);
+    setError(null);
+    setUploadCreditTier(null);
+    setCacheWarning(null);
+    setSyncWarning(null);
+    setSearchResults([]);
+    setSearchQuery('');
+    setSearchActive(false);
+    setReextractFailedId(null);
+    if (libraryOwner === null) return;
+    const session = new LibrarySession(libraryOwner, {
+      hydrate: hydrateLibraryItem, restore: restoreLibrarySources, cache: saveSourceToCache,
+      notes: showNotebook, warning: setSyncWarning,
+      books: (items, positions) => {
+        setLibrary(items);
+        if (!positions || userNavigated.current) return;
+        const first = items.find(item => item.fileContext.content);
+        if (!first || (!libraryOwner && first.book.id === GUIDE_BOOK_ID)) return;
+        setActiveBookId(first.book.id);
+        setActiveChapterPageTarget('first');
+        const saved = positions[first.book.id];
+        setActiveChapterId(first.book.chapters.find(c => c.id === saved)?.id ?? first.book.chapters[0]?.id ?? null);
+        setView(AppView.DASHBOARD);
+      },
+    });
+    librarySession.current = session;
+    return () => {
+      session.close();
+      if (librarySession.current === session) librarySession.current = null;
+    };
+  }, [libraryOwner]);
+
+  // During a change of owner, a render may still carry the previous book.
+  const indexDelayed = useBookIndexRestore(visibleOwner === libraryOwner ? libraryOwner : null,
+    activeBookId, activeFileContext, !!settings.geminiKey);
+  const syncWarning = libraryWarning || (indexDelayed ? 'Book search sync is delayed. Retrying automatically.' : null);
 
   useEffect(() => {
-      try {
-        library.forEach(item => saveSourceToCache(item).catch(() => {}));
-        // Save library metadata only — fileContext contains large base64 data
-        // that can exceed localStorage's ~5MB limit with multiple books
-        const libraryMeta = library.map(item => ({
-          book: item.book,
-          fileContext: { ...item.fileContext, content: '' },
-          uploadDate: item.uploadDate
-        }));
-        localStorage.setItem('library', JSON.stringify(libraryMeta));
-      } catch (e) {
-        console.warn('Failed to save library to localStorage (likely quota exceeded):', e);
-      }
-  }, [library]);
-
-  useEffect(() => {
-    library
-      .filter(item => isSovereignIndividualTitle(item.book.title))
-      .forEach(item => purgeSovereignIndividualDerivedCache(item).catch(error => {
+    if (libraryOwner === null || visibleOwner !== libraryOwner || librarySession.current?.owner !== libraryOwner) return;
+    library.filter(item => isSovereignIndividualTitle(item.book.title))
+      .forEach(item => purgeSovereignIndividualDerivedCache(item, libraryOwner).catch(error => {
         console.warn('Sovereign Individual cache purge failed:', error);
       }));
-  }, [library]);
+  }, [library, libraryOwner, visibleOwner]);
 
-  // Persist settings to localStorage + Supabase, and sync API key
+  // A password sign-in and a stored session must use the same settings path.
+  // Do not carry a personal key between accounts or write during hydration.
+  const deviceDefaults = useRef(settings);
+  const [settingsOwner, setSettingsOwner] = useState<string | null>(null);
+  const loadedSettings = useRef<AppSettings | null>(null);
+  React.useLayoutEffect(() => {
+    let current = true;
+    setSettingsOwner(null);
+    setGeminiApiKey('');
+    const defaults: AppSettings = { ...deviceDefaults.current, geminiKey: undefined, openrouterKey: undefined };
+    if (!libraryOwner) {
+      const base = libraryOwner === '' ? deviceDefaults.current : defaults;
+      loadedSettings.current = base;
+      setSettings(base);
+      setSettingsOwner(libraryOwner);
+      return;
+    }
+    // A new account has never chosen to spend credits translating the welcome
+    // guide. Existing language choices are restored below before any dispatch.
+    if (deliveryChecksEnabled()) defaults.targetLanguage = 'Original';
+    let base = defaults;
+    try {
+      const saved = localStorage.getItem('decodebook.settings.v2:' + libraryOwner);
+      if (saved) base = { ...defaults, ...JSON.parse(saved) };
+    } catch { /* restore from the account instead */ }
+    setSettings(base);
+    setGeminiApiKey(base.geminiKey || '');
+    loadUserSettings(libraryOwner).catch(() => null).then(remote => {
+      if (!current) return;
+      const restored: AppSettings = remote ? {
+        ...base,
+        targetLanguage: remote.target_language || base.targetLanguage,
+        highlightColor: (remote.highlight_color as any) || base.highlightColor,
+        textSize: (remote.text_size as any) || base.textSize,
+        lineHeight: (remote.line_height as any) || base.lineHeight,
+        letterSpacing: (remote.letter_spacing as any) || base.letterSpacing,
+        font: remote.font || base.font,
+        llmModel: remote.llm_model || base.llmModel,
+        ttsModel: remote.tts_model || base.ttsModel,
+        imageModel: remote.image_model || base.imageModel,
+        videoModel: remote.video_model || base.videoModel,
+        geminiKey: remote.gemini_key || undefined,
+        openrouterKey: remote.openrouter_key || undefined,
+      } : base;
+      loadedSettings.current = restored;
+      setSettings(prev => prev === base ? restored : { ...restored, targetLanguage: prev.targetLanguage });
+      setSettingsOwner(libraryOwner);
+    });
+    return () => { current = false; };
+  }, [libraryOwner]);
+
   useEffect(() => {
       // Apply the interface theme (CSS variables switch on <html data-theme>).
       document.documentElement.dataset.theme = (themesEnabled() && settings.theme) || 'cyber';
-      localStorage.setItem('app_settings', JSON.stringify(settings));
-      if (settings.geminiKey) setGeminiApiKey(settings.geminiKey);
+      if (libraryOwner === null || libraryOwner !== settingsOwner) return;
+      try {
+        localStorage.setItem(libraryOwner ? 'decodebook.settings.v2:' + libraryOwner : 'app_settings', JSON.stringify(settings));
+      } catch { /* The active session can still use its own settings. */ }
+      setGeminiApiKey(settings.geminiKey || '');
       // Models are admin-set per function (services/gemini.ts FUNCTION_MODELS).
-      if (currentUser) {
-        saveUserSettings(currentUser.id, {
+      if (libraryOwner && settings !== loadedSettings.current) {
+        loadedSettings.current = settings;
+        saveUserSettings(libraryOwner, {
           target_language: settings.targetLanguage,
           highlight_color: settings.highlightColor,
           text_size: settings.textSize,
@@ -824,7 +994,7 @@ const App: React.FC = () => {
           video_model: settings.videoModel,
         }).catch(() => {});
       }
-  }, [settings, currentUser]);
+  }, [settings, settingsOwner, libraryOwner]);
 
   const handleAddToNotebook = (item: Omit<NotebookItem, 'id' | 'timestamp'>) => {
       // Clean text: remove ** characters and trim whitespace
@@ -903,9 +1073,13 @@ const App: React.FC = () => {
     if (bookId === GUIDE_BOOK_ID) return; // the built-in guide is permanent
     const book = library.find(item => item.book.id === bookId)?.book;
     trackBookAction('delete', { title: book?.title }, bookId);
-    if (currentUser) deleteBookFromCloud(currentUser.id, bookId).catch(() => {});
-    deleteFile(sourceCacheKey(bookId)).catch(() => {});
-    setLibrary(prev => prev.filter(item => item.book.id !== bookId));
+    userNavigated.current = true;
+    librarySession.current?.remove(bookId);
+    const owner = currentUser?.id || '';
+    for (const version of [SOURCE_CACHE_VERSION, PREVIOUS_SOURCE_CACHE_VERSION, LEGACY_SOURCE_CACHE_VERSION]) {
+      deleteFile(sourceCacheKey(bookId, owner, version)).catch(() => {});
+    }
+    deleteFile(originalFileKey(bookId, owner)).catch(() => {});
     if (activeBookId === bookId) {
       const remaining = library.filter(item => item.book.id !== bookId);
       if (remaining.length > 0) {
@@ -942,20 +1116,90 @@ const App: React.FC = () => {
       }));
   };
 
-  const debouncedNotebookSync = useRef(debounce((userId: string, items: NotebookItem[]) => {
-    saveNotebookToCloud(userId, items).catch(() => {});
-  }, 1000)).current;
+  const mergedInboxUser = useRef<string | undefined>(undefined);
+  const resumeInbox = useRef<(() => void) | null>(null);
+  const debouncedNotifSync = useRef(debounce((userId: string, createdAt?: string) => {
+    if (mergedInboxUser.current !== userId || activeInboxUser.current !== userId) return;
+    saveNotifStateToCloud(userId, getLocalNotifState(userId, createdAt)).catch(() => {
+      if (activeInboxUser.current === userId) resumeInbox.current?.();
+    });
+  }, 500)).current;
+  // A failed cloud read never authorizes an empty write. Reconnect and a
+  // fresh page focus both merge the current account before the next save.
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid) return;
+    let active = true;
+    let fetching = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 2000;
+    const retryLater = () => {
+      if (!active || retry) return;
+      retry = setTimeout(restore, delay);
+      delay = Math.min(delay * 2, 30000);
+    };
+    const restore = async () => {
+      if (!active || fetching || activeInboxUser.current !== uid) return;
+      if (retry) clearTimeout(retry);
+      retry = undefined;
+      fetching = true;
+      mergedInboxUser.current = undefined;
+      try {
+        const remote = await loadNotifStateFromCloud(uid);
+        if (!active || activeInboxUser.current !== uid) return;
+        mergeRemoteNotifState(remote, uid, registeredAt);
+        // Wait for the owner's read and clear flags. Never replace a payment receipt.
+        const announcement = takeAnnouncementToast(uid, registeredAt);
+        if (announcement) setNotifToast(previous => previous ?? announcement);
+        mergedInboxUser.current = uid;
+        setInboxRevision(r => r + 1);
+        setNotifUnread(unreadCount(uid, registeredAt));
+        debouncedNotifSync(uid, registeredAt);
+      } catch { retryLater(); }
+      finally { fetching = false; }
+    };
+    resumeInbox.current = retryLater;
+    const resume = () => {
+      void restore();
+      refreshAccountInbox().catch(() => {});
+    };
+    void restore();
+    window.addEventListener('online', resume);
+    window.addEventListener('focus', resume);
+    return () => {
+      active = false;
+      mergedInboxUser.current = undefined;
+      resumeInbox.current = null;
+      if (retry) clearTimeout(retry);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('focus', resume);
+    };
+  }, [currentUser?.id, registeredAt, debouncedNotifSync, refreshAccountInbox]);
+  const syncNotifState = () => { if (currentUser?.id) debouncedNotifSync(currentUser.id, registeredAt); };
+  const notifyPlan = useCallback((message: PlanMessage | null) => {
+    if (!currentUser?.id) return;
+    if (!message) {
+      setNotifToast(previous => previous?.transient ? null : previous);
+      return;
+    }
+    const ownerId = currentUser.id;
+    const ts = Date.now();
+    setNotifToast(previous => {
+      // A webhook receipt may arrive before Checkout reconciliation responds.
+      if (message.progress && previous?.ownerId === ownerId && previous.type === 'billing' && !previous.transient)
+        return previous;
+      return { id: 'plan-preview', ownerId, type: 'billing', title: message.title, preview: message.text, ts, transient: true };
+    });
+  }, [currentUser?.id]);
 
-  const debouncedNotifSync = useRef(debounce((userId: string) => {
-    saveNotifStateToCloud(userId, getLocalNotifState()).catch(() => {});
-  }, 1000)).current;
-  const syncNotifState = () => { if (currentUser?.id) debouncedNotifSync(currentUser.id); };
   // Mirror My_Inbox state to the cloud whenever it changes (a derived notif is created, or read/clear
   // via the panel which also bumps notifUnread). The login merge below also lands here via setNotifUnread.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { syncNotifState(); }, [notifUnread]);
 
   const debouncedReadingSync = useRef(debounce((userId: string, bookId: string, chapterId: number) => {
+    const session = librarySession.current;
+    if (!session || session.closed || session.owner !== userId || !session.library.some(i => i.book.id === bookId)) return;
     saveReadingPosition(userId, bookId, chapterId).catch(() => {});
   }, 500)).current;
 
@@ -7207,11 +7451,11 @@ const App: React.FC = () => {
   // re-upload. Preserves the book id (reading position + derived caches). Returns the fresh item, or null
   // to fall back to the re-upload prompt (no stored original, or extraction threw). Mirrors the pdf/epub
   // branches of handleFileUpload + finalizeUpload's chapter build (kept in sync deliberately).
-  const reextractBook = async (item: LibraryItem): Promise<LibraryItem | null> => {
+  const reextractBook = async (item: LibraryItem, session: LibrarySession): Promise<LibraryItem | null> => {
     const kind = item.fileContext.sourceKind;
     if (kind !== 'pdf' && kind !== 'epub') return null;
     let orig: Awaited<ReturnType<typeof getFile>> = null;
-    try { orig = await getFile(originalFileKey(item.book.id)); } catch { orig = null; }
+    try { orig = await getFile(originalFileKey(item.book.id, session.owner)); } catch { orig = null; }
     if (!orig?.blob) return null; // no stored original → A fallback (prompt)
     try {
       const meta = orig.metadata as any;
@@ -7229,9 +7473,10 @@ const App: React.FC = () => {
       }
       if (figures?.length) context = { ...context, pdfFigures: figures.map(({ blob, ...m }) => m) };
       const preparedContext = hydrateFileContext(context);
-      const structure = await analyzeBookStructure(preparedContext);
-      structure.id = item.book.id;                              // PRESERVE id → keep reading position + caches
-      structure.title = context.docTitle || item.book.title;    // keep the established title (avoid drift)
+      // Refreshing extraction is a device repair. Re-anchor existing headings
+      // locally and never start a new paid analysis from a restore or open.
+      if (session.closed || !preparedContext.content?.trim()) return null;
+      const structure = item.book;
       const useOutline =
         (preparedContext.sourceKind === 'pdf' && isUsablePdfOutline(preparedContext.content, preparedContext.pdfOutline)) ||
         (preparedContext.sourceKind === 'epub' && isUsableEpubOutline(preparedContext.pdfOutline));
@@ -7245,8 +7490,7 @@ const App: React.FC = () => {
         await Promise.all(figures.map(f => saveFile(buildCacheKey(structure.id, 0, 'figure-image', f.id), f.blob, { filename: `${f.id}.jpg`, mimeType: f.mimeType, timestamp: ts, bookId: structure.id, chapterId: 0, componentSource: 'Reextract', fileType: 'figure-image' }).catch(() => {})));
       }
       const newItem: LibraryItem = { book: { ...structure, chapters: indexedChapters }, fileContext: preparedContext, uploadDate: item.uploadDate };
-      await saveSourceToCache(newItem).catch(() => {});
-      console.log('[reextract] ok', kind, JSON.stringify(item.book.title), '->', newItem.book.chapters.length, 'chapters, ver', context.sourceExtractorVersion);
+      await saveSourceToCache(newItem, session.owner).catch(() => {});
       return newItem;
     } catch (e) {
       console.warn('[reextract] failed', e);
@@ -7258,12 +7502,16 @@ const App: React.FC = () => {
   // (B). If re-extraction isn't possible (no original / failure), open as-is so the render path surfaces
   // the re-upload prompt (A fallback).
   const openBook = async (item: LibraryItem) => {
+    const session = librarySession.current;
+    if (!session || session.closed) return;
+    userNavigated.current = true;
     let target = item;
     if (isStaleExtraction(item.fileContext.sourceKind, item.fileContext.sourceExtractorVersion)) {
       setIsProcessing(true);
-      const fresh = await reextractBook(item);
+      const fresh = await reextractBook(item, session);
+      if (session.closed || !session.library.some(b => b.book.id === item.book.id)) return;
       setIsProcessing(false);
-      if (fresh) { setLibrary(prev => prev.map(b => b.book.id === item.book.id ? fresh : b)); target = fresh; }
+      if (fresh) { session.put(fresh); target = fresh; }
     }
     setActiveBookId(target.book.id);
     if (target.book.chapters.length > 0) { setActiveChapterPageTarget('first'); setActiveChapterId(target.book.chapters[0].id); }
@@ -7278,19 +7526,22 @@ const App: React.FC = () => {
     const item = library.find(b => b.book.id === activeBookId);
     if (!item || item.fileContext.content) return;
     if (!isStaleExtraction(item.fileContext.sourceKind, item.fileContext.sourceExtractorVersion)) return;
-    if (reextractingRef.current.has(activeBookId)) return;
+    const session = librarySession.current;
+    if (!session || session.closed || reextractingRef.current.has(activeBookId)) return;
     reextractingRef.current.add(activeBookId);
     (async () => {
-      const fresh = await reextractBook(item);
-      if (fresh) setLibrary(prev => prev.map(b => b.book.id === item.book.id ? fresh : b));
+      const fresh = await reextractBook(item, session);
+      if (session.closed || !session.library.some(b => b.book.id === item.book.id)) return;
+      if (fresh) session.put(fresh);
       else setReextractFailedId(item.book.id);
-      reextractingRef.current.delete(item.book.id);
-    })();
+    })().finally(() => reextractingRef.current.delete(item.book.id));
   }, [activeBookId, library]);
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
+    const session = librarySession.current;
+    if (!file || !session || session.closed) return;
+    userNavigated.current = true;
 
     const uploadMeta = {
       format: file.name.split('.').pop()?.toLowerCase() || 'unknown',
@@ -7312,6 +7563,7 @@ const App: React.FC = () => {
       return 'Unknown upload error';
     };
     const reportUploadFailure = (stage: string, err: unknown, displayMessage: string) => {
+      if (session.closed) return;
       const diagnosticMessage = describeUploadError(err);
       const rawStatus = err && typeof err === 'object'
         ? ((err as any).status ?? (err as any).response?.status ?? (err as any).code)
@@ -7355,29 +7607,62 @@ const App: React.FC = () => {
             // Carry the figure MANIFEST (no bytes) on the context so the reader can find them; the
             // bytes are cached below once the book id exists.
             if (pdfFigures?.length) context = { ...context, pdfFigures: pdfFigures.map(({ blob, ...meta }) => meta) };
-            // Record the uploaded file's NAME so re-upload dedup has a stable identity even if the extracted
-            // title later shifts (a metadata/inference tweak) — the same file always replaces its own entry.
+            // The name is display metadata. Never use it to replace a book.
             context = { ...context, sourceFileName: context.sourceFileName || file.name };
             const preparedContext = hydrateFileContext(context);
-            // Analysing the book (chapter structure) costs credits — gate before charging.
-            uploadStage = 'credit_gate';
-            const gate = await ensureCredits('analyzeBookStructure');
-            if (!gate.ok) {
-              trackEvent('error', 'upload_blocked', {
-                ...uploadMeta,
-                stage: uploadStage,
-                reason: 'insufficient_credits',
-                tier: gate.tier,
-                available: gate.available,
-              });
-              setUploadCreditTier(gate.tier);
+            await session.initial;
+            if (session.closed) return;
+            if (preparedContext.isText && !preparedContext.content?.trim()) {
+              setError('No readable text was found in this file. No credits used.');
               return;
             }
-            uploadStage = 'analyze_structure';
-            const structure = await analyzeBookStructure(preparedContext);
-            // Prefer the PDF's own metadata Title over the one inferred from the first content
-            // line. Set on `structure` so the display title AND the re-upload dedup (which matches
-            // by structure.title) stay consistent.
+            // An identical, already readable edition is a reopen, including after a rename.
+            const existing = session.findEdition(preparedContext);
+            if (existing) {
+              await openBook(existing);
+              if (!session.closed) setView(AppView.DASHBOARD);
+              return;
+            }
+            if (!session.booksReady) {
+              setError('We could not check for an existing copy. Wait for library sync and try again. No credits used.');
+              return;
+            }
+            // The combined path owns both the reservation and usage record.
+            // Errors on this path must never fall through to another analysis.
+            let commit: ((item: LibraryItem, signal: AbortSignal) => Promise<void>) | undefined;
+            let structure: BookStructure;
+            const prepare=prepareBook ?? (bookPreparationEnabled()?prepareAccountBook:undefined);
+            if (prepare && session.owner && preparedContext.isText && !usesPersonalChatKey()) {
+              uploadStage = 'prepare_book';
+              const result = await prepare(session.owner, preparedContext, session.signal,
+                indexProgress(session.signal, setPreparationLabel));
+              if (session.closed) return;
+              if (result.state === 'insufficient') {
+                setUploadCreditTier(result.tier);
+                return;
+              }
+              structure = result.structure;
+              commit = result.commit;
+            } else {
+              uploadStage = 'credit_gate';
+              const gate = await ensureCredits('analyzeBookStructure');
+              if (session.closed) return;
+              if (!gate.ok) {
+                trackEvent('error', 'upload_blocked', {
+                  ...uploadMeta,
+                  stage: uploadStage,
+                  reason: 'insufficient_credits',
+                  tier: gate.tier,
+                  available: gate.available,
+                });
+                setUploadCreditTier(gate.tier);
+                return;
+              }
+              uploadStage = 'analyze_structure';
+              structure = await analyzeBookStructure(preparedContext);
+            }
+            if (session.closed) return;
+            // Prefer the title stored in the file over a title inferred from its first line.
             if (context.docTitle) structure.title = context.docTitle;
             // Phase A (PDF only): when the PDF carries a usable outline (bookmarks), build
             // chapters directly from it — the page destinations are authoritative, so no
@@ -7435,43 +7720,14 @@ const App: React.FC = () => {
                 }).catch(() => {})
               ));
             }
-            // Re-upload replaces any existing copy of the same book (matched by title AND source
-            // format) so a stale entry — chapters built by an older extraction engine — can't linger
-            // beside the fresh one. (structure.id is a random UUID per upload, so it can't match;
-            // title+format is the stable identity across re-uploads.) The format is part of the
-            // identity so a PDF and an EPUB of the same title are DIFFERENT files that coexist —
-            // re-uploading the PDF replaces the PDF, uploading the EPUB adds a second entry. Purge the
-            // superseded copy's cache and cloud rows too, not just the in-memory list.
-            const bookIdentity = (title?: string, kind?: string) =>
-              `${(title || '').trim().toLowerCase()} ${kind || ''}`;
-            const newBookTitle = (structure.title || '').trim().toLowerCase();
-            const newBookIdentity = bookIdentity(structure.title, preparedContext.sourceKind);
-            const newFileName = (preparedContext.sourceFileName || '').trim().toLowerCase();
-            const newKind = preparedContext.sourceKind || '';
-            // A re-upload REPLACES the same book. Either matcher supersedes: (1) title+format — the stable
-            // identity; (2) uploaded FILENAME+format — so the same file replaces its own entry even when a
-            // later title-extraction tweak shifts the title (which title-only dedup misses, piling up dupes).
-            // A PDF and an EPUB of one book stay separate (format differs).
-            const sameBook = (item: LibraryItem): boolean =>
-              (!!newBookTitle && bookIdentity(item.book.title, item.fileContext.sourceKind) === newBookIdentity)
-              || (!!newFileName && (item.fileContext.sourceFileName || '').trim().toLowerCase() === newFileName && (item.fileContext.sourceKind || '') === newKind);
-            if (newBookTitle || newFileName) {
-              library
-                .filter(sameBook)
-                .forEach(superseded => {
-                  if (currentUser) deleteBookFromCloud(currentUser.id, superseded.book.id).catch(() => {});
-                  // Purge the WHOLE superseded copy's cache — not just its source file. Otherwise its derived
-                  // files (translations, audio, podcasts, …) orphan under a new bookId on every re-upload and
-                  // pile up as duplicate rows in the Generated Files panel.
-                  clearBook(superseded.book.id).catch(() => {});
-                });
-            }
+            // Never remove another edition just because a title or filename matched.
+            if (session.closed) return;
             uploadStage = 'save_source';
             // Local-cache write failure must NOT kill the upload — the book is fully
             // decoded at this point (and cloud-syncs for signed-in users). Degrade to a
             // persistence warning and log a dedicated, patrol-queryable event.
             try {
-              await saveSourceToCache(newItem);
+              await saveSourceToCache(newItem, session.owner);
             } catch (cacheErr) {
               trackEvent('error', 'upload_degraded', {
                 ...uploadMeta,
@@ -7484,14 +7740,22 @@ const App: React.FC = () => {
             // re-upload. Best-effort: a save failure (e.g. IndexedDB quota) just leaves this book on the
             // re-upload-prompt fallback. Only pdf/epub carry a structured extractor that can go stale.
             if (preparedContext.sourceKind === 'pdf' || preparedContext.sourceKind === 'epub') {
-              saveFile(originalFileKey(structure.id), file, {
+              saveFile(originalFileKey(structure.id, session.owner), file, {
                 filename: file.name,
                 mimeType: file.type || (preparedContext.sourceKind === 'epub' ? 'application/epub+zip' : 'application/pdf'),
                 timestamp: Date.now(), bookId: structure.id, chapterId: SOURCE_CACHE_CHAPTER_ID,
                 componentSource: 'OriginalFile', fileType: 'original-file',
               }).catch(() => {});
             }
-            setLibrary(prev => [newItem, ...prev.filter(item => !sameBook(item))]);
+            if (session.closed) return;
+            if (commit) {
+              setPreparationLabel('SAVING_BOOK...');
+              await commit(newItem, session.signal);
+              if (session.closed) return;
+              session.acceptSaved(newItem);
+            } else {
+              session.put(newItem);
+            }
             setActiveBookId(structure.id);
             if (structure.chapters.length > 0) {
               setActiveChapterPageTarget('first');
@@ -7501,8 +7765,8 @@ const App: React.FC = () => {
             setShowLibraryList(false);
             uploadStage = 'complete';
             trackBookAction('upload', { title: structure.title, chapter_count: structure.chapters.length, file_size: file.size, format: file.name.split('.').pop() }, structure.id);
-            if (currentUser) saveBookToCloud(currentUser.id, newItem).catch(() => {});
         } catch (err: any) {
+            if (session.closed) return;
             console.error("Analysis Error:", err);
             if (isInsufficientCreditsError(err)) {
               const tier = getCachedTier()?.tier ?? 'free';
@@ -7522,7 +7786,10 @@ const App: React.FC = () => {
               );
             }
         } finally {
-            setIsProcessing(false);
+            if (!session.closed) {
+              setPreparationLabel(null);
+              setIsProcessing(false);
+            }
         }
     };
 
@@ -7545,7 +7812,7 @@ const App: React.FC = () => {
          }, epubFigures.length ? epubFigures : undefined);
        } catch (err: any) {
          reportUploadFailure(uploadStage, err, err.message || "Failed to process EPUB.");
-         setIsProcessing(false);
+         if (!session.closed) setIsProcessing(false);
        }
        return;
     }
@@ -7569,7 +7836,7 @@ const App: React.FC = () => {
          }, figures);
        } catch (err: any) {
          reportUploadFailure(uploadStage, err, err.message || "Failed to process PDF.");
-         setIsProcessing(false);
+         if (!session.closed) setIsProcessing(false);
        }
        return;
     }
@@ -7579,7 +7846,7 @@ const App: React.FC = () => {
     reader.onerror = () => {
       console.error("FileReader error:", reader.error);
       reportUploadFailure('read_file', reader.error, "Failed to read file. It may be too large for this device.");
-      setIsProcessing(false);
+      if (!session.closed) setIsProcessing(false);
     };
 
     if (isTextBased) {
@@ -7606,7 +7873,7 @@ const App: React.FC = () => {
         } catch (err: any) {
           console.error("PDF encoding error:", err);
           reportUploadFailure(uploadStage, err, "Failed to encode PDF. Try a smaller file or convert to EPUB/TXT.");
-          setIsProcessing(false);
+          if (!session.closed) setIsProcessing(false);
         }
       };
       reader.readAsArrayBuffer(file);
@@ -7614,23 +7881,12 @@ const App: React.FC = () => {
   };
 
   const toggleBookmark = (chapterId: number) => {
-    if (!activeBookId) return;
-    setLibrary(prev => {
-      const updated = prev.map(item => {
-        if (item.book.id === activeBookId) {
-            const bookmarks = item.book.bookmarks || [];
-            const isBookmarked = bookmarks.includes(chapterId);
-            const newBookmarks = isBookmarked
-                ? bookmarks.filter(id => id !== chapterId)
-                : [...bookmarks, chapterId];
-            const newItem = { ...item, book: { ...item.book, bookmarks: newBookmarks } };
-            if (currentUser) saveBookToCloud(currentUser.id, newItem).catch(() => {});
-            return newItem;
-        }
-        return item;
-      });
-      return updated;
-    });
+    const session = librarySession.current;
+    const item = session?.library.find(entry => entry.book.id === activeBookId);
+    if (!item || !session) return;
+    const saved = item.book.bookmarks || [];
+    const bookmarks = saved.includes(chapterId) ? saved.filter(id => id !== chapterId) : [...saved, chapterId];
+    session.put({ ...item, book: { ...item.book, bookmarks } });
   };
 
   const renderContent = () => {
@@ -7660,9 +7916,9 @@ const App: React.FC = () => {
     if (!activeFileContext.content) {
       return (
         <div className="flex flex-col items-center justify-center h-full gap-6 text-zinc-400 px-6 text-center">
-          {reextractFailedId === activeBookId ? (
+          {reextractFailedId === activeBookId || !isStaleExtraction(activeFileContext.sourceKind, activeFileContext.sourceExtractorVersion) ? (
             <>
-              <p className="text-sm">This book was extracted by an older engine and its original file isn't stored. Re-upload it to refresh — it replaces this copy, no need to delete anything first.</p>
+              <p className="text-sm">The text of this book is unavailable on this device. You can upload the original file again. Existing editions stay in your library.</p>
               <button onClick={() => { setActiveBookId(null); setShowLibraryList(false); setView(AppView.UPLOAD); }} className="px-4 py-2 rounded-lg border border-neon-cyan/40 hover:bg-neon-cyan/10 text-neon-cyan text-sm">Re-upload this book</button>
             </>
           ) : (
@@ -7675,7 +7931,7 @@ const App: React.FC = () => {
     let content;
     switch (activeTab) {
       case Tab.AUDIOBOOK:
-        content = <AudioBook chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} settings={settings} onSettingsUpdate={setSettings} bookId={activeBookId!} bookTitle={activeBook?.title} initialPageTarget={activeChapterPageTarget} onPageSizeComputed={reportReaderSize} onReadingPositionChange={handleReadingPositionChange} onChapterChange={(chapterId, pageTarget = 'first') => { setActiveChapterPageTarget(pageTarget); setActiveChapterId(chapterId); if (currentUser && activeBookId) debouncedReadingSync(currentUser.id, activeBookId, chapterId); }} />;
+        content = <AudioBook owner={currentUser?.id} translationPaused={isAccountOpen || isNotifOpen || isFilesOpen || isSettingsOpen || !!pendingLanguagePromptBookId || settingsOwner !== libraryOwner} chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} settings={settings} onSettingsUpdate={setSettings} bookId={activeBookId!} bookTitle={activeBook?.title} initialPageTarget={activeChapterPageTarget} onPageSizeComputed={reportReaderSize} onReadingPositionChange={handleReadingPositionChange} onChapterChange={(chapterId, pageTarget = 'first') => { userNavigated.current = true; setActiveChapterPageTarget(pageTarget); setActiveChapterId(chapterId); if (currentUser && activeBookId) debouncedReadingSync(currentUser.id, activeBookId, chapterId); }} />;
         break;
       case Tab.PODCAST:
         content = <PodcastPlayer chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} settings={settings} bookId={activeBookId!} bookTitle={activeBook?.title} />;
@@ -7722,7 +7978,7 @@ const App: React.FC = () => {
     setView(AppView.DASHBOARD);
   };
 
-  if (!configReady) {
+  if (!configReady || visibleOwner !== libraryOwner) {
     return (
       <div className="min-h-[100dvh] bg-void-0 flex items-center justify-center">
         <div className="text-neon-cyan font-tech text-xs tracking-[0.3em] animate-pulse uppercase">Initializing_System...</div>
@@ -7734,21 +7990,101 @@ const App: React.FC = () => {
   // gate still guards every app view. Returning account-holders (flag set, but no
   // live session) hit the auth screen directly instead of the landing.
   const isNewVisitorOnLanding = view === AppView.LANDING && !localStorage.getItem('db_has_account');
-  if (isSupabaseConfigured() && !authGatePassed && !isNewVisitorOnLanding) {
+  if (isSupabaseConfigured() && (passwordRecovery !== null || authGateNotice || (!authGatePassed && !isNewVisitorOnLanding))) {
+    // Recovery: once the password is saved, reload so the normal bootstrap (settings, tier, cloud
+    // sync) runs on the session. Abandoning a reset signs out — the recovery session never unlocks
+    // the app on its own.
     return (
       <ErrorBoundary>
         <AuthGate
           initialMode={authGateMode}
-          onAuthChange={(user) => { if (user) { setCurrentUser(user); setAuthGatePassed(true); } }}
-          onBack={() => { if (window.history.state && window.history.state.authGate) window.history.back(); else setView(AppView.LANDING); }}
+          initialError={authGateNotice}
+          recoveryEmail={passwordRecovery}
+          onRecoveryComplete={() => { window.location.replace(window.location.pathname); }}
+          onRecoveryCancel={async () => {
+            try { await supabaseSignOut(); } catch {}
+            passwordRecoveryRef.current = false;
+            setPasswordRecovery(null);
+            setCurrentUser(null);
+            setAuthGatePassed(false);
+            setAuthGateMode('login');
+            setView(AppView.UPLOAD);
+          }}
+          onAuthChange={(user) => { if (user) { setAuthGateNotice(''); setCurrentUser(user); setAuthGatePassed(true); } }}
+          onBack={() => { setAuthGateNotice(''); if (authGatePassed) return; if (window.history.state && window.history.state.authGate) window.history.back(); else setView(AppView.LANDING); }}
         />
       </ErrorBoundary>
     );
   }
 
+  const accountOnlyView = view === AppView.LANDING || view === AppView.UPLOAD;
+  const showNotifToast = notifToast && (!notifToast.ownerId || notifToast.ownerId === currentUser?.id)
+    && (!notifToast.transient || (isAccountOpen && !isNotifOpen))
+    && (!accountOnlyView || isAccountOpen || notifToast.ownerId);
+  // Keep a pending checkout mounted when library hydration replaces the upload
+  // screen with the reader. Reconciliation consumes the return token only once.
+  const accountAndInbox = (
+    <React.Fragment key="account-inbox">
+      {syncWarning && !cacheWarning && (
+        <div role="status" className="pointer-events-none fixed inset-x-0 bottom-4 z-[10000] mx-auto w-[calc(100vw-32px)] max-w-md rounded-md border border-neon-amber/50 bg-zinc-900 px-4 py-3 text-center text-xs text-neon-amber">
+          {syncWarning}
+        </div>
+      )}
+      <div className={isNotifOpen ? 'hidden' : 'contents'}>
+        <AccountPanel
+          isOpen={isAccountOpen}
+          section={accountSection ?? 'overview'}
+          onClose={() => setAccountSection(null)}
+          user={currentUser}
+          onAuthChange={setCurrentUser}
+          plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
+          proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
+          proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
+          onPlanMessage={notifyPlan}
+          onTierChanged={handleTierChanged}
+          key={isAccountOpen ? 'open' : 'closed'}
+        />
+      </div>
+      <NotificationsPanel
+        isOpen={isNotifOpen}
+        unread={notifUnread}
+        revision={inboxRevision}
+        userId={currentUser?.id}
+        registeredAt={registeredAt}
+        initialItemId={inboxItemId}
+        onClose={() => setIsNotifOpen(false)}
+        onChange={() => { setNotifUnread(unreadCount(currentUser?.id, registeredAt)); syncNotifState(); }}
+      />
+      {showNotifToast && (() => {
+        const cfg = notifToast.type === 'usage'
+          ? { Icon: AlertTriangle, text: 'text-neon-red', border: 'border-neon-red/50' }
+          : notifToast.type === 'bonus'
+          ? { Icon: Gift, text: 'text-neon-amber', border: 'border-neon-amber/50' }
+          : notifToast.type === 'billing'
+          ? { Icon: CreditCard, text: 'text-neon-amber', border: 'border-neon-amber/50' }
+          : { Icon: Megaphone, text: 'text-neon-cyan', border: 'border-neon-cyan/50' };
+        return (
+          <button
+            type="button"
+            aria-live="polite"
+            onClick={() => { if (!notifToast.transient) openInbox(notifToast.id); setNotifToast(null); }}
+            className={`fixed bottom-6 inset-x-0 ${!accountOnlyView && !isAccountOpen && isSidebarOpen ? 'md:left-64' : ''} mx-auto w-[calc(100vw-32px)] md:w-[380px] ${notifToast.transient ? 'min-h-16 py-3' : 'h-16'} z-[10000] flex items-center gap-3 bg-zinc-900 border ${cfg.border} rounded-md px-4 shadow-2xl animate-fade-in-up text-left`}
+          >
+            <cfg.Icon size={16} className={`shrink-0 ${cfg.text}`} />
+            <span className="flex-1 min-w-0">
+              <span className={`block text-xs font-medium ${notifToast.transient ? 'break-words' : 'truncate'} ${cfg.text}`}>{notifToast.title}</span>
+              <span className={`block text-[10px] text-zinc-400 ${notifToast.transient ? 'break-words' : 'truncate'}`}>{notifToast.preview}</span>
+            </span>
+            <span className={`shrink-0 text-[9px] font-mono uppercase tracking-widest ${cfg.text}`}>{notifToast.transient ? 'Dismiss' : 'View'}</span>
+          </button>
+        );
+      })()}
+    </React.Fragment>
+  );
+
   if (view === AppView.LANDING) {
     return (
-      <>
+      <div className="contents">
         <LandingPage
           variant={landingVariant}
           /* Non-signed-in users pass through the full-screen AuthGate (entering an app view
@@ -7758,17 +8094,8 @@ const App: React.FC = () => {
           onSignUp={() => { trackFunnel('cta_click', { cta: 'signup' }); window.history.pushState({ authGate: true }, ''); setAuthGateMode('signup'); setView(AppView.UPLOAD); }}
           onSignIn={() => { trackFunnel('cta_click', { cta: 'signin' }); window.history.pushState({ authGate: true }, ''); setAuthGateMode('login'); setView(AppView.UPLOAD); }}
         />
-        <AccountPanel
-          isOpen={isAccountOpen}
-          onClose={() => setIsAccountOpen(false)}
-          user={currentUser}
-          onAuthChange={setCurrentUser}
-          plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
-          proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
-          proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
-          onModeChange={setGenMode}
-        />
-      </>
+        {accountAndInbox}
+      </div>
     );
   }
 
@@ -7792,7 +8119,9 @@ const App: React.FC = () => {
                 resizes the frame (no layout jiggle). */}
             <div className="min-h-[220px] flex items-center justify-center w-full">
               {isProcessing ? (
-                <Loader text="DECODING_SOURCE..." />
+                <div role="status" aria-live="polite">
+                  <Loader text={preparationLabel || 'DECODING_SOURCE...'} />
+                </div>
               ) : uploadCreditTier ? (
                 /* Out of credits: the error takes over the frame (upload modules hidden). */
                 <div className="w-full px-2"><CreditNotice tier={uploadCreditTier} /></div>
@@ -7829,6 +8158,12 @@ const App: React.FC = () => {
             </div>
           </div>
 
+          {currentUser && (
+            <button type="button" onClick={() => setAccountSection('overview')}
+              className="mx-auto flex items-center gap-2 text-xs font-mono uppercase tracking-widest text-zinc-400 hover:text-neon-cyan">
+              My_Account
+            </button>
+          )}
           {library.length > 0 && (
              <button 
                 onClick={() => setView(AppView.DASHBOARD)}
@@ -7872,17 +8207,7 @@ const App: React.FC = () => {
         )}
         {/* B1: mount the account panel here so a credit-notice "Upgrade to Pro" /
             "Buy Extra Credits" button opens it even from the (book-less) upload view. */}
-        <AccountPanel
-          isOpen={isAccountOpen}
-          onClose={() => setIsAccountOpen(false)}
-          user={currentUser}
-          onAuthChange={setCurrentUser}
-          plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
-          proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
-          proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
-          onModeChange={setGenMode}
-          key={isAccountOpen ? 'open' : 'closed'}
-        />
+        {accountAndInbox}
       </div>
     );
   }
@@ -7891,6 +8216,10 @@ const App: React.FC = () => {
     <div className="flex h-[100dvh] bg-void-0 bg-grid text-zinc-300 overflow-hidden font-sans relative text-left" style={{ '--content-font': settings.font ? `"${settings.font}", sans-serif` : 'inherit' } as React.CSSProperties}>
       <GlobalContextLayer onAddToNotebook={handleAddToNotebook} activeLanguage={settings.targetLanguage} bookId={activeBook?.id} />
       <AIAssistant
+        key={currentUser?.id || 'guest'}
+        owner={currentUser?.id}
+        mode={genMode}
+        refreshBalance={refreshTierFor}
         fileContext={activeFileContext}
         bookTitle={activeBook?.title}
         bookId={activeBook?.id}
@@ -7900,14 +8229,9 @@ const App: React.FC = () => {
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
         onUpdate={setSettings}
+        genMode={genMode}
+        onModeChange={handleGenerationModeChange}
       />
-      <NotificationsPanel
-        isOpen={isNotifOpen}
-        onClose={() => setIsNotifOpen(false)}
-        onChange={() => { setNotifUnread(unreadCount()); syncNotifState(); }}
-      />
-      {/* Transient toast for a fresh notification. One accent colour per type (icon + frame + CTA) so it
-          stays consistent with the inbox: update→cyan, bonus→amber, usage→red. */}
       {cacheWarning && (
         <button
           onClick={() => setCacheWarning(null)}
@@ -7918,39 +8242,7 @@ const App: React.FC = () => {
           <span className="shrink-0 text-[9px] font-mono uppercase tracking-widest text-zinc-500">Dismiss</span>
         </button>
       )}
-      {notifToast && (() => {
-        const cfg = notifToast.type === 'usage'
-          ? { Icon: AlertTriangle, text: 'text-neon-red', border: 'border-neon-red/50' }
-          : notifToast.type === 'bonus'
-          ? { Icon: Gift, text: 'text-neon-amber', border: 'border-neon-amber/50' }
-          : notifToast.type === 'billing'
-          ? { Icon: CreditCard, text: 'text-neon-amber', border: 'border-neon-amber/50' }
-          : { Icon: Megaphone, text: 'text-neon-cyan', border: 'border-neon-cyan/50' };
-        return (
-          <button
-            onClick={() => { setIsNotifOpen(true); setNotifToast(null); }}
-            className={`fixed bottom-6 inset-x-0 ${isSidebarOpen ? 'md:left-64' : ''} mx-auto w-[calc(100vw-32px)] md:w-[380px] h-16 z-[10000] flex items-center gap-3 bg-zinc-900 border ${cfg.border} rounded-md px-4 shadow-2xl animate-fade-in-up text-left`}
-          >
-            <cfg.Icon size={16} className={`shrink-0 ${cfg.text}`} />
-            <span className="flex-1 min-w-0">
-              <span className={`block text-xs font-medium truncate ${cfg.text}`}>{notifToast.title}</span>
-              <span className="block text-[10px] text-zinc-400 truncate">{notifToast.preview}</span>
-            </span>
-            <span className={`shrink-0 text-[9px] font-mono uppercase tracking-widest ${cfg.text}`}>View</span>
-          </button>
-        );
-      })()}
-      <AccountPanel
-        isOpen={isAccountOpen}
-        onClose={() => setIsAccountOpen(false)}
-        user={currentUser}
-        onAuthChange={setCurrentUser}
-        plusPriceId={localStorage.getItem('stripe_plus_price_id') || ''}
-        proPriceId={localStorage.getItem('stripe_pro_price_id') || ''}
-        proAnnualPriceId={localStorage.getItem('stripe_pro_annual_price_id') || ''}
-        onModeChange={setGenMode}
-        key={isAccountOpen ? 'open' : 'closed'}
-      />
+      {accountAndInbox}
       {isFilesOpen && (
         <div role="dialog" aria-modal="true" aria-label="Generated Files" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-void-0/90 backdrop-blur-md animate-fade-in font-sans" onClick={() => setIsFilesOpen(false)}>
           <div className="bg-void-1 border-x border-b border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={(e) => e.stopPropagation()}>
@@ -8030,7 +8322,7 @@ const App: React.FC = () => {
                     )}
                 </div>
                 <button
-                    onClick={() => setView(AppView.UPLOAD)}
+                    onClick={() => { userNavigated.current = true; setView(AppView.UPLOAD); }}
                     className="p-1.5 rounded-sm hover:bg-zinc-900 text-zinc-600 hover:text-neon-cyan transition active:scale-90"
                     title="Upload New"
                 >
@@ -8174,7 +8466,7 @@ const App: React.FC = () => {
                         <div key={chapter.id} ref={activeChapterId === chapter.id ? activeChapterItemRef : undefined} className="relative group flex items-center justify-between px-4 h-10 hover:bg-zinc-900/50">
                             <button
                                 title={chapter.title}
-                                onClick={() => { trackBookAction('chapter_navigate', { from_chapter: activeChapterId, to_chapter: chapter.id }, activeBookId || undefined); setActiveChapterPageTarget('first'); setActiveChapterId(chapter.id); if (currentUser && activeBookId) debouncedReadingSync(currentUser.id, activeBookId, chapter.id); closeSidebarMobile(); }}
+                                onClick={() => { userNavigated.current = true; trackBookAction('chapter_navigate', { from_chapter: activeChapterId, to_chapter: chapter.id }, activeBookId || undefined); setActiveChapterPageTarget('first'); setActiveChapterId(chapter.id); if (currentUser && activeBookId) debouncedReadingSync(currentUser.id, activeBookId, chapter.id); closeSidebarMobile(); }}
                                 className={`flex-1 text-left flex items-center gap-2 h-full transition-all min-w-0 pr-2 ${level > 0 ? 'pl-5' : ''}`}
                             >
                                 {/* Neon rail — cyan on the active chapter; transparent (reserves the width so the
@@ -8228,6 +8520,11 @@ const App: React.FC = () => {
           >
             <SettingsIcon size={14} />
             <span>SYS_CONFIG</span>
+            <SidebarIndicator>
+              <StatusBadge accent={genMode === 'premium'}>
+                {genMode === 'premium' ? 'ULTRA' : 'CORE'}
+              </StatusBadge>
+            </SidebarIndicator>
           </button>
           <button
             onClick={() => setIsFilesOpen(true)}
@@ -8237,33 +8534,30 @@ const App: React.FC = () => {
             <span>GEN_FILES</span>
           </button>
           <button
-            onClick={() => setIsNotifOpen(true)}
+            onClick={() => openInbox()}
             className="w-full flex items-center gap-3 px-4 h-11 hover:bg-zinc-900 text-zinc-500 hover:text-neon-cyan transition-colors text-[10px] font-bold font-tech uppercase tracking-widest"
           >
             <Bell size={14} />
             <span>MY_INBOX</span>
             {notifUnread > 0 && (
-              <span className="ml-auto w-2 h-2 rounded-full bg-neon-cyan shrink-0" aria-label="Unread" />
+              <SidebarIndicator>
+                <span className="w-2 h-2 rounded-full bg-neon-cyan shrink-0" aria-label="Unread" />
+              </SidebarIndicator>
             )}
           </button>
           <button
-            onClick={() => setIsAccountOpen(true)}
+            onClick={() => setAccountSection('overview')}
             className={`w-full flex items-center gap-3 px-4 h-11 hover:bg-zinc-900 transition-colors text-[10px] font-bold font-tech uppercase tracking-widest ${currentUser ? 'text-neon-cyan hover:text-fg-hi' : 'text-zinc-500 hover:text-neon-cyan'}`}
           >
             <UserIcon size={14} />
             <span>MY_ACCOUNT</span>
-            <span className="ml-auto flex items-center gap-1">
-              <span className={`text-[8px] px-1.5 py-0.5 rounded border ${
-                genMode === 'premium' ? 'border-neon-cyan/30 text-neon-cyan' : 'border-zinc-700 text-zinc-500'
-              }`}>
-                {genMode === 'premium' ? 'ULTRA' : 'CORE'}
-              </span>
-              {userTier && userTier.tier !== 'free' && (
-                <span className="text-[8px] font-bold tracking-widest text-neon-cyan">
+            {userTier && (
+              <SidebarIndicator>
+                <StatusBadge accent={userTier.tier !== 'free'}>
                   {userTier.tier.toUpperCase()}
-                </span>
-              )}
-            </span>
+                </StatusBadge>
+              </SidebarIndicator>
+            )}
           </button>
         </div>
       </aside>

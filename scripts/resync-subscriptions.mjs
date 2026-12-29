@@ -1,71 +1,63 @@
-// One-time re-sync of DB `subscriptions` from Stripe (the source of truth), to repair rows that went
-// stale after the 2026-09-09 Stripe default-API-version change (frozen current_period_*, missed
-// cancellations). Uses the SAME extraction the fixed worker now uses. Safe to re-run (idempotent).
-//
-// Review before running. Run on STAGING's database first, confirm, then prod.
-// Usage:
-//   SUPABASE_URL=https://xxxx.supabase.co \
-//   SUPABASE_SERVICE_ROLE_KEY=eyJ... \
-//   STRIPE_SECRET_KEY=sk_test_... \
-//   node scripts/resync-subscriptions.mjs            # all rows
-//   node scripts/resync-subscriptions.mjs sub_123    # just one subscription id
-//
-// Subscriptions exist only for paid (pro) users; free users have no row. So: status active/trialing
-// ⇒ pro, anything else ⇒ free. Period is read off the subscription ITEM (dahlia location) with a
-// legacy fallback. Nothing is deleted; only tier/status/period/cancel are patched.
+// Operator tool, Node 22.18+. Dry run by default. The Worker and this script call the same
+// subscription and invoice checks. This never creates Stripe charges, releases schedules or
+// changes Stripe subscriptions. An authorized repair is limited to one named subscription.
+//   node scripts/resync-subscriptions.mjs [sub_...] [--apply]
+// Requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STRIPE_SECRET_KEY and the same price IDs
+// as that Worker. Start in staging. Do not pass secrets on the command line.
+import {stripeRequest, stripeId, subscriptionEvidence} from '../worker/stripeEvidence.ts';
 
-const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STRIPE_SECRET_KEY } = process.env;
-if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !STRIPE_SECRET_KEY) {
-  console.error('Missing env: need SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, STRIPE_SECRET_KEY');
-  process.exit(1);
+const env = process.env;
+const options = process.argv.slice(2);
+const apply = options.includes('--apply');
+const only = options.find(a => /^sub_[a-zA-Z0-9]+$/.test(a));
+if (options.some(a => a !== only && a !== '--apply') || (apply && !only)) {
+  throw new Error('Usage: resync-subscriptions.mjs [sub_...] [--apply]. An update requires one subscription ID.');
 }
-const ONLY = process.argv[2] || null;
-const SV = '2026-04-22.dahlia';
-
-const sb = (path, opts = {}) => fetch(`${SUPABASE_URL}/rest/v1${path}`, {
-  ...opts,
-  headers: {
-    apikey: SUPABASE_SERVICE_ROLE_KEY,
-    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-    'Content-Type': 'application/json',
-    ...(opts.headers || {}),
-  },
-});
-const stripe = (path) => fetch(`https://api.stripe.com/v1${path}`, {
-  headers: {
-    Authorization: `Basic ${Buffer.from(STRIPE_SECRET_KEY + ':').toString('base64')}`,
-    'Stripe-Version': SV,
-  },
-});
-
-const sel = ONLY
-  ? `/subscriptions?select=stripe_subscription_id&stripe_subscription_id=eq.${ONLY}`
-  : `/subscriptions?select=stripe_subscription_id&stripe_subscription_id=not.is.null`;
-const rows = await (await sb(sel)).json();
-console.log(`Re-syncing ${rows.length} subscription row(s)…`);
-
-let changed = 0;
-for (const r of rows) {
-  const id = r.stripe_subscription_id;
-  if (!id) continue;
-  const sub = await (await stripe(`/subscriptions/${id}`)).json();
-  if (sub.error) { console.log(`  skip ${id}: ${sub.error.message}`); continue; }
-  const item = sub.items?.data?.[0];
-  const pStart = sub.current_period_start || item?.current_period_start || sub.start_date;
-  const pEnd = sub.current_period_end || item?.current_period_end;
-  const active = sub.status === 'active' || sub.status === 'trialing';
-  const body = {
-    tier: active ? 'pro' : 'free',
-    status: sub.status,
-    stripe_price_id: item?.price?.id,
-    current_period_start: pStart ? new Date(pStart * 1000).toISOString() : null,
-    current_period_end: pEnd ? new Date(pEnd * 1000).toISOString() : null,
-    cancel_at_period_end: sub.cancel_at_period_end || false,
-    updated_at: new Date().toISOString(),
-  };
-  const res = await sb(`/subscriptions?stripe_subscription_id=eq.${id}`, { method: 'PATCH', body: JSON.stringify(body) });
-  if (!res.ok) { console.log(`  FAIL ${id}: ${res.status} ${await res.text()}`); continue; }
-  changed++;
-  console.log(`  ${id} → ${body.tier}/${body.status}  period ${body.current_period_start} .. ${body.current_period_end}`);
+for (const k of ['SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','STRIPE_SECRET_KEY','STRIPE_PLUS_PRICE_ID','STRIPE_PRO_PRICE_ID']) {
+  if (!env[k]) throw new Error('Missing ' + k);
 }
-console.log(`Done. Patched ${changed}/${rows.length}.`);
+if (env.STRIPE_PRO_PRICE_ID === env.STRIPE_PLUS_PRICE_ID) throw new Error('Plan prices must be distinct.');
+const db = async (path, args) => {
+  const r = await fetch(env.SUPABASE_URL + '/rest/v1/' + path, {
+    method: args ? 'POST' : 'GET',
+    headers: { apikey:env.SUPABASE_SERVICE_ROLE_KEY, Authorization:'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY,
+      'Content-Type':'application/json', Prefer:'return=representation' },
+    body:args ? JSON.stringify(args) : undefined,
+  });
+  if (!r.ok) throw new Error('Could not access the verified billing schema. HTTP ' + r.status);
+  return r.json();
+};
+let checked=0, changed=0, review=0;
+const page=200;
+for (let offset=0; ; offset+=page) {
+  const filter = only ? 'eq.'+only : 'not.is.null';
+  const rows = await db('subscriptions?select=user_id,stripe_subscription_id,stripe_customer_id,tier,status,billing_version&stripe_subscription_id='
+    +filter+'&order=user_id.asc&limit='+page+'&offset='+offset);
+  if (!Array.isArray(rows) || (only && rows.length!==1)) throw new Error('Expected exactly one matching subscription.');
+  for (const row of rows) {
+    const id = row.stripe_subscription_id;
+    const res = await stripeRequest(env,'GET','/subscriptions/'+encodeURIComponent(id)+'?expand[]=latest_invoice');
+    const sub = res.data;
+    checked++;
+    if (!res.ok || sub?.id!==id || !row.stripe_customer_id || stripeId(sub.customer)!==row.stripe_customer_id ||
+        (typeof sub.livemode==='boolean' && sub.livemode!==env.STRIPE_SECRET_KEY.includes('_live_'))) {
+      review++; console.log(id, 'customer, environment or subscription lookup needs review'); continue;
+    }
+    const data = await subscriptionEvidence(env,sub);
+    const issue = data.issue || (data.schedule ? 'scheduled_subscription' : null);
+    if (issue || (row.status==='canceled' && data.status!=='canceled')) {
+      review++; console.log(id,'review',issue || 'prior_binding_ended'); continue;
+    }
+    console.log(id, row.tier, row.status, '→',data.status==='canceled'?'free':data.tier,data.status);
+    if (apply) {
+      const result = await db('rpc/billing_sync_subscription',{
+        p_user:row.user_id,p_subscription:id,p_customer:row.stripe_customer_id,p_version:row.billing_version,p_data:data,
+      });
+      if (!['applied','ended'].includes(result)) { review++; console.log(id,'review',result); }
+      else changed++;
+    }
+  }
+  if (only || rows.length<page) break;
+}
+console.log({checked,changed,review,dryRun:!apply});
+if (review) process.exitCode = 2;

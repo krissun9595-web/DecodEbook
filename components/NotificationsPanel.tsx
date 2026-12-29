@@ -1,21 +1,17 @@
-import { useEffect, useState } from 'react';
-import { Bell, Megaphone, Gift, AlertTriangle, X, CheckCheck, CreditCard } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Bell, CheckCheck } from 'lucide-react';
+import { InboxItem } from './InboxItem';
 import { CloseButton } from './ui/CloseButton';
-import { listNotifs, markRead, markAllRead, clearNotif, fmtDay, NotifView } from '../services/notifications';
+import { listNotifs, markRead, markAllRead, clearNotif, NotifView } from '../services/notifications';
 
-const TYPE_ICON: Record<string, { icon: typeof Bell; color: string; border: string; dot: string }> = {
-  update: { icon: Megaphone, color: 'text-neon-cyan', border: 'border-neon-cyan/40', dot: 'bg-neon-cyan' },
-  bonus: { icon: Gift, color: 'text-neon-amber', border: 'border-neon-amber/40', dot: 'bg-neon-amber' },
-  // billing (Pro + packs) shares the bonus amber so money-related events read as one group.
-  billing: { icon: CreditCard, color: 'text-neon-amber', border: 'border-neon-amber/40', dot: 'bg-neon-amber' },
-  usage: { icon: AlertTriangle, color: 'text-neon-red', border: 'border-neon-red/40', dot: 'bg-neon-red' },
-};
-
-export function NotificationsPanel({ isOpen, onClose, onChange }: { isOpen: boolean; onClose: () => void; onChange: () => void }) {
+export function NotificationsPanel({ isOpen, unread, revision, userId, registeredAt, initialItemId, onClose, onChange }: { isOpen: boolean; userId?: string; registeredAt?: string; initialItemId?: string; unread: number; revision?: number; onClose: () => void; onChange: () => void }) {
   const [rows, setRows] = useState<NotifView[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const refresh = () => { setRows(listNotifs()); onChange(); };
-  useEffect(() => { if (isOpen) setRows(listNotifs()); }, [isOpen]);
+  const targetRef = useRef<HTMLLIElement>(null);
+  const refresh = () => { setRows(listNotifs(userId, registeredAt)); onChange(); };
+  useLayoutEffect(() => { if (isOpen) setRows(listNotifs(userId, registeredAt)); }, [isOpen, unread, revision, userId, registeredAt, initialItemId]);
+  useLayoutEffect(() => { if (isOpen) setExpandedId(initialItemId || null); }, [isOpen, initialItemId, userId]);
+  useLayoutEffect(() => { if (isOpen && initialItemId) targetRef.current?.scrollIntoView({ block: 'nearest' }); }, [isOpen, initialItemId, rows]);
   if (!isOpen) return null;
 
   const hasUnread = rows.some(r => !r.read);
@@ -30,7 +26,7 @@ export function NotificationsPanel({ isOpen, onClose, onChange }: { isOpen: bool
           <div className="flex items-center gap-3">
             {hasUnread && (
               <button
-                onClick={() => { markAllRead(); refresh(); }}
+                onClick={() => { markAllRead(userId, registeredAt); refresh(); }}
                 className="!min-h-0 flex items-center gap-1 text-[10px] font-mono uppercase tracking-widest text-zinc-500 hover:text-neon-cyan transition-colors"
                 title="Mark all as read"
               >
@@ -49,40 +45,18 @@ export function NotificationsPanel({ isOpen, onClose, onChange }: { isOpen: bool
             </div>
           ) : (
             <ul className="p-3 md:p-4 space-y-2">
-              {rows.map(n => {
-                const cfg = TYPE_ICON[n.type] || TYPE_ICON.update;
-                const Icon = cfg.icon;
-                const dot = <span className={`mt-1 shrink-0 w-1.5 h-1.5 rounded-full ${n.read ? 'bg-transparent' : cfg.dot}`} aria-label={n.read ? undefined : 'Unread'} />;
-                const icon = <Icon size={15} className={`mt-0.5 shrink-0 ${cfg.color}`} />;
-
-                // Same on mobile + desktop: framed card, tap to expand (+ mark read), ✕ to clear.
-                return (
-                  <li key={n.id}>
-                    <div className={`group flex items-start gap-3 px-3 md:px-4 py-3 rounded-md border ${cfg.border} bg-zinc-900/20 hover:bg-zinc-900/40 transition-colors ${n.read ? 'opacity-60' : ''}`}>
-                      {dot}{icon}
-                      <button
-                        onClick={() => { setExpandedId(expandedId === n.id ? null : n.id); if (!n.read) { markRead(n.id); refresh(); } }}
-                        className="flex-1 min-w-0 text-left !min-h-0"
-                        aria-expanded={expandedId === n.id}
-                      >
-                        <div className="flex items-baseline gap-2">
-                          <span className={`text-xs font-medium ${cfg.color} ${expandedId === n.id ? '' : 'truncate'}`}>{n.title}</span>
-                          <span className="ml-auto shrink-0 text-[9px] font-mono text-zinc-600 whitespace-nowrap">{fmtDay(n.ts)}</span>
-                        </div>
-                        <p className={`mt-0.5 text-[10px] text-zinc-100 leading-relaxed ${expandedId === n.id ? '' : 'line-clamp-2 md:line-clamp-1'}`}>{n.preview}</p>
-                      </button>
-                      <button
-                        onClick={() => { clearNotif(n.id); refresh(); }}
-                        className="shrink-0 p-1 !min-h-0 aspect-square flex items-center justify-center text-zinc-600 hover:text-neon-red rounded-sm transition-colors"
-                        title="Clear"
-                        aria-label="Clear notification"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
+              {rows.map(n => (
+                <li key={n.id} ref={n.id === initialItemId ? targetRef : undefined}>
+                  <InboxItem type={n.type} title={n.title} preview={n.preview} inbox={{
+                    ts: n.ts, read: n.read, expanded: expandedId === n.id,
+                    onToggle: () => {
+                      setExpandedId(expandedId === n.id ? null : n.id);
+                      if (!n.read) { markRead(n.id, userId); refresh(); }
+                    },
+                    onClear: () => { clearNotif(n.id, userId); refresh(); },
+                  }} />
+                </li>
+              ))}
             </ul>
           )}
         </div>

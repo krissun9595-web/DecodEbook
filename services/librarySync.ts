@@ -1,5 +1,6 @@
 
 import { getSupabase } from './supabase';
+import { bookRemoved } from './chatLibrary';
 import type { FileContext, LibraryItem, NotebookItem } from '../types';
 
 function sb() {
@@ -35,20 +36,41 @@ const decodeMimeType = (value: string): Pick<FileContext, 'mimeType' | 'sourceKi
   return decoded;
 };
 
-const mergeFileContextMetadata = (contentOwner: FileContext, metadataOwner: FileContext): FileContext => ({
-  ...contentOwner,
-  sourceKind: contentOwner.sourceKind || metadataOwner.sourceKind,
-  sourceExtractorVersion: contentOwner.sourceExtractorVersion || metadataOwner.sourceExtractorVersion,
-  sourceJustified: contentOwner.sourceJustified ?? metadataOwner.sourceJustified,
-});
-
-// --- Books ---
-
-export async function saveBookToCloud(userId: string, item: LibraryItem): Promise<void> {
+function requiredClient() {
   const client = sb();
-  if (!client) return;
+  if (!client) throw new Error('Sync unavailable');
+  return client;
+}
+
+// Bound each HTTP exchange independently so a slow page never locks the whole
+// session. Manual sign-out still aborts all in-flight reads and writes.
+function requestSignal(signal: AbortSignal) {
+  return typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : signal;
+}
+
+// No request or a failed request is never evidence of an empty library.
+async function rowsForOwner(table: string, userId: string, order: string, signal?: AbortSignal) {
+  const client = requiredClient();
+  const rows: any[] = [];
+  for (;;) {
+    const request = client.from(table).select('*').eq('user_id', userId)
+      .order(order, { ascending: false }).order('id').range(rows.length, rows.length + 99);
+    if (signal) request.abortSignal(requestSignal(signal));
+    const { data, error } = await request;
+    if (error || !Array.isArray(data) || data.some(row => !row || row.user_id !== userId || !row.id)) {
+      throw new Error('Sync read failed');
+    }
+    rows.push(...data);
+    if (data.length < 100) return rows;
+  }
+}
+
+export async function saveBookToCloud(userId: string, item: LibraryItem, signal?: AbortSignal): Promise<void> {
+  const client = requiredClient();
+  if (item.fileContext.isText && !item.fileContext.content?.trim()) throw new Error('Book text unavailable');
   const canSyncContent = item.fileContext.isText;
-  const { error } = await client.from('user_books').upsert({
+  const write = client.from('user_books').upsert({
     id: item.book.id,
     user_id: userId,
     title: item.book.title,
@@ -69,25 +91,28 @@ export async function saveBookToCloud(userId: string, item: LibraryItem): Promis
     pdf_figures: item.fileContext.pdfFigures ?? null,
     upload_date: item.uploadDate,
   }, { onConflict: 'id,user_id' });
-  if (error) console.warn('[sync] saveBook failed:', error.message);
+  if (signal) write.abortSignal(requestSignal(signal));
+  const { error } = await write;
+  if (error) throw new Error('Book save failed');
 }
 
-export async function deleteBookFromCloud(userId: string, bookId: string): Promise<void> {
+export async function deleteBookFromCloud(userId: string, bookId: string, signal?: AbortSignal): Promise<void> {
+  bookRemoved(userId, bookId);
   const client = sb();
-  if (!client) return;
-  await client.from('user_books').delete().eq('id', bookId).eq('user_id', userId);
-  await client.from('user_reading_state').delete().eq('book_id', bookId).eq('user_id', userId);
+  if (!client) {
+    if (signal) throw new Error('Sync unavailable');
+    return;
+  }
+  for (const [table, key] of [['user_books', 'id'], ['user_reading_state', 'book_id']]) {
+    const remove = client.from(table).delete().eq(key, bookId).eq('user_id', userId);
+    if (signal) remove.abortSignal(requestSignal(signal));
+    const { error } = await remove;
+    if (error) throw new Error('Book removal failed');
+  }
 }
 
-export async function loadLibraryFromCloud(userId: string): Promise<LibraryItem[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data, error } = await client
-    .from('user_books')
-    .select('*')
-    .eq('user_id', userId)
-    .order('upload_date', { ascending: false });
-  if (error || !data) { console.warn('[sync] loadLibrary failed:', error?.message); return []; }
+export async function loadLibraryFromCloud(userId: string, signal?: AbortSignal): Promise<LibraryItem[]> {
+  const data = await rowsForOwner('user_books', userId, 'upload_date', signal);
   return data.map((row: any) => ({
     book: {
       id: row.id,
@@ -109,9 +134,8 @@ export async function loadLibraryFromCloud(userId: string): Promise<LibraryItem[
 
 // --- Notebook ---
 
-export async function saveNotebookToCloud(userId: string, items: NotebookItem[]): Promise<void> {
-  const client = sb();
-  if (!client) return;
+export async function saveNotebookToCloud(userId: string, items: NotebookItem[], removed: string[], signal?: AbortSignal): Promise<void> {
+  const client = requiredClient();
   const rows = items.map(item => ({
     id: item.id,
     user_id: userId,
@@ -127,22 +151,23 @@ export async function saveNotebookToCloud(userId: string, items: NotebookItem[])
       ? `${item.contextSource}:INKED`
       : item.contextSource || null,
   }));
-  await client.from('user_notebook').delete().eq('user_id', userId);
-  if (rows.length > 0) {
-    const { error } = await client.from('user_notebook').insert(rows);
-    if (error) console.warn('[sync] saveNotebook failed:', error.message);
+  // Only explicit edits/deletions are writes. Restoring a notebook is read-only.
+  if (rows.length) {
+    const save = client.from('user_notebook').upsert(rows, { onConflict: 'id,user_id' });
+    if (signal) save.abortSignal(requestSignal(signal));
+    const { error } = await save;
+    if (error) throw new Error('Notebook save failed');
+  }
+  for (let i = 0; i < removed.length; i += 80) {
+    const remove = client.from('user_notebook').delete().eq('user_id', userId).in('id', removed.slice(i, i + 80));
+    if (signal) remove.abortSignal(requestSignal(signal));
+    const { error } = await remove;
+    if (error) throw new Error('Notebook removal failed');
   }
 }
 
-export async function loadNotebookFromCloud(userId: string): Promise<NotebookItem[]> {
-  const client = sb();
-  if (!client) return [];
-  const { data, error } = await client
-    .from('user_notebook')
-    .select('*')
-    .eq('user_id', userId)
-    .order('timestamp', { ascending: false });
-  if (error || !data) { console.warn('[sync] loadNotebook failed:', error?.message); return []; }
+export async function loadNotebookFromCloud(userId: string, signal?: AbortSignal): Promise<NotebookItem[]> {
+  const data = await rowsForOwner('user_notebook', userId, 'timestamp', signal);
   return data.map((row: any) => ({
     id: row.id,
     text: row.text,
@@ -164,7 +189,7 @@ interface NotifState { read: string[]; cleared: string[]; items: any[]; bonusSee
 
 export async function saveNotifStateToCloud(userId: string, s: NotifState): Promise<void> {
   const client = sb();
-  if (!client) return;
+  if (!client) throw new Error('Inbox sync unavailable');
   const { error } = await client.from('user_notifications').upsert({
     user_id: userId,
     read_ids: s.read,
@@ -174,14 +199,16 @@ export async function saveNotifStateToCloud(userId: string, s: NotifState): Prom
     usage_period: s.usagePeriod,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'user_id' });
-  if (error) console.warn('[sync] saveNotifState failed:', error.message);
+  if (error) throw error;
 }
 
 export async function loadNotifStateFromCloud(userId: string): Promise<NotifState | null> {
   const client = sb();
-  if (!client) return null;
+  if (!client) throw new Error('Inbox sync unavailable');
   const { data, error } = await client.from('user_notifications').select('*').eq('user_id', userId).maybeSingle();
-  if (error || !data) { if (error) console.warn('[sync] loadNotifState failed:', error.message); return null; }
+  // A failed read must not authorize replacing a potentially non-empty inbox.
+  if (error) throw error;
+  if (!data) return null;
   return { read: data.read_ids || [], cleared: data.cleared_ids || [], items: data.items || [], bonusSeen: data.bonus_seen ?? null, usagePeriod: data.usage_period ?? null };
 }
 
@@ -198,109 +225,31 @@ export async function saveReadingPosition(userId: string, bookId: string, chapte
   if (error) console.warn('[sync] saveReadingPosition failed:', error.message);
 }
 
-export async function loadReadingPositions(userId: string): Promise<Record<string, number>> {
+export async function loadReadingPositions(userId: string, signal?: AbortSignal): Promise<Record<string, number>> {
   const client = sb();
   if (!client) return {};
-  const { data, error } = await client
+  const query = client
     .from('user_reading_state')
     .select('book_id, active_chapter_id')
     .eq('user_id', userId);
-  if (error || !data) return {};
+  if (signal) query.abortSignal(requestSignal(signal));
+  const { data, error } = await query;
+  if (error || !data) throw new Error('Reading positions unavailable');
   const map: Record<string, number> = {};
   data.forEach((row: any) => { if (row.active_chapter_id != null) map[row.book_id] = row.active_chapter_id; });
   return map;
 }
 
-// --- Merge logic (called once on login) ---
-
-// Stable book identity for dedup. book.id is a random UUID minted per upload/extraction,
-// so it CANNOT identify a book across devices or extractor versions — merging by it let the
-// same book pile up as duplicate copies. Two items are the SAME book if they share
-// (title+format) OR (filename+format) — mirrors the upload-path `sameBook` dedup.
-function bookIdKeys(item: LibraryItem): { title: string; file: string } {
-  const kind = item.fileContext?.sourceKind || '';
-  const title = (item.book?.title || '').trim().toLowerCase();
-  const file = (item.fileContext?.sourceFileName || '').trim().toLowerCase();
-  return { title: title ? `${title}|${kind}` : '', file: file ? `${file}|${kind}` : '' };
-}
-function sameBookIdentity(a: LibraryItem, b: LibraryItem): boolean {
-  const ka = bookIdKeys(a), kb = bookIdKeys(b);
-  return (!!ka.title && ka.title === kb.title) || (!!ka.file && ka.file === kb.file);
-}
-// Winner among duplicate copies: highest extractor version → has inline content → newest upload.
-function extractorVersionNum(item: LibraryItem): number {
-  const m = /v(\d+)/.exec(item.fileContext?.sourceExtractorVersion || '');
-  return m ? parseInt(m[1], 10) : 0;
-}
-function rankGreater(a: LibraryItem, b: LibraryItem): boolean {
-  const va = extractorVersionNum(a), vb = extractorVersionNum(b);
-  if (va !== vb) return va > vb;
-  const ca = a.fileContext?.content ? 1 : 0, cb = b.fileContext?.content ? 1 : 0;
-  if (ca !== cb) return ca > cb;
-  return (a.uploadDate || 0) > (b.uploadDate || 0);
-}
-
-export function mergeLibrary(local: LibraryItem[], cloud: LibraryItem[]): { merged: LibraryItem[]; toUpload: LibraryItem[]; toDelete: LibraryItem[] } {
-  const cloudIds = new Set(cloud.map(i => i.book.id));
-  const entries = [
-    ...cloud.map(item => ({ item, origin: 'cloud' as const })),
-    ...local.map(item => ({ item, origin: 'local' as const })),
-  ];
-  // Group every copy (local + cloud) by stable identity.
-  const groups: (typeof entries)[] = [];
-  for (const e of entries) {
-    const g = groups.find(grp => grp.some(x => sameBookIdentity(x.item, e.item)));
-    if (g) g.push(e); else groups.push([e]);
-  }
-
-  const merged: LibraryItem[] = [];
-  const toUpload: LibraryItem[] = [];
-  const toDelete: LibraryItem[] = [];
-
-  for (const g of groups) {
-    // Pick the winner (best extraction copy).
-    let winner = g[0].item;
-    for (const e of g) if (rankGreater(e.item, winner)) winner = e.item;
-    // Preserve the most bookmarks across all copies of this book.
-    const bestBookmarks = g.reduce<any[]>((best, e) => {
-      const bm = e.item.book?.bookmarks || [];
-      return bm.length > best.length ? bm : best;
-    }, winner.book?.bookmarks || []);
-    const win: LibraryItem = { ...winner, book: { ...winner.book, bookmarks: bestBookmarks } };
-    merged.push(win);
-
-    // Every other copy in the group is a duplicate to purge (cloud row + cache).
-    for (const e of g) {
-      if (e.item.book.id !== winner.book.id) toDelete.push(e.item);
-    }
-    // Upload the winner if the cloud doesn't already hold this exact copy.
-    if (!cloudIds.has(win.book.id)) toUpload.push(win);
-  }
-
-  merged.sort((a, b) => b.uploadDate - a.uploadDate);
-  return { merged, toUpload, toDelete };
-}
-
-export function mergeNotebook(local: NotebookItem[], cloud: NotebookItem[]): NotebookItem[] {
-  const map = new Map<string, NotebookItem>();
-  for (const item of cloud) map.set(item.id, item);
-  for (const item of local) {
-    const existing = map.get(item.id);
-    if (!existing || item.timestamp > existing.timestamp) {
-      map.set(item.id, item);
-    }
-  }
-  // Dedup by text content
-  const seen = new Set<string>();
-  const result: NotebookItem[] = [];
-  const sorted = [...map.values()].sort((a, b) => b.timestamp - a.timestamp);
-  for (const item of sorted) {
-    if (!seen.has(item.text)) {
-      seen.add(item.text);
-      result.push(item);
-    }
-  }
-  return result;
+// Keep IDs stable across restores. Titles and filenames are display metadata, not
+// proof that two books share content, chapter positions or paid work.
+export function findReusableEdition(items: LibraryItem[], input: FileContext): LibraryItem | undefined {
+  if (!input.isText || !input.content?.trim()) return undefined;
+  const canonical = (s: string) => s.replace(/\r\n?/g, '\n').normalize('NFC');
+  const text = canonical(input.content);
+  return items.find(({ fileContext: file, book }) =>
+    file.isText && file.sourceKind === input.sourceKind &&
+    file.sourceExtractorVersion === input.sourceExtractorVersion &&
+    !!file.content && !!book.chapters?.length && canonical(file.content) === text);
 }
 
 // --- Debounce helper ---

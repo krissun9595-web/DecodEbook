@@ -1,0 +1,51 @@
+{
+  "report": {
+    "expectedPacificDay": "2026-12-27",
+    "discountsMicros": 0,
+    "taxMicros": 0,
+    "totalMicros": 191403,
+    "input": {
+      "tokens": 2909,
+      "subtotalMicros": 8284
+    },
+    "output": {
+      "tokens": 10716,
+      "subtotalMicros": 183119
+    }
+  },
+  "requestCheck": {
+    "startUTC": "2026-12-27T08:00:00.000Z",
+    "asOfUTC": "2026-12-28T01:07:05.777Z",
+    "successfulCallsByGroup": [
+      3,
+      2,
+      2
+    ]
+  },
+  "additionalMedium": {
+    "batches": [
+      {
+        "loggedAt": "2026-12-27T17:47:54.769Z",
+        "elapsedMs": 10241,
+        "input": 477,
+        "output": 307,
+        "thought": 910,
+        "old": 2,
+        "full": 5,
+        "posted": 5,
+        "capped": false
+      },
+      {
+        "loggedAt": "2026-12-27T17:48:04.168Z",
+        "elapsedMs": 8370,
+        "input": 425,
+        "output": 255,
+        "thought": 590,
+        "old": 2,
+        "full": 4,
+        "posted": 4,
+        "capped": false
+      }
+    ]
+  }
+}

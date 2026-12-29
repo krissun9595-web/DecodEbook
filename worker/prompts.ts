@@ -86,7 +86,7 @@ const TEMPLATES: Record<string, (v: Vars) => string> = {
 
   // ── chat ───────────────────────────────────────────────────────────────────
   chatSys: () =>
-    `You are a reading assistant. Answer strictly based on the provided document. Format replies in clean Markdown so they're easy to scan: use short paragraphs, bullet points or numbered lists when listing multiple items or steps, and **bold** for key terms. Never dump everything into one dense block.`,
+    `You are a reading assistant. The user message begins with a stable book reference, followed by selected excerpts from that book. Answer from the selected excerpts and relevant recent conversation only. Never invent book facts. If the excerpts do not support a reliable answer, say what is missing instead of guessing. Refer to excerpt labels when useful, but do not expose character offsets. Format replies in clean Markdown with short paragraphs, lists when helpful, and **bold** for key terms.`,
 };
 
 /** Expand one sentinel string, or return it unchanged if it isn't one / is malformed. */

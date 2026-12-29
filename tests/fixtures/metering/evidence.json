@@ -1,0 +1,66 @@
+{
+  "temporaryPreview": {
+    "events": [
+      {
+        "stage": "start",
+        "started": 1798217282886,
+        "limitNanoUSD": 10000000,
+        "maxUnits": 6,
+        "maxNanoUSD": 9830400
+      },
+      {
+        "stage": "preflight-en",
+        "status": 200,
+        "tokens": 241
+      },
+      {
+        "stage": "preflight-zh",
+        "status": 200,
+        "tokens": 838
+      },
+      {
+        "stage": "single-en",
+        "status": 200,
+        "ms": 470,
+        "dimensions": 768,
+        "outer": "object",
+        "nested": false,
+        "conflict": false,
+        "tokens": 241
+      },
+      {
+        "stage": "single-zh",
+        "status": 200,
+        "ms": 446,
+        "dimensions": 768,
+        "outer": "object",
+        "nested": false,
+        "conflict": false,
+        "tokens": 838
+      },
+      {
+        "stage": "batch-en-zh",
+        "status": 200,
+        "ms": 486,
+        "ordered": true,
+        "outputs": 2,
+        "outer": "object",
+        "nested": false,
+        "conflict": false,
+        "tokens": 1079
+      },
+      {
+        "stage": "complete",
+        "ok": true,
+        "ended": 1798217284466,
+        "preflightMatches": true,
+        "batchMatches": true,
+        "recordedTokens": 2158,
+        "expectedNanoUSD": 431600,
+        "ceilingNanoUSD": 9830400,
+        "requestCount": 5,
+        "invoiceVerified": false
+      }
+    ]
+  }
+}

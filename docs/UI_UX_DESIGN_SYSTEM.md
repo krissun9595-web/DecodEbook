@@ -95,6 +95,33 @@ A strict control-sizing system is what makes every module line up. Treat these a
 - **Touch-min trap:** a global `@media (pointer: coarse)` rule forces `min-height: 44px` on interactive elements (accessibility). Compact chrome controls must **opt out** with `!min-h-0` (which beats the unlayered rule) — otherwise they stretch taller than their width on mobile. This is the #1 cause of "non-square button" bugs.
 - Respect **safe-area insets** (`env(safe-area-inset-*)`); the app root is `position: fixed` and inset by the safe area.
 
+### 4.1 My Account
+
+The signed-in panel uses the following dimensions in CSS pixels. Panel heights include borders and padding. Measure gaps between box edges.
+
+| Element | Below 640 px | 640 px and up |
+|---|---:|---:|
+| Account_Info | 210 | 210 |
+| MANAGE_PLAN for all accounts | 315 | 315 |
+| Credit_Balance and Earn_Free_Credits, each (`.account-billing-panel`) | 315 | 315 |
+| Plan cards, pack cards and the Free availability message | 68 | 68 |
+| Sign Out, plan action, Buy and pack status | 33 | 33 |
+| Linked account buttons | 32 | 32 |
+| Linked account buttons to Sign Out | 2.5 | 9.5 |
+| Plan or pack card to its action button | 9.5 | 9.5 |
+
+- Leave 12 px between each title and its panel. Use 16 px padding inside framed panels and 8 px between columns.
+- Account_Info shows the active tier at the top right of the avatar. Use a theme-blue avatar border and an 11 px tall badge with 7 px type. Place the email below the display name and Billing & invoices at the right of that line for users with a billing profile.
+- In the sidebar, center the SYS_CONFIG mode badge, the MY_INBOX unread dot and the MY_ACCOUNT plan badge in the same 28 px column inside the 16 px right padding. Use the avatar's `StatusBadge` for both badges. Core and Free use neutral gray. Ultra, Plus and Pro use the theme accent. Leave the tier blank until the current account's plan loads.
+- Update Subscription and Credit Packs stay visible for all accounts. They share a 315 px panel equally, with a 12 px gap and three aligned columns. Each heading is 16 px tall with an 8 px gap before the cards.
+- Place Compare Plans to the right of Update Subscription and open `/docs/compare-plans` in a new tab. At inner widths up to 244 px, use an 8 px link. Hide the link icon at 224 px or less.
+- Stack a 16 px circle, the 12 px plan name and the price in three centered rows. The amount uses 11–14 px bold type and the /mo suffix uses 8–10 px regular type. Give the selected plan a theme-colored circle with a centered check and leave the other circles empty. The plan cards share one action button.
+- Give each pack a quantity and price. Only the active paid plan has separate Buy buttons. At inner widths up to 352 px, keep the repeated credits unit available to screen readers. The Credit Packs heading identifies the units visually.
+- Only the rows under Credit History and the list under Program terms expand into the remaining panel height. Keep the controls above them in place.
+- Previews have one full-width read-only status 9.5 px below the cards. Upgrades show UPGRADE TO UNLOCK. Pro readers previewing Plus see UNLOCKS WHEN PLUS STARTS. Selecting Free on any account, including the default Free view, shows “Credit packs are available on Plus and Pro.” above LOCKED. Only the subscription button can submit a plan change. The checkmark follows the selection while the avatar badge shows the active tier.
+- After a confirmed Pro to Plus change, show the effective date, monthly credit expiry and retained balances under the monthly meter until the schedule ends or is withdrawn. On return to Free, show any remaining starter credits in the original 500-credit meter. Count other rewards separately.
+- Place the optional undo link 8 px below MANAGE_PLAN in a 16 px row.
+
 ---
 
 ## 5. Component Patterns (the recipes)
@@ -348,6 +375,33 @@ These are hard-won and must be carried into any touch web app:
 - **圆角：** chip/控件 `rounded-sm`，卡片/面板 `rounded-lg`，圆形按钮 `rounded-full`，浮动条 `rounded-2xl`。
 - **触控最小尺寸陷阱：** 全局 `@media (pointer: coarse)` 规则对交互元素强制 `min-height: 44px`（无障碍）。紧凑 chrome 控件必须用 `!min-h-0` **退出**（它压过未分层的规则）——否则在移动端会被拉得比宽度更高。这是「非正方形按钮」问题的头号来源。
 - 尊重 **safe-area insets**（`env(safe-area-inset-*)`）；应用根为 `position: fixed` 并按安全区内缩。
+
+### 4.1 My Account
+
+登录后的账户面板使用以下尺寸，单位为 CSS 像素。面板高度包含边框和内边距，间距按相邻元素的布局边缘测量。
+
+| 元素 | 宽度小于 640 px | 宽度达到 640 px |
+|---|---:|---:|
+| Account_Info | 210 | 210 |
+| 所有档位的 MANAGE_PLAN | 315 | 315 |
+| Credit_Balance 与 Earn_Free_Credits 各自的面板（`.account-billing-panel`） | 315 | 315 |
+| 档位卡、积分包卡和 Free 的购买条件说明框 | 68 | 68 |
+| Sign Out、套餐操作、Buy 和积分包状态栏 | 33 | 33 |
+| 第三方账号绑定按钮 | 32 | 32 |
+| 绑定按钮到 Sign Out | 2.5 | 9.5 |
+| 档位卡或积分包卡到下方操作按钮 | 9.5 | 9.5 |
+
+- 区块标题与面板间隔 12 px。有外框的面板保留 16 px 内边距。三列之间相距 8 px。
+- Account_Info 头像使用主题蓝边框。右上角显示当前生效的档位，角标高 11 px，字号 7 px。用户名下方直接显示主邮箱，有账单资料时在同一行右侧显示 Billing & invoices。
+- 侧栏右侧保留 16 px 内边距。SYS_CONFIG 的模式徽标、MY_INBOX 的未读圆点和 MY_ACCOUNT 的套餐徽标在同一列居中对齐，列宽 28 px。两处徽标与头像共用 `StatusBadge`。Core 和 Free 用灰色，Ultra、Plus 和 Pro 用主题强调色。当前账号的套餐信息加载完成前留空。
+- 所有档位始终显示 Update Subscription 和 Credit Packs。两个区域等分 315 px 面板内的可用空间，上下间距 12 px，三列对齐。两个小标题行各高 16 px，与下方卡片相距 8 px。
+- Compare Plans 位于 Update Subscription 行右侧，在新标签页打开 `/docs/compare-plans` 权益表。面板内部宽度不超过 244 px 时，链接字号为 8 px。不超过 224 px 时隐藏链接图标。
+- 档位卡中依次居中显示 16 px 圆形、12 px 档位名和价格，共三行。金额为 11–14 px 粗体，/mo 为 8–10 px 常规字重。选中项显示主题色圆形和居中对勾，其余项显示空心圆。三张档位卡共用下方的操作按钮。
+- 每个积分包显示数量和价格，当前付费档位下方各有一个 Buy 按钮。内部宽度不超过 352 px 时，由 Credit Packs 小标题说明单位，卡内的 credits 单位仍可由屏幕阅读器读取。
+- 仅 Credit History 下方的记录和 Program terms 下方的条款列表向下延展。上方控件在各自面板内的位置保持不变。
+- 积分包不可购买时，卡片下方间隔 9.5 px 放置一条通栏只读状态。升档显示 UPGRADE TO UNLOCK，Pro 预览 Plus 显示 UNLOCKS WHEN PLUS STARTS。任何账户选中 Free 时均显示 “Credit packs are available on Plus and Pro.” 和下方的 LOCKED，包含 Free 账户的默认状态。只有上方的订阅操作按钮可以提交档位变更。对勾跟随选中的档位，头像角标始终显示当前生效的档位。
+- 预约 Pro 转 Plus 后，月度用量条下方显示生效日、月度积分到期及其他积分保留规则，撤销或生效后消失。回到 Free 后，原注册赠分的未用部分归入 500 分用量条，其他奖励单独显示。
+- 撤销入口按需显示在 MANAGE_PLAN 下方，间隔 8 px，行高 16 px。
 
 ---
 

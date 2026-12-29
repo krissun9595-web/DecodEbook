@@ -1,0 +1,64 @@
+{
+  "events": [
+    {
+      "ok": true,
+      "input": 991,
+      "output": 5,
+      "cached": null,
+      "stage": "exact",
+      "retrievedTokens": 991,
+      "max": 6,
+      "credits": 1
+    },
+    {
+      "ok": true,
+      "input": 2113,
+      "output": 79,
+      "cached": null,
+      "stage": "paraphrase",
+      "retrievedTokens": 2113,
+      "max": 6,
+      "credits": 2
+    },
+    {
+      "ok": true,
+      "input": 2292,
+      "output": 80,
+      "cached": null,
+      "stage": "compare",
+      "retrievedTokens": 2292,
+      "max": 6,
+      "credits": 2
+    },
+    {
+      "ok": true,
+      "input": 1349,
+      "output": 3,
+      "cached": null,
+      "stage": "missing",
+      "retrievedTokens": 1349,
+      "max": 6,
+      "credits": 1
+    },
+    {
+      "ok": true,
+      "input": 1550,
+      "output": 44,
+      "cached": null,
+      "stage": "chinese",
+      "retrievedTokens": 1550,
+      "max": 6,
+      "credits": 1
+    },
+    {
+      "ok": true,
+      "input": 1373,
+      "output": 73,
+      "cached": null,
+      "stage": "crossLanguage",
+      "retrievedTokens": 1373,
+      "max": 6,
+      "credits": 1
+    }
+  ]
+}

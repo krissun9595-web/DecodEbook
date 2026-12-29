@@ -1,8 +1,47 @@
+import { createCostObserver, readMediaProof } from './aiCostObserver';
+import { outputState, measuredTextUnits, type CostObserver } from './aiCost';
+import { textPlan } from './textBudget';
+import { deliveryFailure, guardDelivery, mediaOutcome, textContract, textOutcome, type TextContract } from './aiDelivery';
 import { gateCost, creditsForAction, costCentsForAction, VIDEO_SECONDS_DEFAULT } from '../services/pricing';
 import { maybeExpandRequestPrompts } from './prompts';
+import { handleChat } from './chat';
+import { handleChatEmbeddings } from './chatEmbeddings';
+import { bookProviderConfigured, createBookProvider } from './bookAnalysisProvider';
+import { BOOK_TRIAL_POLICY } from './bookAnalysisBudget';
+import { createBookTasks } from './bookPreparation';
+import { handleBookTask } from './bookPreparationRoute';
+import { positiveLimits, reportRetrieval, requireBudget, reserveRetrieval, type RetrievalEnv } from './retrievalBudget';
+import { retrievalCosts } from './retrievalCosts';
+export { RetrievalBudget } from './retrievalBudget';
+import { packCredits, CREDIT_PACKS, UPGRADE_PLUS_TO_PRO_CENTS } from '../services/planCatalog';
 
-interface Env {
+import { stripeRequest, stripeTransient, subPeriod, isoFromUnix, unixFromIso, subScheduleId, stripeId, invoiceSubscriptionId, subscriptionEvidence, mapPriceToTier } from './stripeEvidence';
+
+import type { EventScope } from './stripeEvidence';
+import { chargeProof, refundProof, resolveReversalSource, type ReversalProof } from './reversalEvidence';
+
+export interface Env extends RetrievalEnv {
+  ENVIRONMENT?: string;
+  // Private observation only. Disabled by default and never active in production.
+  AI_COST_RECEIPTS?: string;
+  // Staging association only. Never used to authorize or price a request.
+  AI_RETRIEVAL_LINKS?: string;
+  // Separate, opt-in checks for missing deliveries. Never enabled by measurement alone.
+  AI_DELIVERY_GUARD?: string;
+  // One server-side switch pairs the reader's generation and settlement rules.
+  AI_TRANSLATION_TRIAL?: string;
+  // Independently opt in to reader translation pricing without Staging receipts.
+  AI_TRANSLATION_RELEASE?: string;
+  // Optional delivery checks only. Does not enable cost collection or require 054.
+  AI_DELIVERY_RELEASE?: string;
+  // Separate gates. Neither the trial nor a pause alone can enable Production.
+  BOOK_PREPARATION_TRIAL?: string;
+  BOOK_PREPARATION_RELEASE?: string;
+  BOOK_PREPARATION_PAUSED?: string;
   GEMINI_API_KEY: string;
+  GEMINI_EMBEDDING_API_KEY?: string;
+  /** Requires the private 052 cache schema. Omitted in both deployed environments. */
+  BOOK_INDEX_SYNC?: string;
   OPENAI_API_KEY: string;
   ANTHROPIC_API_KEY: string;
   DEEPSEEK_API_KEY: string;
@@ -10,6 +49,7 @@ interface Env {
   FAL_API_KEY: string;
   STRIPE_SECRET_KEY: string;
   STRIPE_WEBHOOK_SECRET: string;
+  STRIPE_ACCOUNT_ID?: string;
   STRIPE_PLUS_PRICE_ID: string;
   STRIPE_PRO_PRICE_ID: string;
   STRIPE_PRO_ANNUAL_PRICE_ID?: string;
@@ -19,6 +59,19 @@ interface Env {
   STRIPE_PACK_PRO_S_PRICE_ID: string;
   STRIPE_PACK_PRO_M_PRICE_ID: string;
   STRIPE_PACK_PRO_L_PRICE_ID: string;
+  // Explicit legacy mapping: comma-separated OLD recurring price IDs that are verified to carry
+  // Plus benefits. An unmapped price no longer defaults to Plus (see mapPriceToTier).
+  STRIPE_LEGACY_PLUS_PRICE_IDS?: string;
+  // --- Manage_Plan billing (all OPTIONAL; unset = the new actions are refused, fail closed) ---
+  // 'true' enables app-driven plan changes (period-end downgrade / cancel / undo).
+  BILLING_PLAN_CHANGES_ENABLED?: string;
+  // One-time USD 20.00 Stripe Price for the Plus → Pro fixed top-up.
+  STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID?: string;
+  // 'inclusive' ($20.00 is the total) or 'exclusive' ($20.00 + applicable tax). Business decision —
+  // the fixed upgrade stays disabled until this is set explicitly.
+  BILLING_UPGRADE_TAX_MODE?: string;
+  // Optional Stripe Customer Portal configuration id (bpc_…) used by "Billing & invoices".
+  STRIPE_BILLING_PORTAL_CONFIGURATION_ID?: string;
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
@@ -47,13 +100,19 @@ const TIER_CREDITS: Record<string, number> = {
 // Packs are TIER-GATED — only an active subscriber of that tier can purchase. null = unknown price.
 function resolvePack(priceId: string, env: Env): { tier: 'plus' | 'pro'; packType: string; credits: number } | null {
   if (!priceId) return null;
+  // Credit amounts come from the shared catalog (services/planCatalog.ts) — same data the UI and
+  // the Docs page show.
+  const pack = (tier: 'plus' | 'pro', packType: string) => {
+    const credits = packCredits(tier, packType);
+    return credits > 0 ? { tier, packType, credits } : null;
+  };
   switch (priceId) {
-    case env.STRIPE_PACK_PLUS_S_PRICE_ID: return { tier: 'plus', packType: 'S', credits: 1000 };
-    case env.STRIPE_PACK_PLUS_M_PRICE_ID: return { tier: 'plus', packType: 'M', credits: 2500 };
-    case env.STRIPE_PACK_PLUS_L_PRICE_ID: return { tier: 'plus', packType: 'L', credits: 4000 };
-    case env.STRIPE_PACK_PRO_S_PRICE_ID:  return { tier: 'pro',  packType: 'S', credits: 5000 };
-    case env.STRIPE_PACK_PRO_M_PRICE_ID:  return { tier: 'pro',  packType: 'M', credits: 12500 };
-    case env.STRIPE_PACK_PRO_L_PRICE_ID:  return { tier: 'pro',  packType: 'L', credits: 20000 };
+    case env.STRIPE_PACK_PLUS_S_PRICE_ID: return pack('plus', 'S');
+    case env.STRIPE_PACK_PLUS_M_PRICE_ID: return pack('plus', 'M');
+    case env.STRIPE_PACK_PLUS_L_PRICE_ID: return pack('plus', 'L');
+    case env.STRIPE_PACK_PRO_S_PRICE_ID:  return pack('pro', 'S');
+    case env.STRIPE_PACK_PRO_M_PRICE_ID:  return pack('pro', 'M');
+    case env.STRIPE_PACK_PRO_L_PRICE_ID:  return pack('pro', 'L');
     default: return null;
   }
 }
@@ -96,7 +155,7 @@ async function checkRateLimit(userId: string, env: Env): Promise<Response | null
     const key = `rl:${userId}:${bucket}`;
     const cur = parseInt((await env.RATE_LIMIT.get(key)) || '0', 10);
     if (cur >= RATE_LIMIT_MAX) {
-      console.warn('[429] per-user rate-limit hit', 'user=' + userId, 'count=' + cur);
+      console.warn('[429] per-user rate-limit hit', 'count=' + cur);
       return new Response(JSON.stringify({ error: 'Too many requests — please slow down and try again shortly.' }), {
         status: 429,
         headers: { 'Content-Type': 'application/json', 'Retry-After': String(RATE_LIMIT_WINDOW), 'Access-Control-Allow-Origin': '*' },
@@ -114,6 +173,21 @@ function timingSafeEqualHex(a: string, b: string): boolean {
   let out = 0;
   for (let i = 0; i < a.length; i++) out |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return out === 0;
+}
+
+const bookPreparationEnabled = (env:Env) =>
+  (env.ENVIRONMENT==='staging' && env.BOOK_PREPARATION_TRIAL==='053') ||
+  (env.ENVIRONMENT==='production' && env.BOOK_PREPARATION_RELEASE==='053');
+
+// An explicitly selected release starts in drain mode. An absent override
+// preserves Staging's existing behavior. Neither mode disables settlement.
+function bookUploadsPaused(env:Env) {
+  if (!bookPreparationEnabled(env)) return false;
+  if (env.ENVIRONMENT==='production') {
+    const limits=env.RETRIEVAL_DAILY_LIMITS;
+    return env.BOOK_PREPARATION_PAUSED!=='false' || !positiveLimits(limits);
+  }
+  return env.BOOK_PREPARATION_PAUSED!==undefined && env.BOOK_PREPARATION_PAUSED!=='false';
 }
 
 export default {
@@ -139,7 +213,7 @@ export default {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, x-goog-api-key, Authorization, X-Db-Action, X-Db-Model, X-Db-Book, X-Db-Session, X-Db-Usage-Id, X-Db-Chars, X-Db-Cjk, X-Db-Seconds, X-Db-Images',
+          'Access-Control-Allow-Headers': 'Content-Type, x-goog-api-key, Authorization, X-Db-Action, X-Db-Model, X-Db-Book, X-Db-Session, X-Db-Purpose, X-Db-Usage-Id, X-Db-Chars, X-Db-Cjk, X-Db-Seconds, X-Db-Images',
           'Access-Control-Max-Age': '86400',
         },
       });
@@ -153,6 +227,10 @@ export default {
       return new Response(JSON.stringify({
         supabaseUrl: env.SUPABASE_URL || '',
         supabaseAnonKey: env.SUPABASE_ANON_KEY || '',
+        deliveryChecks: guardDelivery(env),
+        bookIndexSync: env.BOOK_INDEX_SYNC === 'true',
+        // Pausing uploads must not send the app back through legacy analysis.
+        bookPreparation: bookPreparationEnabled(env),
         stripePlusPriceId: env.STRIPE_PLUS_PRICE_ID || '',
         stripeProPriceId: env.STRIPE_PRO_PRICE_ID || '',
         stripePackPlusSPriceId: env.STRIPE_PACK_PLUS_S_PRICE_ID || '',
@@ -180,6 +258,22 @@ export default {
     }
     if (url.pathname === '/api/stripe/switch' && request.method === 'POST') {
       return handleStripeSwitch(request, env);
+    }
+    // --- Manage_Plan billing (app-driven plan changes; see "Plan-change billing" below) ---
+    if (url.pathname === '/api/billing/checkout/reconcile' && request.method === 'POST') {
+      return handleCheckoutReconcile(request, env);
+    }
+    if (url.pathname === '/api/billing/plan' && request.method === 'GET') {
+      return handleBillingPlanState(request, env);
+    }
+    if (url.pathname === '/api/billing/plan-change' && request.method === 'POST') {
+      return handlePlanChange(request, env);
+    }
+    if (url.pathname === '/api/billing/plan-change/undo' && request.method === 'POST') {
+      return handlePlanChangeUndo(request, env);
+    }
+    if (url.pathname === '/api/billing/plan-change/reconcile' && request.method === 'POST') {
+      return handlePlanChangeReconcile(request, env);
     }
     if (url.pathname === '/api/user/tier') {
       const auth = await getUserIdFromAuth(request, env);
@@ -209,6 +303,64 @@ export default {
     }
 
     // --- AI routes (auth + credit check) ---
+    const observe = (owner:string,link?:ReturnType<typeof retrievalCosts>) => costObserver(env,owner,ctx,link);
+    const links = (owner:string,route:'query'|'legacy'|'quote') =>
+      retrievalCosts(env,ctx,owner,request,route,args=>
+        billingRpc(env,'billing_record_retrieval_event',args,AbortSignal.timeout(3000)));
+    const preparation=url.pathname.match(/^\/api\/book-preparation\/(begin|resume|status|cancel|commit|manifest|block|query)$/)?.[1];
+    if (preparation) {
+      if (!bookPreparationEnabled(env)) return new Response(null,{status:404});
+      const auth=await getUserIdFromAuth(request,env);
+      if (auth instanceof Response) return auth;
+      if (!auth.userId || !env.SUPABASE_SERVICE_ROLE_KEY) return unavailableBilling();
+      if (preparation==='begin'||preparation==='resume'||preparation==='query') {
+        const rl=await checkRateLimit(auth.userId,env);
+        if (rl) return rl;
+      }
+      try {
+        // A missing generation dependency must not lock out existing wallets.
+        // Use no provider for status, cancellation, commit or block reads.
+        const pause=bookUploadsPaused(env);
+        const needsProvider=preparation==='begin' || preparation==='resume' || preparation==='query' ||
+          (preparation==='manifest' && !pause);
+        const link=preparation==='query' ? links(auth.userId,'query') : undefined;
+        const provider=needsProvider && env.RETRIEVAL_BUDGET && bookProviderConfigured(env)
+          ? createBookProvider(env,fetch,observe(auth.userId,link)) : null;
+        const tasks=createBookTasks(auth.userId,(name,args)=>billingRpc(env,name,args),provider,
+          // The full book was counted once, before the first paid call. The
+          // private ordinal lease prevents a second debit or batch dispatch.
+          async(kind,units)=>kind==='prepare'||requireBudget(await reserveRetrieval(env,auth.userId,
+            kind==='structure'?'prepare':'query',units)),BOOK_TRIAL_POLICY,pause);
+        const result=await handleBookTask(request,preparation,tasks);
+        if (preparation==='manifest' && result.ok) reportRetrieval(env,ctx,auth.userId,'test');
+        return link ? link.response(result) : result;
+      } catch { return unavailableBilling(); }
+    }
+    if (url.pathname === '/api/chat/embeddings') {
+      const auth = await getUserIdFromAuth(request, env);
+      if (auth instanceof Response) return auth;
+      if (!auth.userId) return new Response(JSON.stringify({ state: 'signed_out' }), { status: 401 });
+      const rl = await checkRateLimit(auth.userId, env);
+      if (rl) return rl;
+      const link=links(auth.userId,'legacy');
+      const result=await handleChatEmbeddings(request, auth.userId, env.GEMINI_EMBEDDING_API_KEY || '',
+        (task, count) => reserveRetrieval(env, auth.userId, task, count), observe(auth.userId,link));
+      return link ? link.response(result) : result;
+    }
+    const chatRoute = url.pathname.match(/^\/api\/chat\/(quote|send|status|cancel)$/)?.[1];
+    if (chatRoute) {
+      const auth = await getUserIdFromAuth(request, env);
+      if (auth instanceof Response) return auth;
+      if (!auth.userId || !env.SUPABASE_SERVICE_ROLE_KEY) return unavailableBilling();
+      if (chatRoute === 'quote' || chatRoute === 'send') {
+        const rl = await checkRateLimit(auth.userId, env);
+        if (rl) return rl;
+      }
+      const link=chatRoute==='quote' ? links(auth.userId,'quote') : undefined;
+      return handleChat(request, chatRoute, auth.userId, env.GEMINI_API_KEY,
+        (name, args) => billingRpc(env, name, args), ctx, observe(auth.userId), link?.decision,
+        ()=>reportRetrieval(env,ctx,auth.userId,'settled'));
+    }
     if (url.pathname === '/api/llm/generate') {
       const auth = await getUserIdFromAuth(request, env);
       if (auth instanceof Response) return auth;
@@ -217,30 +369,48 @@ export default {
       // Server-side prompt expansion: the client ships sentinels, never prompt text.
       request = await maybeExpandRequestPrompts(request);
       const body = await request.clone().json() as any;
+      if (needsChatQuote(request, body)) return quoteRequired();
       const creditAction = body.creditAction || 'translate';
-      const check = await checkCreditBalance(auth.userId, creditAction, env);
-      if (check) return check;
-      const resp = await handleUnifiedLLM(request, env);
-      // Server-AUTHORITATIVE metering for the non-Gemini text path (e.g. Balanced translate →
-      // deepseek). Read the real tokens from the clone's raw.usage; stream the original untouched.
-      // Meter UNCONDITIONALLY on success — never gate on the client-sent usage id. Under Phase B the
-      // client can only write 0-credit rows, so a request that omitted X-Db-Usage-Id would otherwise
-      // run FREE. Mint our own id when absent (action/model/cost are all derivable server-side).
       const lm = usageMetaFromHeaders(request);
-      if (resp.ok && ctx) {
-        ctx.waitUntil((async () => {
-          try {
-            const d = await resp.clone().json();
-            const u = d?.raw?.usage || {};
-            await recordUsage(env, auth.userId, {
-              action: lm.action || creditAction, model: lm.model || body.model || '',
-              book: lm.book, session: lm.session, usageId: lm.usageId || crypto.randomUUID(),
-              inTok: u.prompt_tokens || 0, outTok: u.completion_tokens || 0,
-            });
-          } catch {}
-        })());
-      }
-      return resp;
+      const model = body.model || 'gemini-3.6-flash';
+      if (typeof model!=='string' || typeof creditAction!=='string') return jsonError('Invalid text request.',400);
+      return withTextGate(env,auth.userId,request,body,creditAction,model,async hold => {
+        const usageId = hold?.usageId || lm.usageId || crypto.randomUUID();
+        const proof = observe(auth.userId)?.({source:'compatible',model,action:creditAction,
+          reference:usageId,purpose:lm.purpose,
+          thinkingLevel:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingLevel : undefined,
+          budget:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingBudget : undefined});
+        try {
+          const result = await handleUnifiedLLM(body, env);
+          if (result instanceof Response) {
+            proof?.({outcome:'failed'});
+            return result;
+          }
+          const {raw,text}=result;
+          const u = raw?.usage || {};
+          const g = raw?.usageMetadata;
+          const inTok=u.prompt_tokens ?? u.input_tokens ?? g?.promptTokenCount ?? 0;
+          const outTok=u.completion_tokens ?? u.output_tokens ?? g?.candidatesTokenCount ?? 0;
+          const contract=proof || guardDelivery(env) ? textContract(creditAction,body):{};
+          const outcome=textOutcome(raw,'compatible',contract,text);
+          proof?.({outcome,data:raw});
+          const error=guardDelivery(env) && deliveryFailure(outcome,contract,hold?.mediumFull);
+          if (error) return jsonError(error,422);
+          // The provider's original response, including any hidden reasoning,
+          // stays here. Preserve the exact counters used by the current wallet.
+          if (hold) await settleText(env,auth.userId,hold,'compatible',raw);
+          else if (ctx) ctx.waitUntil(recordUsage(env, auth.userId, {
+            action:creditAction, model, book:lm.book, session:lm.session, usageId,
+            inTok,outTok,cachedTok:g?.cachedContentTokenCount ?? 0,
+          }));
+          // Never reflect malformed usage fields (objects or arbitrary text).
+          const valid=[inTok,outTok,inTok+outTok].every(n=>Number.isSafeInteger(n) && n>=0);
+          return jsonResponse({text,usage:valid ? {prompt_tokens:inTok,completion_tokens:outTok,total_tokens:inTok+outTok} : {}});
+        } catch {
+          proof?.({outcome:'unknown'});
+          return jsonError('Text generation unavailable.',502);
+        }
+      });
     }
 
     if (url.pathname === '/api/fal/image') {
@@ -248,11 +418,10 @@ export default {
       if (auth instanceof Response) return auth;
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
+      request = await withServerMediaBilling(request, url.pathname);
       const check = await reserveMedia(auth.userId, 'generateImage', env, request);
       if (check) return check;
-      const resp = await handleFalImage(request, env, auth.userId, ctx);
-      releaseReservation(env, request, ctx);
-      return resp;
+      return runHeldMedia(env, request, auth.userId, ctx, () => handleFalImage(request, env, auth.userId, ctx));
     }
 
     if (url.pathname === '/api/seedance/generate') {
@@ -267,7 +436,7 @@ export default {
       request = await injectVideoBilling(request, body.model || '');
       const check = await checkCreditBalance(auth.userId, isFast ? 'videoSeedanceFast' : 'videoSeedance', env, request);
       if (check) return check;
-      return handleSeedanceGenerate(request, env);
+      return handleSeedanceGenerate(request, env, observe(auth.userId));
     }
 
     if (url.pathname === '/api/seedance/poll') {
@@ -285,23 +454,24 @@ export default {
     if (url.pathname.startsWith('/api/gemini/')) {
       const auth = await getUserIdFromAuth(request, env);
       if (auth instanceof Response) return auth;
-      // This proxy carries the highest-volume path (Gemini text generateContent, which has no
-      // per-call credit gate) plus TTS/Veo — so the rate limit here is the main worker-side cost cap.
+      // This proxy serves single-turn tools, TTS, images and video. Chat has a separate quote flow.
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
 
       if (url.pathname.startsWith('/api/gemini/video-download')) {
         return handleVideoDownload(request, env, auth.userId, ctx);
       }
-      // The @google/genai SDK routes TTS + Veo through this proxy (unlike text,
-      // which uses /api/llm/generate). Credit-gate those two generation calls so
-      // a 0-balance user can't synthesise audio or video. Polls/operations pass.
-      // Image, TTS and Veo all come through this proxy. Detect the modality by the model in
-      // the path (:generateContent carries the model name; :predictLongRunning is Veo) and
-      // credit-gate each on its REAL cost. NOTE: image generation previously had NO gate here
-      // — a premium image (any balance) ran ungated — this closes that hole.
       const p = url.pathname;
+      if ((request.method === 'GET' && /:(?:generateContent|predictLongRunning)$/.test(p)) ||
+          (request.method !== 'GET' && (request.method !== 'POST' ||
+          !/^\/api\/gemini\/v1(?:beta)?\/(?:models\/[\w.-]+:(?:generateContent|predictLongRunning)|interactions)$/.test(p)))) {
+        return jsonError('Unsupported generation request.', 400);
+      }
+      if (request.headers.get('X-Db-Action') === 'chat') return quoteRequired();
       let releaseHold = false;
+      let requestedBudget:number|undefined;
+      let thinkingLevel:unknown;
+      let contract:TextContract={};
       if (/:predictLongRunning/.test(p)) {
         // Veo is long-running (create → poll for minutes); a brief hold around create wouldn't
         // cover the charge window, so keep the (accurate) read check here. Inject the real model
@@ -313,6 +483,7 @@ export default {
         // Gemini 3.8 TTS uses the Interactions API (POST /v1beta/interactions), NOT generateContent.
         // Gate + meter it as 'tts' (chars/CJK parsed from the interactions body, model from the body).
         request = await withServerMediaBilling(request, p);
+        if (!/tts/i.test(request.headers.get('X-Db-Model') || '')) return quoteRequired();
         const check = await reserveMedia(auth.userId, 'tts', env, request);
         if (check) return check;
         releaseHold = true;
@@ -330,16 +501,23 @@ export default {
           if (check) return check;
           releaseHold = true;
         } else {
-          // TEXT generateContent: pre-call balance gate (product promise: generations pause at 0
-          // balance — FAQ). Metering was already server-authoritative; this closes the free-run gap.
+          const input=await request.clone().json() as any;
+          if (needsChatQuote(request,input)) return quoteRequired();
           const metaAction = usageMetaFromHeaders(request).action || 'translate';
-          const check = await checkCreditBalance(auth.userId, metaAction, env, request);
-          if (check) return check;
+          if (guardDelivery(env) || (env.ENVIRONMENT==='staging' && env.AI_COST_RECEIPTS==='054'))
+            contract=textContract(metaAction,input);
+          if (MEDIA_GATE_ACTIONS.has(metaAction)) return jsonError('Invalid text action.', 400);
+          const model = p.match(/models\/([^:]+):/)?.[1] || '';
+          return withTextGate(env,auth.userId,request,input,metaAction,model,hold => {
+            // Observe exactly what is sent, after applying the server policy.
+            const thinking = input?.generationConfig?.thinkingConfig;
+            const outbound = hold?.mediumFull ? new Request(request,{body:JSON.stringify(input)}) : request;
+            return handleGeminiProxy(outbound,url,env,auth.userId,ctx,thinking?.thinkingBudget,contract,thinking?.thinkingLevel,hold);
+          });
         }
       }
-      const resp = await handleGeminiProxy(request, url, env, auth.userId, ctx);
-      if (releaseHold) releaseReservation(env, request, ctx);
-      return resp;
+      const generate = () => handleGeminiProxy(request, url, env, auth.userId, ctx, requestedBudget, contract, thinkingLevel);
+      return releaseHold ? runHeldMedia(env, request, auth.userId, ctx, generate) : generate();
     }
 
     // Static assets. The HTML shell names the hashed JS/CSS chunks, so it must NEVER be edge/browser
@@ -404,8 +582,9 @@ function getProvider(model: string): 'gemini' | 'openai' | 'anthropic' | 'deepse
   return 'gemini';
 }
 
-async function handleUnifiedLLM(request: Request, env: Env): Promise<Response> {
-  const body = await request.json() as any;
+type LlmResult = Response | {text:string;raw:any};
+
+async function handleUnifiedLLM(body:any, env: Env): Promise<LlmResult> {
   const model = body.model || 'gemini-3.6-flash';
   const provider = getProvider(model);
 
@@ -415,8 +594,8 @@ async function handleUnifiedLLM(request: Request, env: Env): Promise<Response> {
   return callGemini(body, env);
 }
 
-async function callGemini(body: any, env: Env): Promise<Response> {
-  if (!env.GEMINI_API_KEY) return jsonError('Gemini API key not configured', 500);
+async function callGemini(body: any, env: Env): Promise<LlmResult> {
+  if (!env.GEMINI_API_KEY) return jsonError('Text generation unavailable.', 500);
 
   const model = body.model || 'gemini-3.6-flash';
   const url = `${GEMINI_BASE}/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
@@ -432,25 +611,23 @@ async function callGemini(body: any, env: Env): Promise<Response> {
   });
 
   const data = await res.json() as any;
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const usage = data.usageMetadata ? {
-    total_tokens: (data.usageMetadata.promptTokenCount || 0) + (data.usageMetadata.candidatesTokenCount || 0),
-  } : undefined;
-  return jsonResponse({ text, usage, raw: data });
+  if (!res.ok || data.error) return jsonError('Text generation failed.', res.ok ? 502 : res.status);
+  const text = data.candidates?.[0]?.content?.parts?.filter((p:any)=>!p?.thought && typeof p?.text==='string').map((p:any)=>p.text).join('') || '';
+  return {text,raw:data};
 }
 
-async function callOpenAI(body: any, env: Env): Promise<Response> {
+async function callOpenAI(body: any, env: Env): Promise<LlmResult> {
   return callOpenAICompatible(body, env.OPENAI_API_KEY, 'https://api.openai.com/v1/chat/completions', 'OpenAI');
 }
 
 // DeepSeek uses the OpenAI-compatible Chat Completions API (models: deepseek-v4-flash,
 // deepseek-v4-pro). Same request/response shape as OpenAI, different base URL + key.
-async function callDeepSeek(body: any, env: Env): Promise<Response> {
+async function callDeepSeek(body: any, env: Env): Promise<LlmResult> {
   return callOpenAICompatible(body, env.DEEPSEEK_API_KEY, 'https://api.deepseek.com/v1/chat/completions', 'DeepSeek');
 }
 
-async function callOpenAICompatible(body: any, apiKey: string, endpoint: string, providerName: string): Promise<Response> {
-  if (!apiKey) return jsonError(`${providerName} API key not configured`, 500);
+async function callOpenAICompatible(body: any, apiKey: string, endpoint: string, providerName: string): Promise<LlmResult> {
+  if (!apiKey) return providerName==='OpenAI' ? jsonError('Text option not configured.',500) : jsonError('Text generation unavailable.',500);
 
   const messages: any[] = [];
   if (body.systemInstruction) {
@@ -486,19 +663,14 @@ async function callOpenAICompatible(body: any, apiKey: string, endpoint: string,
   });
 
   const data = await res.json() as any;
-  if (data.error) {
-    if (res.status === 429) console.warn('[429] upstream provider quota/rate', 'provider=' + providerName, 'detail=' + JSON.stringify(data.error).slice(0, 200));
-    return jsonError(data.error.message || `${providerName} error`, res.status);
-  }
-  const text = data.choices?.[0]?.message?.content || '';
-  const usage = data.usage ? {
-    total_tokens: data.usage.total_tokens || (data.usage.prompt_tokens || 0) + (data.usage.completion_tokens || 0),
-  } : undefined;
-  return jsonResponse({ text, usage, raw: data });
+  if (!res.ok || data.error) return jsonError('Text generation failed.',res.ok ? 502 : res.status);
+  const content = data.choices?.[0]?.message?.content;
+  const text = typeof content==='string' ? content : '';
+  return {text,raw:data};
 }
 
-async function callAnthropic(body: any, env: Env): Promise<Response> {
-  if (!env.ANTHROPIC_API_KEY) return jsonError('Anthropic API key not configured', 500);
+async function callAnthropic(body: any, env: Env): Promise<LlmResult> {
+  if (!env.ANTHROPIC_API_KEY) return jsonError('Text option not configured.',500);
 
   const messages: any[] = [];
   let system = '';
@@ -534,15 +706,13 @@ async function callAnthropic(body: any, env: Env): Promise<Response> {
   });
 
   const data = await res.json() as any;
-  if (data.error) return jsonError(data.error.message || 'Anthropic error', res.status);
-  const text = data.content?.[0]?.text || '';
-  const usage = data.usage ? {
-    total_tokens: (data.usage.input_tokens || 0) + (data.usage.output_tokens || 0),
-  } : undefined;
-  return jsonResponse({ text, usage, raw: data });
+  if (!res.ok || data.error) return jsonError('Text generation failed.', res.ok ? 502 : res.status);
+  const text = data.content?.filter((p:any)=>p?.type==='text' && typeof p.text==='string').map((p:any)=>p.text).join('') || '';
+  return {text,raw:data};
 }
 
-async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: string, ctx?: { waitUntil: (p: Promise<any>) => void }): Promise<Response> {
+async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
+    ctx:{waitUntil:(p:Promise<any>)=>void},requestedBudget?:number,contract:TextContract={},thinkingLevel?:unknown,hold?:TextHold): Promise<Response> {
   if (!env.GEMINI_API_KEY) {
     return jsonError('API key not configured on server', 500);
   }
@@ -561,57 +731,78 @@ async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: 
     if (ALLOWED_HEADERS.includes(k.toLowerCase())) headers.set(k, v);
   }
 
-  const init: RequestInit = { method: request.method, headers };
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    init.body = request.body;
-  }
-
   const meta = usageMetaFromHeaders(request);
-  const model = meta.model || (path.match(/models\/([^:]+):/)?.[1] ?? 'unknown');
+  const model = path.match(/models\/([^:]+):/)?.[1] || meta.model || 'unknown';
+  const isGenerate = /:generateContent/.test(path);
+  const isInteractions = /\/interactions\b/.test(path);
+  const isMedia = isInteractions || (isGenerate && /tts|image/i.test(path));
+  const isVideo = /:predictLongRunning/.test(path);
+  const source = isVideo?'video_start':isInteractions||/tts/i.test(path)?'speech':isMedia?'image':'sdk';
+  const observe = costObserver(env,userId,ctx);
+  const usageId = hold?.usageId || meta.usageId || crypto.randomUUID();
+  let requestedSize:string|undefined,requestedSeconds:number|undefined;
+  if (observe && (source==='image' || source==='video_start')) {
+    const payload=await request.clone().json().catch(()=>null) as any;
+    requestedSize=payload?.generationConfig?.imageConfig?.imageSize ?? payload?.parameters?.resolution;
+    requestedBudget=payload?.generationConfig?.thinkingConfig?.thinkingBudget;
+    thinkingLevel=payload?.generationConfig?.thinkingConfig?.thinkingLevel;
+    requestedSeconds=payload?.parameters?.durationSeconds;
+  }
+  const proof = (isGenerate || isInteractions || isVideo) ? observe?.({source,model,
+    reference:usageId,action:isVideo?'videoVeo':meta.action || 'translate',
+    api:isInteractions ? (path.startsWith('/v1/')?'interactions_v1':'interactions_v1beta') :
+      (path.startsWith('/v1/')?'v1':'v1beta'),
+    budget:requestedBudget,thinkingLevel,requestedSize,requestedSeconds,purpose:meta.purpose,characters:meta.chars,cjkCharacters:meta.cjkChars}) : undefined;
+  const init: RequestInit = { method: request.method, headers };
+  if (request.method !== 'GET' && request.method !== 'HEAD') init.body=request.body;
   let response: Response;
   try {
     response = await fetch(targetUrl.toString(), init);
-  } catch (error) {
-    console.error('[gemini] upstream fetch failed', JSON.stringify({
-      user_id: userId || 'anonymous',
-      action: meta.action || 'unknown',
-      model,
-      error: String(error instanceof Error ? error.message : error).slice(0, 500),
-    }));
-    throw error;
+  } catch {
+    proof?.({outcome:'unknown'});
+    return jsonError('Generation unavailable.',502);
   }
-
   const resHeaders = new Headers(response.headers);
   resHeaders.set('Access-Control-Allow-Origin', '*');
-
   if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.clone().text()).replace(/\s+/g, ' ').slice(0, 500);
-    } catch {}
-    console.warn('[gemini] upstream non-ok', JSON.stringify({
-      user_id: userId || 'anonymous',
-      action: meta.action || 'unknown',
-      model,
-      status: response.status,
-      detail,
-    }));
+    proof?.({outcome:'failed'});
+    console.warn('[generation] non-ok',response.status);
+    // Retain the HTTP status for retry handling. The upstream error can echo
+    // submitted content or infrastructure details that do not belong in the UI.
+    void response.body?.cancel().catch(()=>{});
+    return jsonError('Generation failed.',response.status>=400 ? response.status : 502);
   }
-
-  // Phase-A metering: for a TEXT generateContent (not tts) carrying a client usage id, buffer the
-  // (small JSON) response, read usageMetadata, and record the charge idempotently (deduped vs the
-  // client). Everything else streams through unchanged — tts/veo/ops responses are large and priced
-  // from the request, not the body — and with no usage id it's pure passthrough (no regression).
-  const isGenerate = /:generateContent/.test(path);
-  // 3.8 TTS goes to /v1beta/interactions (not generateContent) and returns a large audio body — treat
-  // it as media (metered from headers), and keep it out of the veo-completion JSON parse below.
-  const isInteractions = /\/interactions\b/.test(path);
+  const guardedMedia=isMedia && guardDelivery(env);
+  if (guardedMedia || (proof && (isMedia || isVideo))) {
+    // The optional guard keeps the original stream moving and settles only
+    // once. Release the hold if the response cannot be verified.
+    const inspect=async()=>{
+      let data:any;
+      try { data=await readMediaProof(response.clone()); }
+      catch {
+        proof?.({outcome:'unknown'});
+        if (guardedMedia) await releaseMediaHold(env,request,userId);
+        return;
+      }
+      if (isVideo) {
+        proof?.({outcome:data?.name?'accepted':'invalid',task:data?.name,data});
+        return;
+      }
+      const outcome=guardedMedia ? mediaOutcome(data, source === 'image' ? 'image' : 'speech')
+        : outputState(data,source);
+      proof?.({outcome,data});
+      if (!guardedMedia) return;
+      if (outcome==='output') meterMediaFromHeaders(env,userId,request,ctx);
+      else await releaseMediaHold(env,request,userId);
+    };
+    ctx.waitUntil(inspect());
+  }
 
   // Veo completion: the client polls the operation through this proxy with X-Db-Action=videoVeo.
   // CLONE the response to read `done` while the ORIGINAL body streams back UNTOUCHED (buffering +
   // re-returning it previously corrupted the SDK's operation parse → unplayable video). Meter once,
   // at completion (done=true); idempotent on usage_id handles repeated polls.
-  if (response.ok && !isGenerate && !isInteractions && userId && ctx) {
+  if (response.ok && !isGenerate && !isInteractions && !isVideo && userId && ctx) {
     const clone = response.clone();
     ctx.waitUntil((async () => {
       try {
@@ -621,12 +812,18 @@ async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: 
         // (the exact field the client treats as success, services/gemini.ts) so a done-but-no-video
         // operation — RAI-blocked (e.g. a real person), filtered, or errored — is NOT charged. Model
         // enforced server-side; constant seconds; idempotent on the (stable client) usage id.
-        const veoDone = d?.done === true && !!d?.response?.generatedVideos?.[0]?.video?.uri;
+        const uri = d?.response?.generatedVideos?.[0]?.video?.uri;
+        const veoDone = d?.done === true && !!uri &&
+          (!guardDelivery(env) || (typeof uri === 'string' && !!safeFetchUrl(uri,['googleapis.com'])));
+        if (d?.done===true && typeof d.name==='string') {
+          observe?.({source:'video_end',action:'videoVeo',model:await resolveVideoModel(env,undefined,'videoVeo'),
+            reference:usageId})({outcome:veoDone?'output':'empty',task:d.name,data:d});
+        }
         if (veoDone) {
           const model = await resolveVideoModel(env, undefined, 'videoVeo');
           await recordUsage(env, userId, {
             action: 'videoVeo', model, book: meta.book, session: meta.session,
-            usageId: meta.usageId || crypto.randomUUID(), seconds: VIDEO_SECONDS_DEFAULT,
+            usageId, seconds: VIDEO_SECONDS_DEFAULT,
           });
         }
       } catch {}
@@ -636,31 +833,57 @@ async function handleGeminiProxy(request: Request, url: URL, env: Env, userId?: 
 
   // TTS + image generateContent return LARGE bodies and are priced from request units, not tokens —
   // meter them from headers without buffering. Only genuine TEXT generateContent gets buffered.
-  const isMedia = isInteractions || (isGenerate && (/tts/i.test(path) || /image/i.test(meta.model || '') || meta.action === 'generateImage' || meta.action === 'redrawFigureTranslated'));
   // Server-AUTHORITATIVE text metering: buffer the small JSON + record UNCONDITIONALLY on success.
   // Never gate on the client-sent usage id — under Phase B the client can't write a credit row, so a
   // request that dropped X-Db-Usage-Id would run FREE otherwise. Mint our own id when absent; cost is
   // token-driven (usageMetadata), model from the path, action best-effort (defaults to translate).
   const isText = isGenerate && !isMedia;
-  if (response.ok && isText && userId && ctx) {
-    const buf = await response.arrayBuffer();
-    ctx.waitUntil((async () => {
+  if (response.ok && isText && userId && (ctx || hold)) {
+    const buf = await response.arrayBuffer().catch(()=>null);
+    if (!buf) {
+      proof?.({outcome:'unknown'});
+      return jsonError('Text generation unavailable.',502);
+    }
+    let data:any;
+    try { data=JSON.parse(new TextDecoder().decode(buf)); }
+    catch {
+      proof?.({outcome:'unknown'});
+      return jsonError('Text response unavailable.',502);
+    }
+    const outcome=textOutcome(data,'sdk',contract);
+    proof?.({outcome,data});
+    const error=guardDelivery(env) && deliveryFailure(outcome,contract,hold?.mediumFull);
+    if (error) return jsonError(error,422);
+    if (hold) await settleText(env,userId,hold,'sdk',data);
+    else ctx.waitUntil((async () => {
       try {
-        const data = JSON.parse(new TextDecoder().decode(buf));
-        const um = data.usageMetadata || {};
+        const um = data?.usageMetadata || {};
         await recordUsage(env, userId, {
           action: meta.action || 'translate',
-          model: meta.model || (path.match(/models\/([^:]+):/)?.[1] ?? ''),
-          book: meta.book, session: meta.session, usageId: meta.usageId || crypto.randomUUID(),
+          model: path.match(/models\/([^:]+):/)?.[1] ?? '',
+          book: meta.book, session: meta.session, usageId,
           inTok: um.promptTokenCount || 0, outTok: um.candidatesTokenCount || 0,
           cachedTok: um.cachedContentTokenCount || 0, // implicit-cache hit slice → billed at 10%
         });
-      } catch {}
+      } catch { console.warn('[meter] text write unavailable'); }
     })());
-    return new Response(buf, { status: response.status, statusText: response.statusText, headers: resHeaders });
+    // A reasoning block must never become a client-visible message.
+    let filtered=false;
+    if (Array.isArray(data?.candidates)) for (const candidate of data.candidates) {
+      const parts=candidate?.content?.parts;
+      if (Array.isArray(parts) && parts.some(p=>p?.thought)) {
+        candidate.content.parts=parts.filter(p=>!p?.thought);
+        filtered=true;
+      }
+    }
+    if (filtered) {
+      resHeaders.delete('content-length');
+      resHeaders.delete('content-encoding');
+    }
+    return new Response(filtered ? JSON.stringify(data):buf, { status: response.status, statusText: response.statusText, headers: resHeaders });
   }
 
-  if (response.ok && isMedia) {
+  if (response.ok && isMedia && !guardedMedia) {
     meterMediaFromHeaders(env, userId, request, ctx); // tts (chars) / image (images) from headers
   }
 
@@ -757,6 +980,15 @@ function supabaseAdmin(env: Env, path: string, options: RequestInit = {}) {
   });
 }
 
+function costObserver(env:Env, owner:string, ctx?:{waitUntil:(p:Promise<any>)=>void},
+  link?:ReturnType<typeof retrievalCosts>):CostObserver|undefined {
+  return createCostObserver(env,owner,ctx,async(p_user,p_receipt)=>{
+    const saved=await billingRpc(env,'billing_record_ai_cost',{p_user,p_receipt},AbortSignal.timeout(4000));
+    if (saved===true && link) await link.attempt(p_receipt.attempt_id);
+    return saved;
+  });
+}
+
 // --- Phase-A server-side metering (dual-write) ---
 // The worker records the charge itself, idempotent on usage_id so it DEDUPES against the client's
 // own write (ON CONFLICT DO NOTHING via the sql/022 unique index). It only engages when the client
@@ -772,6 +1004,7 @@ function usageMetaFromHeaders(request: Request) {
     model:   h.get('X-Db-Model') || undefined,
     book:    dec(h.get('X-Db-Book')),      // may contain non-ASCII → the client encodeURIComponent's it
     session: h.get('X-Db-Session') || undefined,
+    purpose: h.get('X-Db-Purpose') || undefined, // diagnostic only, never authorizes a discount
     // media billing units (text tokens come from the response instead)
     chars:    num(h.get('X-Db-Chars')),
     cjkChars: num(h.get('X-Db-Cjk')),
@@ -787,10 +1020,13 @@ function usageMetaFromHeaders(request: Request) {
 // text). Video units stay header-based (Phase 2 threads duration from the generate call).
 async function withServerMediaBilling(request: Request, path: string): Promise<Request> {
   const h = new Headers(request.headers);
-  if (!h.get('X-Db-Usage-Id')) h.set('X-Db-Usage-Id', crypto.randomUUID());
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(h.get('X-Db-Usage-Id') || '')) {
+    h.set('X-Db-Usage-Id', crypto.randomUUID());
+  }
   const pathModel = path.match(/models\/([^:]+):/)?.[1];
   if (pathModel) h.set('X-Db-Model', pathModel);
   if (/tts/i.test(path) || /\/interactions\b/.test(path)) {
+    if (h.get('X-Db-Action') !== 'podcastAudio') h.set('X-Db-Action', 'tts');
     try {
       const b = await request.clone().json() as any;
       let text = '';
@@ -805,7 +1041,12 @@ async function withServerMediaBilling(request: Request, path: string): Promise<R
       h.set('X-Db-Cjk', String((text.match(/[㐀-鿿豈-﫿぀-ヿ가-힯]/g) || []).length));
     } catch { /* unparseable body → fall back to whatever the client sent */ }
   } else {
-    h.set('X-Db-Images', '1'); // Gemini image generateContent returns a single image
+    if (h.get('X-Db-Action') !== 'redrawFigureTranslated') h.set('X-Db-Action', 'generateImage');
+    if (path === '/api/fal/image') {
+      const body = await request.clone().json().catch(() => null) as any;
+      h.set('X-Db-Model', String(body?.model || 'fal-ai/nano-banana-2'));
+    }
+    h.set('X-Db-Images', '1'); // Both supported image paths request one output.
   }
   return new Request(request, { headers: h });
 }
@@ -854,16 +1095,6 @@ async function injectVideoBilling(request: Request, realModel: string): Promise<
   h.set('X-Db-Seconds', String(VIDEO_SECONDS_DEFAULT));
   return new Request(request, { headers: h });
 }
-// Record a video charge: model resolved server-side (stash by `key`, else action default), action
-// follows the resolved model, seconds = the server constant, usage id generated if absent.
-function meterVideo(env: Env, userId: string | undefined, stashKey: string | undefined, usageId: string | undefined, fallbackAction: string | undefined, book: string | undefined, session: string | undefined, ctx?: { waitUntil: (p: Promise<any>) => void }): void {
-  if (!userId || !ctx) return;
-  ctx.waitUntil((async () => {
-    const model = await resolveVideoModel(env, stashKey, fallbackAction);
-    await recordUsage(env, userId, { action: videoActionForModel(model), model, book, session, usageId: usageId || crypto.randomUUID(), seconds: VIDEO_SECONDS_DEFAULT });
-  })());
-}
-
 // Record a MEDIA charge from the request's billing headers (chars/seconds/images) — no need to buffer
 // the large audio/video/image responses. Fire-and-forget. The usage id is generated if absent so a
 // client can't skip the charge by omitting it (idempotency for retries still uses the client's id when
@@ -882,15 +1113,20 @@ function meterMediaFromHeaders(env: Env, userId: string | undefined, request: Re
 async function recordUsage(env: Env, userId: string, meta: {
   action: string; model: string; book?: string; session?: string; usageId: string;
   inTok?: number; outTok?: number; cachedTok?: number; chars?: number; cjkChars?: number; images?: number; seconds?: number;
-}): Promise<void> {
+}, limit?:number, reader?:{thoughts:number|null;started:number}): Promise<void> {
   if (!env.SUPABASE_SERVICE_ROLE_KEY || !userId || !meta.usageId || !meta.action || !meta.model) return;
   try {
     const units = {
       inTok: meta.inTok, outTok: meta.outTok, cachedTok: meta.cachedTok, chars: meta.chars, cjkChars: meta.cjkChars,
       images: meta.images, seconds: meta.seconds,
     };
-    const credits = creditsForAction(meta.action, meta.model, units);
-    const costCents = costCentsForAction(meta.action, meta.model, units);
+    // Preserve the reported output in usage_logs. Only pricing sees verified
+    // thoughts that were reported separately. Keep comparison logs in Staging.
+    const priced = reader ? {...units, outTok:(units.outTok ?? 0)+(reader.thoughts ?? 0)} : units;
+    const trial = env.ENVIRONMENT === 'staging' ? reader : undefined;
+    const measured = creditsForAction(meta.action, meta.model, priced);
+    const credits = limit == null ? measured : Math.min(limit, measured);
+    const costCents = costCentsForAction(meta.action, meta.model, priced);
     const row: any = {
       user_id: userId, action: meta.action, credits_cost: credits, cost_cents: costCents, model: meta.model,
       tokens_used: (meta.inTok || 0) + (meta.outTok || 0),
@@ -899,51 +1135,77 @@ async function recordUsage(env: Env, userId: string, meta: {
     };
     if (meta.book) row.book_title = meta.book;
     if (meta.session) row.session_id = meta.session;
-    // Write the charge. ON CONFLICT (usage_id) DO NOTHING dedupes vs the client's own write. Crucially,
-    // we LOG any failure (visible in `wrangler tail`) instead of swallowing it — a silent catch here is
-    // how a prod schema gap (missing model/book_title/session_id column) leaked revenue undetected. And
-    // we retry once WITHOUT the optional columns (session_id / book_title), mirroring the client's
-    // fallback, so a schema missing one of those still records a correct charge rather than none.
-    const post = (body: any) => supabaseAdmin(env, '/usage_logs', {
+    // Always target the usage UUID (the primary key is a different, generated id).
+    // Retry an interrupted response with the original UUID. The trigger only runs
+    // for the first insert and settles that owner's reservation in the same commit.
+    const path = '/usage_logs?on_conflict=usage_id' + (trial ? '&select=credits_cost' : '');
+    const post = (body: any) => supabaseAdmin(env, path, {
       method: 'POST',
-      headers: { 'Prefer': 'resolution=ignore-duplicates,return=minimal' },
+      headers: { 'Prefer': 'resolution=ignore-duplicates,return=' + (trial ? 'representation' : 'minimal') },
       body: JSON.stringify(body),
     });
-    let res = await post(row);
+    let res: Response;
+    try { res = await post(row); }
+    catch { res = await post(row); }
     if (!res.ok) {
-      let detail = await res.text().catch(() => '');
-      const { session_id, book_title, ...core } = row;
-      if (session_id !== undefined || book_title !== undefined) {
+      if (res.status >= 500 || res.status === 429) res = await post(row);
+      else if (!guardDelivery(env) && res.status === 400 && (row.session_id || row.book_title)) {
+        const { session_id, book_title, ...core } = row;
         res = await post(core);
-        if (!res.ok) detail = await res.text().catch(() => detail);
       }
-      if (!res.ok) console.error('[meter] usage_logs insert failed', res.status, detail, 'action=' + meta.action, 'model=' + meta.model);
+      if (!res.ok) console.error('[meter] usage write failed', res.status, 'usage=' + meta.usageId, 'action=' + meta.action);
+    }
+    if (trial && res.ok) {
+      // A lost acknowledgement can yield [] on the idempotent retry. Never
+      // count it as a second debit, or infer that the first write failed.
+      const rows = await res.json().catch(()=>null) as any;
+      const posted = Array.isArray(rows) && rows.length===1 && rows[0]?.credits_cost===credits ? credits : null;
+      const group = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(meta.session));
+      // Only numerical measurements and a per-operation digest, no identifiers,
+      // text, title, client headers, balance or generated reasoning.
+      console.info('reader-medium-v1 '+JSON.stringify({
+        group:Array.from(new Uint8Array(group,0,6),v=>v.toString(16).padStart(2,'0')).join(''),
+        elapsed_ms:Date.now()-trial.started, input:units.inTok, output:units.outTok, thought:trial.thoughts,
+        old:creditsForAction(meta.action,meta.model,units), full:trial.thoughts==null ? null : measured,
+        capped:credits<measured, posted,
+      }));
     }
   } catch (e) {
-    console.error('[meter] usage_logs insert threw', String(e), 'action=' + meta.action);
+    console.error('[meter] usage_logs insert failed', 'action=' + meta.action);
   }
 }
 
 // --- Tier & quota ---
 
-async function handleGetTier(userId: string, env: Env): Promise<Response> {
-  if (!env.SUPABASE_SERVICE_ROLE_KEY) return jsonResponse({ tier: 'free', credits_used: 0, pack_credits: 0, bonus_credits: 0, period_start: '', period_end: null, cancel_at_period_end: false });
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/get_user_credits`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'apikey': env.SUPABASE_SERVICE_ROLE_KEY,
-      'Authorization': `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-    },
-    body: JSON.stringify({ p_user_id: userId }),
+const unavailableBilling = () => jsonError('Billing is temporarily unavailable. Please try again.', 503);
+const quoteRequired = () => jsonError('Refresh the app to check the credit limit before sending.', 409);
+function needsChatQuote(request: Request, body: any): boolean {
+  return request.headers.get('X-Db-Action') === 'chat' || body?.creditAction === 'chat'
+    || !!request.headers.get('X-Db-Session')?.startsWith('Chat#')
+    || (Array.isArray(body?.contents) && body.contents.length > 1);
+}
+
+async function getCreditSnapshot(userId: string, env: Env) {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Billing unavailable');
+  const res = await supabaseAdmin(env, '/rpc/get_user_credits', {
+    method: 'POST', headers: { Prefer: '' }, body: JSON.stringify({ p_user_id: userId }),
   });
-  if (!res.ok) return jsonResponse({ tier: 'free', credits_used: 0, pack_credits: 0, bonus_credits: 0, period_start: '', period_end: null, cancel_at_period_end: false });
+  if (!res.ok) throw new Error('Credit read failed');
   const data = await res.json() as any;
+  // Migration 041 returns two explicit nulls for a first-time Free reader without a subscription row.
+  if (data?.tier === 'free' && data.pack_credits === null && data.pack_purchased === null) {
+    data.pack_credits = data.pack_purchased = 0;
+  }
+  if (!['free','plus','pro'].includes(data?.tier) ||
+      ![data.credits_used, data.pack_credits, data.bonus_credits, data.credits_held ?? 0].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('Invalid credit response');
+  }
+  return data;
+}
 
-  // Referral activation now fires on free-trial / subscription start (Stripe webhook),
-  // not on credit usage.
-
-  return jsonResponse(data);
+async function handleGetTier(userId: string, env: Env): Promise<Response> {
+  try { return jsonResponse(await getCreditSnapshot(userId, env)); }
+  catch { return unavailableBilling(); }
 }
 
 // Media actions whose real per-request cost is knowable up front (from the client's
@@ -975,26 +1237,14 @@ async function checkCreditBalance(userId: string, action: string, env: Env, requ
   }
 
   try {
-    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/get_user_credits`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': env.SUPABASE_SERVICE_ROLE_KEY,
-        'Authorization': `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      },
-      body: JSON.stringify({ p_user_id: userId }),
-    });
-    // Transient lookup failure: fail-OPEN for cheap text (don't block a paying reader during a
-    // Supabase blip), but fail-CLOSED for expensive media (better to ask a retry than overspend).
-    if (!res.ok) return isMedia ? jsonError('Could not verify your credit balance — please try again.', 503) : null;
-    const data = await res.json() as any;
-    const tier = data.tier || 'free';
+    const data = await getCreditSnapshot(userId, env);
+    const tier = data.tier;
     const monthlyCredits = TIER_CREDITS[tier] || TIER_CREDITS.free;
     if (monthlyCredits === Infinity) return null;
     const creditsUsed = data.credits_used || 0;
     const packCredits = data.pack_credits || 0;
     const bonusCredits = data.bonus_credits || 0;
-    const available = Math.max(0, monthlyCredits - creditsUsed) + packCredits + bonusCredits;
+    const available = Math.max(0, Math.max(0, monthlyCredits - creditsUsed) + packCredits + bonusCredits - (data.credits_held ?? 0));
     if (available < cost) {
       return new Response(JSON.stringify({
         error: 'Insufficient credits',
@@ -1005,7 +1255,7 @@ async function checkCreditBalance(userId: string, action: string, env: Env, requ
     }
     return null;
   } catch {
-    return isMedia ? jsonError('Could not verify your credit balance — please try again.', 503) : null;
+    return unavailableBilling();
   }
 }
 
@@ -1018,57 +1268,124 @@ function estimatedMediaCost(action: string, request: Request): number | null {
   return Number.isFinite(est) && est > 0 ? est : null;
 }
 
-// Atomic gate for a synchronous media action: hold the exact cost for the duration of
-// the generation so two concurrent requests can't both pass on the same pre-charge balance.
-// Returns a Response to short-circuit (429 insufficient / 503 can't-verify), or null once the
-// hold is placed. Falls back to the read-only balance check if the reservation RPC isn't
-// available yet (migration 033 not applied) — so the worker is safe to deploy either order.
-async function reserveMedia(userId: string, action: string, env: Env, request: Request): Promise<Response | null> {
-  if (!env.SUPABASE_SERVICE_ROLE_KEY) return jsonError('Billing not configured', 503);
-  const usageId = request.headers.get('X-Db-Usage-Id');
-  const cost = estimatedMediaCost(action, request);
-  if (!usageId || cost == null) return checkCreditBalance(userId, action, env, request);
+// Reserve under the database's per-account transaction lock. If the
+// estimate is higher than the spendable balance, a single second attempt
+// may reserve the remainder, but only when it still meets the old gate.
+async function reserveAmount(env:Env, userId:string, usageId:string, cost:number, floor = cost):Promise<number | Response> {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY || !userId || !usageId || !Number.isSafeInteger(cost) ||
+      cost < floor || floor < 1) return unavailableBilling();
   try {
-    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/reserve_credits`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': env.SUPABASE_SERVICE_ROLE_KEY,
-        'Authorization': `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-      },
-      body: JSON.stringify({ p_user_id: userId, p_usage_id: usageId, p_credits: cost }),
+    const res = await supabaseAdmin(env, '/rpc/reserve_credits', {
+      method:'POST', headers:{Prefer:''},
+      body:JSON.stringify({p_user_id:userId, p_usage_id:usageId, p_credits:cost}),
     });
-    if (!res.ok) return checkCreditBalance(userId, action, env, request); // RPC missing/blip → safe read check
+    if (!res.ok) return unavailableBilling();
     const data = await res.json() as any;
-    if (data && data.ok === false) {
-      return new Response(JSON.stringify({
-        error: 'Insufficient credits',
-        credits_available: data.available,
-        credits_required: data.required,
-        tier: data.tier,
-      }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+    if (data?.idempotent || data?.error === 'reservation_conflict' || data?.error === 'already_settled')
+      return jsonError('This request is already being processed or has finished.', 409);
+    if (data?.ok === true && !data.error) return cost;
+    if (data?.ok === false && Number.isSafeInteger(data.available) && data.available >= 0 &&
+        data.available < cost && data.required === cost && !data.error) {
+      if (data.available >= floor)
+        return reserveAmount(env, userId, usageId, data.available);
+      return new Response(JSON.stringify({ error:'Insufficient credits', credits_available:data.available,
+        credits_required:floor, tier:data.tier,
+      }), {status:429, headers:{'Content-Type':'application/json'}});
     }
-    return null; // held
-  } catch {
-    return checkCreditBalance(userId, action, env, request);
+    return unavailableBilling();
+  } catch { return unavailableBilling(); }
+}
+
+async function reserveMedia(userId:string, action:string, env:Env, request:Request):Promise<Response | null> {
+  const id = request.headers.get('X-Db-Usage-Id');
+  const cost = estimatedMediaCost(action, request);
+  if (!id || cost == null) return unavailableBilling();
+  const reservation = await reserveAmount(env, userId, id, cost);
+  return reservation instanceof Response ? reservation : null;
+}
+
+async function releaseHold(env:Env, userId:string, usageId:string) {
+  try {
+    const res=await supabaseAdmin(env,'/rpc/billing_release_reservation',{
+      method:'POST',headers:{Prefer:''},
+      body:JSON.stringify({p_user:userId,p_usage:usageId}),
+    });
+    if (!res.ok) console.error('[meter] hold release failed',res.status);
+  } catch { console.error('[meter] hold release unavailable'); }
+}
+
+function releaseMediaHold(env:Env, request:Request, userId:string) {
+  return releaseHold(env,userId,request.headers.get('X-Db-Usage-Id') || '');
+}
+
+type TextHold = NonNullable<ReturnType<typeof textPlan>> & {
+  limit:number; started:number; submitted:boolean; book?:string;
+};
+
+async function withTextGate(
+  env:Env, userId:string, request:Request, body:any, action:string, model:string,
+  dispatch:(reservation?:TextHold) => Promise<Response>,
+):Promise<Response> {
+  // Older clients can still address analysis through either text endpoint.
+  if (bookUploadsPaused(env) && (action==='analyzeBookStructure' || request.headers.get('X-Db-Action')==='analyzeBookStructure'))
+    return jsonError('New book uploads are paused. Please try again later.',503);
+  if (!guardDelivery(env)) {
+    const check = await checkCreditBalance(userId,action,env,request);
+    return check || dispatch();
+  }
+  const meta = usageMetaFromHeaders(request);
+  if (meta.purpose === 'prefetch') return jsonError('Open the page to translate it.',409);
+  const plan = textPlan(action,model,meta.usageId || crypto.randomUUID(),meta.session,body,env);
+  if (!plan || (meta.action && meta.action !== action))
+    return jsonError('Unsupported text request. Refresh the app and try again.',400);
+  const started = Date.now();
+  const limit = await reserveAmount(env,userId,plan.usageId,plan.requested,plan.minimum);
+  if (limit instanceof Response) return limit;
+  const hold:TextHold = { ...plan, limit, started, submitted:false, book:meta.book };
+  try {
+    if (hold.mediumFull) {
+      // Preserve output schema and batch size. Never mix budget and level or
+      // request a reasoning transcript. Both text endpoints use this body.
+      body.generationConfig = {...body.generationConfig, thinkingConfig:{thinkingLevel:'MEDIUM'}};
+      delete body.generationConfig.thinking_config;
+      delete body.generation_config;
+    }
+    return await dispatch(hold);
+  } finally {
+    // A submitted write may have committed despite a lost acknowledgement.
+    // Retain its protection until commit or expiry. Only release our own hold.
+    if (!hold.submitted) await releaseHold(env,userId,hold.usageId);
   }
 }
 
-// Release a hold once the generation returns (success or failure — the real charge, if any,
-// lands in usage_logs separately). Best-effort, keyed on the request's usage id.
-function releaseReservation(env: Env, request: Request, ctx?: ExecutionContext) {
-  const usageId = request.headers.get('X-Db-Usage-Id');
-  if (!usageId || !env.SUPABASE_SERVICE_ROLE_KEY) return;
-  const p = fetch(`${env.SUPABASE_URL}/rest/v1/rpc/release_reservation`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'apikey': env.SUPABASE_SERVICE_ROLE_KEY,
-      'Authorization': `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-    },
-    body: JSON.stringify({ p_usage_id: usageId }),
-  }).then(() => {}).catch(() => {});
-  if (ctx) ctx.waitUntil(p);
+async function settleText(env:Env,userId:string,hold:TextHold,source:'sdk'|'compatible',data:any) {
+  const units = measuredTextUnits(source,hold.action,hold.model,data);
+  // Do not bill sample token counts for a missing/contradictory report, or
+  // debit against a later cycle after the reservation may have expired.
+  if ((!hold.fixed && !units) || Date.now()-hold.started >= 9*60_000) return;
+  hold.submitted = true;
+  await recordUsage(env,userId,{
+    action:hold.action, model:hold.model, book:hold.book, session:hold.session, usageId:hold.usageId,
+    ...units,
+  },hold.limit,hold.mediumFull && units ? {thoughts:units.separateThoughts,started:hold.started} : undefined);
+}
+
+// A successful job keeps its hold until its usage row commits. Only an
+// unsuccessful upstream request releases early. Failed writes retain the TTL.
+async function runHeldMedia(env: Env, request: Request, userId: string, ctx: { waitUntil: (p: Promise<any>) => void } | undefined,
+  generate: () => Promise<Response>): Promise<Response> {
+  let success = false;
+  try {
+    const response = await generate();
+    success = response.ok;
+    return response;
+  } finally {
+    if (!success) {
+      const job = releaseMediaHold(env,request,userId);
+      if (ctx) ctx.waitUntil(job);
+      else await job;
+    }
+  }
 }
 
 // --- Referral handlers ---
@@ -1180,125 +1497,1011 @@ function isNoSuchCustomer(err: any): boolean {
   return (err.code === 'resource_missing' && err.param === 'customer') || /no such customer/i.test(err.message || '');
 }
 
-async function createCheckoutSession(env: Env, params: Record<string, string>): Promise<any> {
-  const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia',
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: new URLSearchParams(params).toString(),
-  });
-  return res.json() as any;
-}
-
-// Null out a dead customer id so the webhook writes the fresh one on the next checkout (self-heal).
-async function clearStaleStripeCustomer(env: Env, userId: string, staleId: string): Promise<void> {
-  await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&stripe_customer_id=eq.${staleId}`, {
-    method: 'PATCH', body: JSON.stringify({ stripe_customer_id: null, updated_at: new Date().toISOString() }),
-  }).catch(() => {});
-}
-
 async function handleStripeCheckout(request: Request, env: Env): Promise<Response> {
   if (!env.STRIPE_SECRET_KEY) return jsonError('Stripe not configured', 500);
   const auth = await getUserIdFromAuth(request, env);
   if (auth instanceof Response) return auth;
   const { userId } = auth;
   const { priceId } = await request.json() as { priceId: string };
+  // Only the configured subscription prices may start a subscription. The client used to be able to
+  // send ANY price id in the account (e.g. a cheaper legacy/test price).
+  const allowedPrices = [env.STRIPE_PLUS_PRICE_ID, env.STRIPE_PRO_PRICE_ID, env.STRIPE_PRO_ANNUAL_PRICE_ID].filter(Boolean);
+  if (!priceId || !allowedPrices.includes(priceId)) return jsonError('Unknown plan price', 400);
 
-  let stripeCustomerId: string | null = null;
-  if (env.SUPABASE_SERVICE_ROLE_KEY) {
-    const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=stripe_customer_id,status,stripe_subscription_id,tier&order=created_at.desc&limit=1`, {
-      method: 'GET', headers: { 'Prefer': '' },
-    });
-    const subs = await subRes.json() as any[];
-    if (subs?.length > 0) {
-      stripeCustomerId = subs[0].stripe_customer_id;
-      // GUARD: a user with a LIVE paid subscription must switch plans IN PLACE (/api/stripe/switch),
-      // never open a second Checkout — Stripe stacks concurrent subscriptions on one customer and
-      // bills them all (the duplicate Plus/Pro rows we saw in the portal).
-      if (subs[0].stripe_subscription_id && ['active', 'trialing'].includes(subs[0].status) && ['plus', 'pro'].includes(subs[0].tier)) {
-        return jsonError('You already have an active subscription. Switch plans from your account instead of starting a new checkout.', 409);
+  let row;
+  try { row = await getSubRow(env, userId); } catch { return unavailableBilling(); }
+  const stripeCustomerId = row?.stripe_customer_id;
+  if (row && row.status !== 'canceled' && (row.stripe_subscription_id || row.tier !== 'free' || row.status !== 'active')) {
+    return jsonError(row.status === 'past_due'
+      ? 'Your subscription has an unpaid renewal. Update your payment method under Billing & invoices.'
+      : 'You already have a subscription. Manage it from your account.', 409);
+  }
+
+  try {
+    if ((await getCreditSnapshot(userId, env)).tier !== 'free') return unavailableBilling();
+  } catch { return unavailableBilling(); }
+  const userData = { email: auth.email };
+  if (!stripeCustomerId && !userData.email) return unavailableBilling();
+
+  for (let pass = 0; pass < 2; pass++) {
+    let attempt: any;
+    try {
+      attempt = await billingRpc<any>(env, 'billing_claim_checkout', {
+        p_user: userId, p_price: priceId, p_customer: stripeCustomerId || null,
+      });
+    } catch { return unavailableBilling(); }
+    if (attempt.action === 'inspect') {
+      const previous = await stripeRequest(env, 'GET', '/checkout/sessions/' + encodeURIComponent(attempt.session));
+      if (!previous.ok) return unavailableBilling();
+      const s = previous.data;
+      if (s.id !== attempt.session || s.mode !== 'subscription' || s.metadata?.user_id !== userId ||
+          s.metadata?.checkout_attempt !== attempt.id || s.client_reference_id !== attempt.id) return unavailableBilling();
+      if (s.status === 'expired') {
+        if (!await saveCheckout(env,userId,attempt.id,s.id,'expired')) return unavailableBilling();
+        continue;
       }
+      if (s.status === 'complete') {
+        const result = await activateCheckout(env,s);
+        if (result.retry) return unavailableBilling();
+        return jsonError('This checkout is already complete. Check your account before paying again.',409);
+      }
+      if (s.status === 'open' && attempt.price === priceId && s.url) return jsonResponse({url:s.url});
+      return jsonError('Another checkout is still open. Finish it or wait for it to expire before switching plans.',409);
     }
-  }
+    if (attempt.action !== 'create' || !UUID_RE.test(attempt.id)) {
+      return jsonError('Your subscription is being checked. Refresh your account before paying again.',409);
+    }
+    const params: Record<string, string> = {
+      mode: 'subscription', success_url: `${new URL(request.url).origin}?checkout=success&attempt=${attempt.id}`,
+      cancel_url: new URL(request.url).origin,
+      'line_items[0][price]': priceId, 'line_items[0][quantity]': '1',
+      client_reference_id: attempt.id, expires_at: String(attempt.expires),
+      'metadata[user_id]': userId, 'metadata[checkout_attempt]': attempt.id,
+      'subscription_data[metadata][user_id]': userId,
+      'subscription_data[metadata][checkout_attempt]': attempt.id,
+      allow_promotion_codes: 'true', 'automatic_tax[enabled]': 'true', billing_address_collection: 'required',
+    };
+    if (stripeCustomerId) {
+      params.customer = stripeCustomerId;
+      params['customer_update[address]'] = 'auto';
+    } else if (userData.email) params.customer_email = userData.email;
 
-  const userRes = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
-    headers: { 'Authorization': request.headers.get('Authorization')!, 'apikey': env.SUPABASE_ANON_KEY },
-  });
-  const userData = await userRes.json() as any;
-
-  const params: Record<string, string> = {
-    'mode': 'subscription',
-    'success_url': `${new URL(request.url).origin}?checkout=success`,
-    'cancel_url': new URL(request.url).origin,
-    'line_items[0][price]': priceId,
-    'line_items[0][quantity]': '1',
-    'metadata[user_id]': userId,
-    'subscription_data[metadata][user_id]': userId,
-    'allow_promotion_codes': 'true',
-  };
-  if (stripeCustomerId) {
-    params['customer'] = stripeCustomerId;
-  } else {
-    params['customer_email'] = userData.email;
+    const created = await stripeRequest(env, 'POST', '/checkout/sessions', params, 'subscription-checkout-' + attempt.id);
+    if (!created.ok) {
+      // A timeout could have created a remote session. Retain this attempt and idempotency key.
+      if (!stripeTransient(created) && created.status !== 409 && created.data?.error?.type !== 'idempotency_error') {
+        await saveCheckout(env,userId,attempt.id,null,'failed');
+      }
+      return jsonError('Checkout could not be confirmed. Please retry from your account.',503);
+    }
+    const s = created.data;
+    if (!s?.url || !s.id || s.status !== 'open' || s.metadata?.checkout_attempt !== attempt.id ||
+        !await saveCheckout(env,userId,attempt.id,s.id,'open')) return unavailableBilling();
+    return jsonResponse({url:s.url});
   }
-
-  let session = await createCheckoutSession(env, params);
-  // Stored customer id is dead/wrong-mode → retry without it (Stripe makes a fresh one from the email)
-  // and clear the stale id so the webhook replaces it on checkout.session.completed.
-  if (session.error && isNoSuchCustomer(session.error) && stripeCustomerId) {
-    await clearStaleStripeCustomer(env, userId, stripeCustomerId);
-    delete params['customer'];
-    params['customer_email'] = userData.email;
-    session = await createCheckoutSession(env, params);
-  }
-  if (session.error) return jsonError(session.error.message, 400);
-  return jsonResponse({ url: session.url });
+  return unavailableBilling();
 }
 
-// Switch an EXISTING subscription to a new price IN PLACE (Plus↔Pro) instead of opening a second
-// Checkout (which would stack a concurrent subscription + double-bill). Changes the sole item's price
-// with proration; the customer.subscription.updated webhook then syncs tier/price to our DB. The row
-// is the same (same stripe_subscription_id), so purchased pack credits are preserved.
+async function saveCheckout(env: Env,userId: string,id: string,sessionId: string | null,status: string): Promise<boolean> {
+  return billingRpc<boolean>(env,'billing_save_checkout',{
+    p_user: userId,p_attempt:id,p_session:sessionId,p_status:status,
+  }).catch(() => false);
+}
+
+async function activateCheckout(env: Env, session: any): Promise<BillingOutcome> {
+  const userId = session.metadata?.user_id;
+  const attempt = session.metadata?.checkout_attempt || null;
+  const subscription = stripeId(session.subscription);
+  const customer = stripeId(session.customer);
+  if (!UUID_RE.test(userId) || session.mode !== 'subscription' || !session.id ||
+      (attempt && (!UUID_RE.test(attempt) || session.client_reference_id !== attempt))) return {review:'checkout_identity'};
+  if (session.payment_status !== 'paid' && !(session.payment_status === 'no_payment_required' && session.amount_total === 0)) {
+    if (attempt && !await saveCheckout(env,userId,attempt,session.id,'processing')) return {review:'checkout_verification'};
+    return {};
+  }
+  if (!subscription || !customer) return {review:'checkout_binding'};
+  const fetched = await stripeRequest(env,'GET','/subscriptions/' + encodeURIComponent(subscription) + '?expand[]=latest_invoice');
+  if (!fetched.ok) return {retry:'subscription_read'};
+  const sub = fetched.data;
+  if (sub?.id !== subscription || stripeId(sub.customer) !== customer || sub.metadata?.user_id !== userId ||
+      (attempt && sub.metadata?.checkout_attempt !== attempt)) return {review:'checkout_mismatch'};
+  const data = await subscriptionEvidence(env,sub);
+  if (!('invoice' in data) || !data.invoice || data.invoice_price !== data.price ||
+      (session.invoice && stripeId(session.invoice) !== data.invoice)) {
+    if (['incomplete','past_due'].includes(sub.status)) return {retry:'checkout_settling'};
+    return {review:'checkout_invoice'};
+  }
+  const result = await billingRpc<string>(env,'billing_activate_checkout',{
+    p_user:userId,p_attempt:attempt,p_session:session.id,p_subscription:subscription,p_customer:customer,p_data:data,
+  });
+  return result === 'applied' || result === 'duplicate' ? {} : {review:result};
+}
+
+// A browser return can repair a missed webhook, but never trusts the query string as proof.
+async function handleCheckoutReconcile(request: Request,env: Env): Promise<Response> {
+  const auth = await getUserIdFromAuth(request,env);
+  if (auth instanceof Response) return auth;
+  const body = await request.json().catch(() => null) as any;
+  if (!UUID_RE.test(body?.attempt || '')) return jsonError('Invalid checkout.',400);
+  try {
+    const read = await supabaseAdmin(env,`/subscription_checkouts?user_id=eq.${auth.userId}&id=eq.${body.attempt}&select=status,stripe_session_id&limit=1`,{
+      method:'GET',headers:{Prefer:''},
+    });
+    if (!read.ok) return unavailableBilling();
+    const rows = await read.json() as any[];
+    if (!Array.isArray(rows) || !rows[0]) return jsonError('Checkout not found.',404);
+    const row = rows[0];
+    if (!row.stripe_session_id || !['open','processing'].includes(row.status)) return jsonResponse({status:row.status});
+    const current = await stripeRequest(env,'GET','/checkout/sessions/' + encodeURIComponent(row.stripe_session_id));
+    if (!current.ok) return unavailableBilling();
+    const s = current.data;
+    if (s.id !== row.stripe_session_id || s.metadata?.user_id !== auth.userId || s.metadata?.checkout_attempt !== body.attempt)
+      return jsonError('Checkout mismatch.',409);
+    if (s.status !== 'complete') return jsonResponse({status:s.status});
+    const result = await activateCheckout(env,s);
+    if (result.retry) return unavailableBilling();
+    if (result.review) return jsonResponse({status:'review'});
+    return jsonResponse({status:s.payment_status === 'unpaid' ? 'processing' : 'applied'});
+  } catch { return unavailableBilling(); }
+}
+
+// RETIRED. This endpoint used to switch Plus↔Pro in place with immediate proration
+// (proration_behavior=always_invoice): an upgrade charged only the prorated difference while SQL
+// granted the full Pro allowance, and a downgrade produced an instant proration credit. Plan changes
+// now go through /api/billing/plan-change (fixed top-up for upgrades, period-end for downgrades).
+// Kept as an explicit refusal so an old cached client gets a clear message instead of a 404.
 async function handleStripeSwitch(request: Request, env: Env): Promise<Response> {
-  if (!env.STRIPE_SECRET_KEY) return jsonError('Stripe not configured', 500);
-  if (!env.SUPABASE_SERVICE_ROLE_KEY) return jsonError('Billing not configured', 503);
+  const auth = await getUserIdFromAuth(request, env);
+  if (auth instanceof Response) return auth;
+  return jsonError('Plan switching has moved. Reload the app and use Plan in My Account.', 410);
+}
+
+// ============================================================================
+// Plan-change billing (Manage_Plan) — docs/PLAN_BILLING_CONVERSATION_ARCHIVE.md §3/§5
+//
+//   Plus → Pro        fixed one-time top-up paid in Stripe Checkout; the subscription is switched to
+//                     the Pro price with NO proration and the same billing anchor only AFTER the
+//                     payment is verified. Monthly allowance for the period becomes 5,000 (usage kept).
+//   Pro → Plus        Stripe Subscription Schedule: Plus price starts at the next period. No refund,
+//                     no proration credit; Pro stays until then.
+//   Plus/Pro → Free   cancel_at_period_end. Benefits stay until the period ends.
+//
+// Every change is a row in plan_change_orders (sql/045). One in-progress order per subscription.
+// All of it is OFF unless explicitly configured (billingCapabilities) — fail closed.
+// ============================================================================
+
+type TaxMode = 'inclusive' | 'exclusive';
+function billingCapabilities(env: Env): { planChanges: boolean; fixedUpgrade: boolean; taxMode: TaxMode | null; upgradeBlockers: string[] } {
+  const planChanges = env.BILLING_PLAN_CHANGES_ENABLED === 'true'
+    && !!env.STRIPE_SECRET_KEY && !!env.SUPABASE_SERVICE_ROLE_KEY
+    && !!env.STRIPE_PLUS_PRICE_ID && !!env.STRIPE_PRO_PRICE_ID;
+  const taxMode: TaxMode | null = env.BILLING_UPGRADE_TAX_MODE === 'inclusive' ? 'inclusive'
+    : env.BILLING_UPGRADE_TAX_MODE === 'exclusive' ? 'exclusive' : null;
+  const upgradeBlockers: string[] = [];
+  if (!planChanges) upgradeBlockers.push('plan_changes_disabled');
+  if (!env.STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID) upgradeBlockers.push('upgrade_price_missing');
+  if (!taxMode) upgradeBlockers.push('tax_mode_unconfirmed');
+  return { planChanges, fixedUpgrade: upgradeBlockers.length === 0, taxMode, upgradeBlockers };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const SUB_ROW_COLS = 'user_id,stripe_customer_id,stripe_subscription_id,stripe_price_id,tier,status,current_period_start,current_period_end,cancel_at_period_end,updated_at,billing_version,paid_through,paid_invoice_id,paid_invoice_price_id,stripe_status,billing_issue,stripe_schedule_id,stop_renewal_requested_at';
+async function getSubRow(env: Env, userId: string): Promise<any | null> {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Billing unavailable');
+  const res = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=${SUB_ROW_COLS}&order=created_at.desc&limit=1`, { method: 'GET', headers: { 'Prefer': '' } });
+  if (!res.ok) throw new Error(`subscriptions lookup failed (${res.status})`);
+  const rows = await res.json() as any[];
+  if (!Array.isArray(rows) || rows.length > 1 || (rows.length && (
+    rows[0]?.user_id !== userId || !['free', 'plus', 'pro'].includes(rows[0].tier) ||
+    typeof rows[0].status !== 'string' || !rows[0].status))) throw new Error('Invalid subscription response');
+  return rows[0] ?? null;
+}
+const expiredCoverage = (row: any) => !!row?.paid_through && !(Date.parse(row.paid_through) > Date.now());
+const effectiveTier = (row: any): 'free' | 'plus' | 'pro' =>
+  row && ['plus', 'pro'].includes(row.tier) && ['active', 'trialing'].includes(row.status) && !expiredCoverage(row) ? row.tier : 'free';
+
+// plan_change_orders access. `null` from a list call = the table is unreachable (migration 045 not
+// applied / DB error) — callers treat that as "billing not ready" and refuse.
+async function listOrders(env: Env, query: string): Promise<any[] | null> {
+  const res = await supabaseAdmin(env, `/plan_change_orders?${query}`, { method: 'GET', headers: { 'Prefer': '' } }).catch(() => null);
+  if (!res || !res.ok) return null;
+  const rows = await res.json().catch(() => null);
+  return Array.isArray(rows) ? rows : null;
+}
+async function getOrder(env: Env, id: string): Promise<any | null> {
+  if (!UUID_RE.test(id || '')) return null;
+  return (await listOrders(env, `id=eq.${id}&select=*&limit=1`))?.[0] || null;
+}
+const OPEN_ORDER_STATUSES = 'pending,paid,scheduled';
+async function getOpenOrder(env: Env, subscriptionId: string): Promise<any | null | undefined> {
+  const rows = await listOrders(env, `stripe_subscription_id=eq.${encodeURIComponent(subscriptionId)}&status=in.(${OPEN_ORDER_STATUSES})&select=*&limit=1`);
+  return rows === null ? undefined : rows[0] || null;   // undefined = table unreachable
+}
+// A refund in progress blocks another charge for this upgrade. It must not
+// block a separate request to stop renewal or undo a scheduled change.
+async function getUnsettledRefund(env: Env, subscriptionId: string): Promise<any | null | undefined> {
+  const rows = await listOrders(env, `stripe_subscription_id=eq.${encodeURIComponent(subscriptionId)}&kind=eq.upgrade_pro&status=eq.refund_required&order=created_at.desc&select=*&limit=1`);
+  return rows === null ? undefined : rows[0] || null;
+}
+// Conditional status transition: only succeeds when the order is still in one of `from`.
+// Returns the updated row, or null when nothing matched (someone else moved it) / the write failed.
+async function transitionOrder(env: Env, id: string, from: string[], patch: Record<string, any>): Promise<any | null> {
+  const res = await supabaseAdmin(env, `/plan_change_orders?id=eq.${id}&status=in.(${from.join(',')})&select=*`, {
+    method: 'PATCH', headers: { 'Prefer': 'return=representation' },
+    body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() }),
+  }).catch(() => null);
+  if (!res || !res.ok) return null;
+  const rows = await res.json().catch(() => []) as any[];
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+async function insertOrder(env: Env, order: Record<string, any>): Promise<any | null> {
+  const res = await supabaseAdmin(env, '/plan_change_orders?select=*', {
+    method: 'POST', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify(order),
+  }).catch(() => null);
+  if (!res || !res.ok) return null;   // 409 = another change is already in progress (unique index)
+  const rows = await res.json().catch(() => []) as any[];
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+const publicOrder = (o: any) => (o ? {
+  id: o.id, kind: o.kind, status: o.status, target: o.to_tier,
+  effective_at: o.effective_at || null, amount_cents: o.amount_cents ?? null, refund_status: o.refund_status ?? null,
+} : null);
+
+// What the Manage_Plan dialog needs: current tier, what can be done, and anything in flight.
+async function buildPlanState(env: Env, userId: string): Promise<Record<string, any>> {
+  const caps = billingCapabilities(env);
+  const row = await getSubRow(env, userId);
+  const tier = effectiveTier(row);
+  let pending: any = null;
+  let upgrade: any = null;
+  let ordersReady = true;
+  if (row?.stripe_subscription_id) {
+    const open = await getOpenOrder(env, row.stripe_subscription_id);
+    if (open === undefined) ordersReady = false;
+    else if (open?.status === 'scheduled') {
+      pending = { kind: open.kind, target: open.to_tier, effective_at: open.effective_at || row.current_period_end || null, undoable: caps.planChanges };
+    } else if (open?.kind === 'upgrade_pro') {
+      upgrade = publicOrder(open);
+    }
+    if (ordersReady && !upgrade && row.status !== 'canceled') {
+      const refund = await getUnsettledRefund(env, row.stripe_subscription_id);
+      if (refund === undefined) ordersReady = false;
+      else if (refund) upgrade = publicOrder(refund);
+    }
+  }
+  // A cancellation made outside the app (Stripe Portal) has no order row but is just as pending.
+  if (!pending && row?.stripe_subscription_id && row.status !== 'canceled' && row.cancel_at_period_end) {
+    pending = { kind: 'cancel', target: 'free', effective_at: row.current_period_end || null, undoable: caps.planChanges };
+  }
+  const hasSubscription = !!row?.stripe_subscription_id && row.status !== 'canceled';
+  // The previous paid term can still be active while Stripe is collecting the
+  // next invoice. Missing proof alone says nothing about payment delinquency.
+  const paymentOverdue = hasSubscription && ['past_due', 'unpaid'].includes(row.stripe_status || row.status);
+  const blockers = [...caps.upgradeBlockers];
+  if (!ordersReady) blockers.push('orders_table_unavailable');
+  if (paymentOverdue || row?.billing_issue || expiredCoverage(row)) blockers.push('billing_sync_required');
+  if (upgrade?.status === 'refund_required') blockers.push('upgrade_refund_unresolved');
+  // The fixed top-up is defined for the standard $9.99 Plus price only; legacy prices are unverified.
+  if (tier === 'plus' && row?.stripe_price_id !== env.STRIPE_PLUS_PRICE_ID) blockers.push('non_standard_plus_price');
+  return {
+    tier,
+    subscription_status: row?.status || null,
+    period_end: tier === 'free' ? null : row?.current_period_end || null,
+    has_billing_profile: !!row?.stripe_customer_id,
+    has_subscription: hasSubscription,
+    payment_overdue: paymentOverdue,
+    payment_attention: hasSubscription && (paymentOverdue || row.status === 'past_due' || !!row.billing_issue || expiredCoverage(row)),
+    stop_renewal_pending: !!row?.stop_renewal_requested_at && !row?.cancel_at_period_end,
+    can_start_subscription: !row || row.status === 'canceled' || (!row.stripe_subscription_id && row.tier === 'free' && row.status === 'active'),
+    capabilities: {
+      plan_changes: caps.planChanges && ordersReady,
+      fixed_upgrade: blockers.length === 0,
+      upgrade_tax_mode: caps.taxMode,
+      upgrade_blockers: blockers,
+    },
+    pending,
+    upgrade,
+  };
+}
+
+async function handleBillingPlanState(request: Request, env: Env): Promise<Response> {
+  const auth = await getUserIdFromAuth(request, env);
+  if (auth instanceof Response) return auth;
+  try {
+    const response = jsonResponse(await buildPlanState(env, auth.userId));
+    response.headers.set('Cache-Control', 'private, no-store');
+    return response;
+  }
+  catch { return unavailableBilling(); }
+}
+
+// Loads + cross-checks the user's subscription on BOTH sides (our row and Stripe). Returns a
+// Response on any inconsistency — plan changes never act on a subscription we can't fully identify.
+async function loadLiveSubscription(env: Env, userId: string, allowStop = false): Promise<{ row: any; sub: any; item: any; period: { start: number; end: number } } | Response> {
+  let row: any;
+  try { row = await getSubRow(env, userId); } catch { return jsonError('Billing is temporarily unavailable. Please try again.', 503); }
+  if (!row?.stripe_subscription_id || !row.stripe_customer_id) return jsonError('No subscription to change.', 409);
+  if (!allowStop && (row.status === 'past_due' || row.billing_issue)) return jsonError('Your subscription has an unpaid renewal. Update your payment method under Billing & invoices first.', 409);
+  if (effectiveTier(row) === 'free' && !(allowStop && row.status !== 'canceled' && ['plus','pro'].includes(row.tier)
+        && (row.status === 'past_due' || row.billing_issue || expiredCoverage(row)))) return jsonError('No active subscription to change.', 409);
+
+  const got = await stripeRequest(env, 'GET', `/subscriptions/${encodeURIComponent(row.stripe_subscription_id)}`);
+  if (!got.ok) return jsonError('Could not load your subscription. Please try again.', stripeTransient(got) ? 503 : 409);
+  const sub = got.data;
+  const items = sub?.items?.data || [];
+  const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+  if (sub.id !== row.stripe_subscription_id || (!['active', 'trialing'].includes(sub.status)
+      && !(allowStop && ['past_due','unpaid'].includes(sub.status))) || items.length !== 1 || customerId !== row.stripe_customer_id) {
+    return jsonError('Your subscription is not in a state that can be changed here. Please contact support@decodebook.app.', 409);
+  }
+  const item = items[0];
+  if (!allowStop && mapPriceToTier(item.price?.id, env) !== row.tier) {
+    // Our row and Stripe disagree on the plan — wait for the webhook / manual resync rather than guess.
+    return jsonError('Your plan is still syncing. Please try again in a minute.', 409);
+  }
+  const period = subPeriod(sub);
+  if (!period.start || !period.end) return jsonError('Could not read your billing period. Please try again.', 409);
+  return { row, sub, item, period };
+}
+
+// Don't start a paid change this close to renewal: the Checkout could complete in the NEXT period.
+const UPGRADE_MIN_SECONDS_BEFORE_RENEWAL = 2 * 3600;
+const UPGRADE_CHECKOUT_TTL_SECONDS = 31 * 60;      // Stripe's minimum session lifetime is 30 minutes
+const STALE_SESSIONLESS_ORDER_MS = 2 * 60 * 1000;  // pending order that never got a Checkout Session
+
+async function handlePlanChange(request: Request, env: Env): Promise<Response> {
   const auth = await getUserIdFromAuth(request, env);
   if (auth instanceof Response) return auth;
   const { userId } = auth;
-  const { priceId } = await request.json() as { priceId: string };
-  if (!priceId) return jsonError('Missing priceId', 400);
+  const caps = billingCapabilities(env);
+  if (!caps.planChanges) return jsonError('Plan changes are not enabled yet.', 503);
 
-  const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&select=stripe_subscription_id,status,stripe_price_id&order=created_at.desc&limit=1`, {
-    method: 'GET', headers: { 'Prefer': '' },
-  });
-  const row = (await subRes.json() as any[])?.[0];
-  if (!row?.stripe_subscription_id || !['active', 'trialing'].includes(row.status)) {
-    return jsonError('No active subscription to switch. Start a checkout instead.', 409);
+  const body = await request.json().catch(() => ({})) as { target?: string };
+  const target = body.target;
+  if (target !== 'free' && target !== 'plus' && target !== 'pro') return jsonError('Unknown plan', 400);
+
+  const live = await loadLiveSubscription(env, userId, target === 'free');
+  if (live instanceof Response) return live;
+  const { row, sub, item, period } = live;
+  const current: 'plus' | 'pro' = row.tier;
+  if (target === current) return jsonError('You are already on this plan.', 400);
+  const kind = target === 'free' ? 'cancel' : target === 'pro' ? 'upgrade_pro' : 'downgrade_plus';
+
+  // ── Anything already in flight? Never silently overwrite it. ──
+  let open = await getOpenOrder(env, sub.id);
+  if (open === undefined) return jsonError('Billing is not ready for plan changes yet.', 503);
+  let scheduleId = subScheduleId(sub);
+  if (scheduleId && current === 'plus' && !open) {
+    const outcome = await releaseAppliedSchedule(env, row, sub);
+    if (outcome !== 'done') {
+      if (target === 'free') {
+        const saved = await supabaseAdmin(env, `/subscriptions?user_id=eq.${userId}&stripe_subscription_id=eq.${encodeURIComponent(sub.id)}&select=user_id`, {
+          method: 'PATCH', headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ stop_renewal_requested_at: new Date().toISOString() }),
+        }).catch(() => null);
+        if (saved?.ok && ((await saved.json()) as any[])[0]?.user_id === userId)
+          return jsonError('Your request was saved. Renewal is still on. Retry or contact support@decodebook.app.',503);
+      }
+      return jsonError('Please wait while your schedule is verified, or contact support@decodebook.app.',409);
+    }
+    scheduleId = null;
   }
-  if (row.stripe_price_id === priceId) return jsonResponse({ ok: true, unchanged: true });
+  const cancelPending = sub.cancel_at_period_end === true || !!sub.cancel_at;
 
-  const stripeAuth = { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' };
-  const subGet = await fetch(`https://api.stripe.com/v1/subscriptions/${row.stripe_subscription_id}`, { headers: stripeAuth });
-  const sub = await subGet.json() as any;
-  const itemId = sub?.items?.data?.[0]?.id;
-  if (!itemId) return jsonError('Subscription item not found', 500);
+  if (open?.status === 'pending' && open.kind === 'downgrade_plus' && scheduleId) {
+    // The previous request may have reached Stripe but lost its local write.
+    const got = await stripeRequest(env, 'GET', '/subscription_schedules/' + encodeURIComponent(scheduleId));
+    if (!got.ok) return unavailableBilling();
+    if (!isOwnedDowngrade(got.data, scheduleId, open, sub, env))
+      return jsonError('The scheduled change needs confirmation. Contact support@decodebook.app.',409);
+    if (!await saveSchedule(env, open.id, scheduleId, false)) return unavailableBilling();
+    open = { ...open, status: 'scheduled', schedule_id: scheduleId };
+  }
+  if (open?.status === 'pending' && open.kind === 'cancel' && cancelPending) {
+    const synced = await reconcileSubscriptionEvent(env, sub.id);
+    if (synced.retry || !(await getSubRow(env,userId))?.cancel_at_period_end) return unavailableBilling();
+    if (kind === 'cancel') return jsonResponse({ action: 'scheduled', state: await buildPlanState(env, userId) });
+    return jsonError('A cancellation is already scheduled. Undo it before changing plans.',409);
+  }
 
-  const upd = await fetch(`https://api.stripe.com/v1/subscriptions/${row.stripe_subscription_id}`, {
-    method: 'POST',
-    headers: { ...stripeAuth, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      'items[0][id]': itemId,
-      'items[0][price]': priceId,
-      // Invoice the prorated difference IMMEDIATELY and charge the saved card now (no payment page),
-      // instead of deferring it to the next billing date.
-      'proration_behavior': 'always_invoice',
-    }).toString(),
+  if (open?.status === 'paid') return jsonError('An upgrade payment is being applied. Please wait a moment.', 409);
+
+  if (open?.status === 'scheduled' && !scheduleId && !cancelPending) {
+    // Our order says "scheduled" but Stripe has nothing pending (released/undone elsewhere) → close it.
+    await transitionOrder(env, open.id, ['scheduled'], { status: 'canceled', last_error: 'no pending change on Stripe' });
+    open = null;
+  }
+  if (cancelPending || scheduleId) {
+    if (open?.status === 'scheduled' && open.kind === kind &&
+        (kind === 'cancel' ? cancelPending : !!scheduleId && scheduleId === open.schedule_id)) {
+      return jsonResponse({ action: 'scheduled', state: await buildPlanState(env, userId) });   // same request again
+    }
+    return jsonError(cancelPending
+      ? 'A cancellation is already scheduled. Undo it before changing plans.'
+      : 'A plan change is already scheduled. Undo it before choosing another plan.', 409);
+  }
+
+  if (open?.status === 'pending') {
+    if (!open.checkout_session_id) {
+      // Created but never reached Stripe. Fresh → a twin request is mid-flight; stale → abandoned.
+      if (Date.now() - new Date(open.created_at).getTime() < STALE_SESSIONLESS_ORDER_MS) {
+        return jsonError('A plan change is already in progress. Please try again in a moment.', 409);
+      }
+      await transitionOrder(env, open.id, ['pending'], { status: 'canceled', last_error: 'abandoned before checkout' });
+    } else {
+      const sess = await stripeRequest(env, 'GET', `/checkout/sessions/${encodeURIComponent(open.checkout_session_id)}`);
+      if (!sess.ok) return jsonError('Could not check your pending upgrade. Please try again.', 503);
+      if (sess.data.status === 'complete') {
+        // Paid (or processing) but not yet handled → finish it instead of starting anything new.
+        await fulfillUpgradeSession(env, sess.data, 'reconcile');
+        return jsonResponse({ action: 'processing', order: publicOrder(await getOrder(env, open.id)), state: await buildPlanState(env, userId) });
+      }
+      if (sess.data.status === 'open' && kind === 'upgrade_pro' && sess.data.url) {
+        return jsonResponse({ action: 'checkout', url: sess.data.url, order: publicOrder(open) });   // reuse the same order
+      }
+      if (sess.data.status === 'open') {
+        // The user picked a different change: close the unpaid Checkout first so it can't complete later.
+        const exp = await stripeRequest(env, 'POST', `/checkout/sessions/${encodeURIComponent(open.checkout_session_id)}/expire`);
+        if (!exp.ok) return jsonError('An upgrade checkout is still open. Please finish or close it first.', 409);
+      }
+      await transitionOrder(env, open.id, ['pending'], { status: 'canceled', last_error: 'checkout expired' });
+    }
+  }
+
+  if (kind === 'upgrade_pro') return startFixedUpgrade(request, env, userId, auth.email, caps, row, sub, item, period);
+  if (kind === 'downgrade_plus') return scheduleDowngradeToPlus(env, userId, row, sub, item, period);
+  return scheduleCancellation(env, userId, row, sub, period);
+}
+
+// Plus → Pro: open a Stripe-hosted Checkout for the fixed top-up. Nothing changes until it is paid.
+async function startFixedUpgrade(
+  request: Request, env: Env, userId: string, email: string | undefined,
+  caps: ReturnType<typeof billingCapabilities>, row: any, sub: any, item: any, period: { start: number; end: number },
+): Promise<Response> {
+  if (!caps.fixedUpgrade || !caps.taxMode) return jsonError('Upgrading to Pro from Plus is not available yet.', 503);
+  if (row.tier !== 'plus' || sub.status !== 'active') return jsonError('Only an active Plus subscription can be upgraded here.', 409);
+  // Standard $9.99 Plus only — legacy prices mapped to Plus are not covered by the fixed top-up yet.
+  if (item.price?.id !== env.STRIPE_PLUS_PRICE_ID) return jsonError('Your plan uses a legacy price. Please contact support@decodebook.app to upgrade.', 409);
+  const now = Math.floor(Date.now() / 1000);
+  if (period.end - now < UPGRADE_MIN_SECONDS_BEFORE_RENEWAL) {
+    return jsonError('Your plan renews very soon. Please upgrade after the renewal.', 409);
+  }
+
+  const refund = await getUnsettledRefund(env, sub.id);
+  if (refund === undefined) return unavailableBilling();
+  if (refund) return jsonError('Your earlier upgrade refund is still being checked. No new payment was started.', 409);
+  if (unixFromIso(row.current_period_start) !== period.start || unixFromIso(row.current_period_end) !== period.end)
+    return jsonError('Your plan is still syncing. Please try again in a minute.', 409);
+  const base = await subscriptionEvidence(env, sub);
+  if (!('invoice_price' in base) || base.invoice_price !== env.STRIPE_PLUS_PRICE_ID ||
+      (row.paid_invoice_id && row.paid_invoice_id !== base.invoice))
+    return jsonError('Could not confirm this period’s Plus payment. Please check Billing & invoices.', 409);
+  // The configured Price must be exactly the product we promise: one-time USD 20.00 with the tax
+  // behaviour matching the configured mode. Anything else = misconfiguration → refuse to sell.
+  const priceId = env.STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID!;
+  const pr = await stripeRequest(env, 'GET', `/prices/${encodeURIComponent(priceId)}`);
+  const p = pr.data || {};
+  const taxOk = caps.taxMode === 'exclusive' ? p.tax_behavior === 'exclusive' : p.tax_behavior !== 'exclusive';
+  if (!pr.ok || p.active !== true || p.type !== 'one_time' || p.currency !== 'usd' || p.unit_amount !== UPGRADE_PLUS_TO_PRO_CENTS || !taxOk) {
+    console.error('[plan-upgrade] upgrade price rejected', priceId, 'ok=', pr.ok, 'active=', p.active, 'type=', p.type, 'currency=', p.currency, 'unit_amount=', p.unit_amount, 'tax_behavior=', p.tax_behavior, 'mode=', caps.taxMode);
+    return jsonError('Upgrading to Pro from Plus is not available yet.', 503);
+  }
+  // inclusive + price marked tax-inclusive → let Stripe Tax carve the tax out of the $20.00;
+  // exclusive → Stripe Tax adds it on top. inclusive + unspecified → no tax line at all.
+  const automaticTax = caps.taxMode === 'exclusive' || p.tax_behavior === 'inclusive';
+
+  const order = await insertOrder(env, {
+    user_id: userId, stripe_subscription_id: sub.id, stripe_customer_id: stripeId(sub.customer), kind: 'upgrade_pro', status: 'pending',
+    from_tier: 'plus', to_tier: 'pro',
+    period_start: isoFromUnix(period.start), period_end: isoFromUnix(period.end),
+    amount_cents: UPGRADE_PLUS_TO_PRO_CENTS, currency: 'usd', tax_mode: caps.taxMode,
   });
-  const updData = await upd.json() as any;
-  if (updData.error) return jsonError(updData.error.message || 'Plan switch failed', 400);
-  return jsonResponse({ ok: true });
+  if (!order) return jsonError('A plan change is already in progress. Please try again in a moment.', 409);
+
+  const origin = new URL(request.url).origin;
+  const description = 'DecodEbook Pro upgrade — rest of current billing period';
+  const params: Record<string, string> = {
+    'mode': 'payment',
+    'customer': row.stripe_customer_id,
+    'client_reference_id': order.id,
+    'line_items[0][price]': priceId,
+    'line_items[0][quantity]': '1',
+    'success_url': `${origin}/?plan=return&order=${order.id}`,
+    'cancel_url': `${origin}/?plan=cancelled&order=${order.id}`,
+    'expires_at': String(now + UPGRADE_CHECKOUT_TTL_SECONDS),
+    'metadata[kind]': 'plan_upgrade',
+    'metadata[order_id]': order.id,
+    'metadata[user_id]': userId,
+    'metadata[subscription_id]': sub.id,
+    'payment_intent_data[description]': description,
+    'payment_intent_data[metadata][kind]': 'plan_upgrade',
+    'payment_intent_data[metadata][order_id]': order.id,
+    'invoice_creation[enabled]': 'true',
+    'invoice_creation[invoice_data][description]': description,
+    'invoice_creation[invoice_data][metadata][order_id]': order.id,
+  };
+  // No promotion codes / discounts here: the amount is fixed and verified to the cent on payment.
+  if (email) params['payment_intent_data[receipt_email]'] = email;
+  if (automaticTax) {
+    params['automatic_tax[enabled]'] = 'true';
+    params['customer_update[address]'] = 'auto';
+  }
+  const created = await stripeRequest(env, 'POST', '/checkout/sessions', params, `plan-upgrade-checkout-${order.id}`);
+  if (!created.ok || !created.data?.url) {
+    const msg = created.data?.error?.message || 'checkout session failed';
+    console.error('[plan-upgrade] checkout session failed', order.id, msg);
+    await transitionOrder(env, order.id, ['pending'], { status: 'canceled', last_error: String(msg).slice(0, 500) });
+    return jsonError('Could not start the upgrade checkout. No charge was made.', 502);
+  }
+  const saved = await transitionOrder(env, order.id, ['pending'], { checkout_session_id: created.data.id });
+  if (!saved) {
+    // Couldn't record the session → don't hand out a Checkout we can't track.
+    await stripeRequest(env, 'POST', `/checkout/sessions/${encodeURIComponent(created.data.id)}/expire`);
+    await transitionOrder(env, order.id, ['pending'], { status: 'canceled', last_error: 'could not record checkout session' });
+    return jsonError('Could not start the upgrade checkout. No charge was made.', 503);
+  }
+  return jsonResponse({ action: 'checkout', url: created.data.url, order: publicOrder(saved) });
+}
+
+type FulfillResult = 'applied' | 'processing' | 'failed' | 'refunded' | 'review' | 'retry' | 'ignored';
+
+// Handle a Checkout Session for a fixed upgrade. Called from the webhook (completed /
+// async_payment_succeeded / async_payment_failed / expired) AND from the return-page reconcile, so it
+// must be idempotent and safe to run concurrently. 'retry' = transient failure → the webhook answers
+// 500 so Stripe redelivers; the paid order stays 'paid' and is retried, never dropped.
+async function fulfillUpgradeSession(env: Env, session: any, source: string): Promise<FulfillResult> {
+  const orderId = session?.metadata?.order_id || session?.client_reference_id;
+  const order = await getOrder(env, orderId);
+  if (!order) {
+    // Either the orders table is unreachable (retry) or this session isn't ours.
+    const reachable = await listOrders(env, 'select=id&limit=1');
+    if (reachable === null) return 'retry';
+    console.error('[plan-upgrade] NEEDS REVIEW: session without a matching order', session?.id, 'order=', orderId, 'paid=', session?.payment_status);
+    return 'review';
+  }
+  if (order.kind !== 'upgrade_pro' || (order.checkout_session_id && order.checkout_session_id !== session.id)
+      || (session.metadata?.user_id && session.metadata.user_id !== order.user_id)) {
+    console.error('[plan-upgrade] NEEDS REVIEW: session/order mismatch', session.id, order.id);
+    return 'review';
+  }
+  if (['applied', 'refunded', 'reversed'].includes(order.status)) return order.status === 'applied' ? 'applied' : 'refunded';
+  if (order.status === 'refund_required') return checkUpgradeRefund(env,order);
+  if (order.status === 'paid') return applyPaidUpgrade(env, order);
+
+  // order is pending / failed / canceled from here on.
+  if (session.status === 'expired') {
+    await transitionOrder(env, order.id, ['pending'], { status: 'canceled', last_error: 'checkout expired' });
+    return 'failed';
+  }
+  if (session.payment_status !== 'paid') {
+    if (source === 'async_payment_failed') {
+      await transitionOrder(env, order.id, ['pending'], { status: 'failed', last_error: 'payment failed' });
+      return 'failed';
+    }
+    return 'processing';   // delayed payment method: wait for async_payment_succeeded
+  }
+
+  const paymentIntent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
+  if (!paymentIntent || session.mode !== 'payment' || session.status !== 'complete'
+      || session.metadata?.order_id !== order.id || session.client_reference_id !== order.id
+      || session.metadata?.user_id !== order.user_id || session.metadata?.subscription_id !== order.stripe_subscription_id
+      || (order.stripe_customer_id && stripeId(session.customer) !== order.stripe_customer_id)) return 'review';
+  const payment = await confirmedPayment(env,session);
+  if (payment !== 'paid') return payment;
+  // Only publish a paid order after validating it. Both the webhook and reconciliation
+  // can observe that state and immediately apply the upgrade.
+  const tax = Number(session.total_details?.amount_tax || 0);
+  const discount = Number(session.total_details?.amount_discount || 0);
+  const expected = Number(order.amount_cents);
+  const amountOk = !!paymentIntent && session.currency === 'usd' && discount === 0 && (order.tax_mode === 'exclusive'
+    ? session.amount_subtotal === expected && session.amount_total === expected + tax
+    : order.tax_mode === 'inclusive' && session.amount_total === expected);
+  if (!amountOk) {
+    console.error('[plan-upgrade] amount mismatch', order.id, 'total=', session.amount_total, 'currency=', session.currency);
+    return refundUpgrade(env, {
+      ...order, checkout_session_id: session.id, payment_intent_id: paymentIntent,
+      amount_total_cents: session.amount_total ?? null,
+    }, 'amount mismatch', ['pending', 'failed', 'canceled']);
+  }
+  const paid = await transitionOrder(env, order.id, ['pending', 'failed', 'canceled'], {
+    status: 'paid', paid_at: new Date().toISOString(), checkout_session_id: session.id,
+    payment_intent_id: paymentIntent, amount_total_cents: session.amount_total ?? null, last_error: null,
+  });
+  if (!paid) {
+    // Lost a race (another handler claimed it) or the write failed → re-read and continue from there.
+    const again = await getOrder(env, order.id);
+    if (again?.status === 'paid') return applyPaidUpgrade(env, again);
+    if (again?.status === 'applied') return 'applied';
+    return 'retry';
+  }
+
+  return applyPaidUpgrade(env, paid, true);
+}
+
+// Order is PAID → switch the subscription to Pro (no proration, same anchor), then open Pro in our DB.
+async function applyPaidUpgrade(env: Env, order: any, justVerified = false): Promise<FulfillResult> {
+  const binding = await getSubRow(env, order.user_id);
+  if (!binding || !binding.stripe_customer_id || binding.stripe_subscription_id !== order.stripe_subscription_id) return 'review';
+  // Reconciliation may run hours after a transient write failure. Recheck the
+  // original transaction before granting benefits or requesting another refund.
+  if (!justVerified) {
+    if (!order.checkout_session_id || !order.payment_intent_id) return 'review';
+    const result = await stripeRequest(env, 'GET', '/checkout/sessions/' + encodeURIComponent(order.checkout_session_id));
+    if (!result.ok) return stripeTransient(result) ? 'retry' : 'review';
+    const saved = result.data;
+    if (saved?.id !== order.checkout_session_id || saved.status !== 'complete' || saved.payment_status !== 'paid' ||
+        saved.metadata?.order_id !== order.id || saved.metadata?.user_id !== order.user_id ||
+        stripeId(saved.customer) !== binding.stripe_customer_id || stripeId(saved.payment_intent) !== order.payment_intent_id ||
+        saved.amount_total !== order.amount_total_cents || saved.currency !== order.currency) return 'review';
+    const payment = await confirmedPayment(env,saved);
+    if (payment !== 'paid') return payment;
+  }
+  const got = await stripeRequest(env, 'GET', `/subscriptions/${encodeURIComponent(order.stripe_subscription_id)}?expand[]=latest_invoice`);
+  if (!got.ok) {
+    if (stripeTransient(got)) return 'retry';
+    return got.status === 404 ? refundUpgrade(env, order, 'subscription not found') : 'review';
+  }
+  const sub = got.data;
+  const items = sub?.items?.data || [];
+  const item = items[0];
+  const period = subPeriod(sub);
+  if (sub?.id !== order.stripe_subscription_id || stripeId(sub.customer) !== binding.stripe_customer_id) return 'review';
+  const alreadyPro = items.length === 1 && item?.price?.id === env.STRIPE_PRO_PRICE_ID;
+  if (alreadyPro && (period.start !== unixFromIso(order.period_start) || period.end !== unixFromIso(order.period_end))) return 'review';
+  if (alreadyPro && sub.metadata?.plan_change_order !== order.id) {
+    return refundUpgrade(env, order, 'subscription was upgraded by another change');
+  }
+  const onPro = alreadyPro && sub.status === 'active';
+  const samePeriod = period.start === unixFromIso(order.period_start) && period.end === unixFromIso(order.period_end);
+  if (samePeriod && sub.status === 'active' && (onPro || item?.price?.id === env.STRIPE_PLUS_PRICE_ID)) {
+    const base = await subscriptionEvidence(env, sub);
+    if (!('invoice_price' in base) || base.invoice_price !== env.STRIPE_PLUS_PRICE_ID ||
+        (binding.paid_invoice_id && binding.paid_invoice_id !== base.invoice) || expiredCoverage(binding)) return 'review';
+  }
+
+  if (!onPro) {
+    // Bound to the period it was bought for: after a renewal (or any other state change) the
+    // top-up no longer buys what was promised → refund instead of applying it to a new period.
+    if (sub.status !== 'active' || items.length !== 1 || item?.price?.id !== env.STRIPE_PLUS_PRICE_ID || !samePeriod || period.end*1000 <= Date.now()) {
+      return refundUpgrade(env, order, !samePeriod ? 'billing period changed before the upgrade could be applied' : 'subscription no longer eligible');
+    }
+    const upd = await stripeRequest(env, 'POST', `/subscriptions/${encodeURIComponent(sub.id)}`, {
+      'items[0][id]': item.id,
+      'items[0][price]': env.STRIPE_PRO_PRICE_ID,
+      'proration_behavior': 'none',            // the fixed top-up IS the charge for this period
+      // The top-up Checkout is mode=payment and only taxes that one-time invoice. Keep
+      // automatic tax enabled on the recurring subscription for its next renewal as well.
+      'automatic_tax[enabled]': 'true',
+      'metadata[plan_change_order]': order.id,
+    }, `plan-upgrade-apply-${order.id}`);
+    if (!upd.ok) {
+      if (stripeTransient(upd)) return 'retry';
+      console.error('[plan-upgrade] subscription update refused', order.id, upd.data?.error?.message);
+      return refundUpgrade(env, order, 'subscription update refused');
+    }
+    const confirmed = await stripeRequest(env, 'GET', '/subscriptions/' + encodeURIComponent(sub.id));
+    if (!confirmed.ok) return 'retry';
+    const remote = confirmed.data;
+    if (remote.id !== sub.id || stripeId(remote.customer) !== binding.stripe_customer_id ||
+        remote.status !== 'active' || remote.metadata?.plan_change_order !== order.id ||
+        remote.items?.data?.length !== 1 || remote.items.data[0].price?.id !== env.STRIPE_PRO_PRICE_ID
+        || subPeriod(remote).start !== period.start || subPeriod(remote).end !== period.end) return 'review';
+  }
+
+  // The local price, order status, and final receipt must change in the same transaction.
+  try {
+    const outcome = await billingRpc<string>(env, 'billing_apply_upgrade', {
+      p_order: order.id, p_customer: binding.stripe_customer_id,
+      p_price: env.STRIPE_PRO_PRICE_ID, p_plus_price: env.STRIPE_PLUS_PRICE_ID,
+    });
+    return outcome === 'applied' ? 'applied' : 'review';
+  } catch { return 'retry'; }
+}
+
+// Paid but cannot be applied → give the money back (same payment, idempotent). If the refund itself
+// fails the order stays 'refund_required' for a human — it is never left looking fine.
+async function refundUpgrade(env: Env, order: any, reason: string, from = ['paid']): Promise<FulfillResult> {
+  const claimed = await transitionOrder(env, order.id, from, {
+    status: 'refund_required', last_error: reason.slice(0, 500),
+    checkout_session_id: order.checkout_session_id, payment_intent_id: order.payment_intent_id,
+    amount_total_cents: order.amount_total_cents,
+  });
+  if (!claimed) return 'retry';
+  if (!claimed.payment_intent_id) {
+    console.error('[plan-upgrade] REFUND REQUIRED (no payment intent on order)', order.id, reason);
+    return 'review';
+  }
+  const ref = await stripeRequest(env, 'POST', '/refunds', {
+    'payment_intent': claimed.payment_intent_id,
+    'metadata[plan_change_order]': order.id,
+    'metadata[why]': reason.slice(0, 200),
+  }, `plan-upgrade-refund-${order.id}`);
+  if (!ref.ok) {
+    console.error('[plan-upgrade] REFUND REQUIRED (refund call failed)', order.id, reason, ref.data?.error?.message);
+    return 'review';
+  }
+  return recordUpgradeRefund(env,claimed,ref.data);
+}
+
+async function recordUpgradeRefund(env: Env,order: any,refund: any): Promise<FulfillResult> {
+  if (!refund?.id || !order?.id || stripeId(refund.payment_intent) !== order.payment_intent_id
+      || (refund.metadata?.plan_change_order && refund.metadata.plan_change_order !== order.id)) return 'review';
+  try {
+    return await billingRpc<FulfillResult>(env,'billing_save_upgrade_refund',{
+      p_scope:env.STRIPE_ACCOUNT_ID || 'direct', p_live:/^(?:sk|rk)_live_/.test(env.STRIPE_SECRET_KEY),
+      p_order:order.id, p_intent:order.payment_intent_id, p_refund:refund.id,
+      p_status:refund.status, p_amount:refund.amount, p_currency:refund.currency,
+    });
+  } catch { return 'retry'; }
+}
+
+// A timeout after POST /refunds can mean Stripe accepted the request. Look up the
+// original id/intent instead of ever attempting a second independent refund.
+async function checkUpgradeRefund(env: Env,order: any): Promise<FulfillResult> {
+  const path = order.refund_id ? '/refunds/' + encodeURIComponent(order.refund_id)
+    : '/refunds?payment_intent=' + encodeURIComponent(order.payment_intent_id) + '&limit=100';
+  const got = await stripeRequest(env,'GET',path);
+  if (!got.ok) return stripeTransient(got) ? 'retry' : 'review';
+  const refund = order.refund_id ? got.data : got.data?.data?.find((r: any) => r.metadata?.plan_change_order === order.id);
+  return refund ? recordUpgradeRefund(env,order,refund) : 'review';
+}
+
+function isOwnedDowngrade(schedule: any, id: string, order: any, sub: any, env: Env): boolean {
+  const [current, next] = schedule?.phases || [];
+  const period = subPeriod(sub);
+  return !!id && schedule?.id === id && (!order.schedule_id || order.schedule_id === id)
+    && schedule.metadata?.plan_change_order === order.id && schedule.status === 'active'
+    && stripeId(schedule.subscription) === sub.id && stripeId(schedule.customer) === stripeId(sub.customer)
+    && schedule.end_behavior === 'release' && schedule.phases?.length === 2
+    && current?.start_date === period.start && current?.end_date === period.end
+    && next?.start_date === period.end && unixFromIso(order.period_end) === period.end
+    && current.items?.length === 1 && next.items?.length === 1
+    && (current.items[0].quantity ?? 1) === 1 && (next.items[0].quantity ?? 1) === 1
+    && stripeId(current.items[0].price) === env.STRIPE_PRO_PRICE_ID
+    && stripeId(next.items[0].price) === env.STRIPE_PLUS_PRICE_ID;
+}
+
+// Pro → Plus at the end of the period, via a Subscription Schedule. No refund / proration credit.
+async function scheduleDowngradeToPlus(env: Env, userId: string, row: any, sub: any, item: any, period: { start: number; end: number }): Promise<Response> {
+  if (row.tier !== 'pro' || item.price?.id !== env.STRIPE_PRO_PRICE_ID) {
+    return jsonError('Only a standard Pro subscription can be moved to Plus here.', 409);
+  }
+  if (sub.discount || sub.discounts?.length || item.discounts?.length) {
+    return jsonError('Contact support to schedule this change without losing your existing discount.', 409);
+  }
+  const order = await insertOrder(env, {
+    user_id: userId, stripe_subscription_id: sub.id, kind: 'downgrade_plus', status: 'pending',
+    from_tier: 'pro', to_tier: 'plus',
+    period_start: isoFromUnix(period.start), period_end: isoFromUnix(period.end), effective_at: isoFromUnix(period.end),
+  });
+  if (!order) return jsonError('A plan change is already in progress. Please try again in a moment.', 409);
+  const fail = async (msg: string, scheduleId?: string) => {
+    console.error('[plan-downgrade] unconfirmed', order.id, msg);
+    // Never release an unrecognized or subsequently edited schedule. A lost
+    // response may mean the expected future phase has already been saved.
+    const attached = await stripeRequest(env,'GET','/subscriptions/' + encodeURIComponent(sub.id));
+    const currentSub = attached.data;
+    let verified = attached.ok && currentSub?.id === sub.id && stripeId(currentSub.customer) === row.stripe_customer_id;
+    const id = verified ? subScheduleId(currentSub) : null;
+    if (id && id === scheduleId) {
+      const path = '/subscription_schedules/' + encodeURIComponent(id);
+      const result = await stripeRequest(env, 'GET', path);
+      const actual = result.data;
+      if (result.ok && isOwnedDowngrade(actual, id, order, currentSub, env)) {
+        if (!await saveSchedule(env, order.id, id, false)) return unavailableBilling();
+        return jsonResponse({ action: 'scheduled', state: await buildPlanState(env, userId) });
+      }
+      const only = actual?.phases?.[0];
+      verified = false;
+      if (result.ok && actual?.id === id && actual.status === 'active' && actual.phases?.length === 1 &&
+          !actual.metadata?.plan_change_order && actual.end_behavior === 'release' &&
+          stripeId(actual.subscription) === sub.id && stripeId(actual.customer) === row.stripe_customer_id &&
+          only?.start_date === period.start && only?.end_date === period.end && only.items?.length === 1 &&
+          stripeId(only.items[0].price) === env.STRIPE_PRO_PRICE_ID && (only.items[0].quantity ?? 1) === 1) {
+        const rel = await stripeRequest(env,'POST',path+'/release',{ preserve_cancel_date:'true' },'close-incomplete-'+order.id);
+        verified = rel.ok && rel.data?.status === 'released' && stripeId(rel.data.released_subscription) === sub.id;
+      }
+    } else if (id) verified = false;
+    await transitionOrder(env, order.id, ['pending'], {
+      status: verified ? 'canceled' : 'pending', schedule_id: scheduleId || null, last_error: msg.slice(0,500),
+    });
+    return jsonError(verified ? 'No downgrade is scheduled. Please try again.'
+      : 'Could not verify the scheduled change. Please retry or contact support@decodebook.app.', verified ? 502 : 503);
+  };
+
+  const created = await stripeRequest(env, 'POST', '/subscription_schedules', { 'from_subscription': sub.id }, `plan-downgrade-create-${order.id}`);
+  if (!created.ok) return fail(created.data?.error?.message || 'schedule create failed');
+  const sched = created.data;
+  const cur = sched.phases?.[0];
+  const curPrice = typeof cur?.items?.[0]?.price === 'string' ? cur.items[0].price : cur?.items?.[0]?.price?.id;
+  if (!sched.id || !cur || sched.phases.length !== 1 || curPrice !== env.STRIPE_PRO_PRICE_ID || Number(cur.end_date) !== period.end ||
+      Number(cur.start_date) !== period.start || cur.items?.length !== 1 || (cur.items[0].quantity ?? 1) !== 1 ||
+      stripeId(sched.subscription) !== sub.id || stripeId(sched.customer) !== row.stripe_customer_id) {
+    return fail('unexpected schedule shape', sched.id);
+  }
+  const base: Record<string, string> = {
+    'end_behavior': 'release',              // after one Plus period the schedule lets go; Plus keeps renewing
+    'proration_behavior': 'none',
+    'metadata[plan_change_order]': order.id,
+    'phases[0][items][0][price]': curPrice,
+    'phases[0][items][0][quantity]': '1',
+    'phases[0][start_date]': String(cur.start_date),
+    'phases[0][end_date]': String(cur.end_date),
+    'phases[1][items][0][price]': env.STRIPE_PLUS_PRICE_ID,
+    'phases[1][items][0][quantity]': '1',
+    'phases[1][proration_behavior]': 'none',
+  };
+  // Phase length parameter differs across Stripe API versions (duration vs. the older iterations).
+  let upd = await stripeRequest(env, 'POST', `/subscription_schedules/${encodeURIComponent(sched.id)}`, {
+    ...base, 'phases[1][duration][interval]': 'month', 'phases[1][duration][interval_count]': '1',
+  });
+  if (!upd.ok && upd.status === 400 && /duration/i.test(`${upd.data?.error?.param || ''} ${upd.data?.error?.message || ''}`)) {
+    upd = await stripeRequest(env, 'POST', `/subscription_schedules/${encodeURIComponent(sched.id)}`, { ...base, 'phases[1][iterations]': '1' });
+  }
+  if (!upd.ok || !isOwnedDowngrade(upd.data, sched.id, order, sub, env)) {
+    return fail(upd.data?.error?.message || 'schedule update did not produce the expected phases', sched.id);
+  }
+  if (!await saveSchedule(env, order.id, sched.id, false)) return unavailableBilling();
+  return jsonResponse({ action: 'scheduled', state: await buildPlanState(env, userId) });
+}
+
+// Stripe already accepted this change. Retry the idempotent local transaction without
+// submitting another Stripe mutation or releasing a successfully configured schedule.
+async function saveSchedule(env: Env, id: string, schedule: string | null, undo: boolean): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await billingRpc<boolean>(env, 'billing_save_schedule', {
+        p_order_id: id, p_schedule: schedule, p_undo: undo,
+      });
+    } catch { /* A retry observes the same order and receipt key. */ }
+  }
+  return false;
+}
+
+// Plus/Pro → Free: stop renewing at period end. Benefits and monthly credits stay until then.
+async function scheduleCancellation(env: Env, userId: string, row: any, sub: any, period: { start: number; end: number }): Promise<Response> {
+  const order = await insertOrder(env, {
+    user_id: userId, stripe_subscription_id: sub.id, kind: 'cancel', status: 'pending',
+    from_tier: row.tier, to_tier: 'free',
+    period_start: isoFromUnix(period.start), period_end: isoFromUnix(period.end), effective_at: isoFromUnix(period.end),
+  });
+  if (!order) return jsonError('A plan change is already in progress. Please try again in a moment.', 409);
+  const upd = await stripeRequest(env, 'POST', `/subscriptions/${encodeURIComponent(sub.id)}`, { 'cancel_at_period_end': 'true' }, `plan-cancel-${order.id}`);
+  if (!upd.ok || upd.data?.cancel_at_period_end !== true || upd.data?.id !== sub.id ||
+      stripeId(upd.data?.customer) !== row.stripe_customer_id) {
+    // The API may have committed the request before the response was lost.
+    const reread = await stripeRequest(env, 'GET', '/subscriptions/' + encodeURIComponent(sub.id));
+    if (!reread.ok || reread.data?.id !== sub.id || stripeId(reread.data.customer) !== row.stripe_customer_id) {
+      await transitionOrder(env, order.id, ['pending'], { last_error: 'Stop renewal could not be verified' });
+      return jsonError('Renewal status is unconfirmed. Please retry or contact support@decodebook.app.', 503);
+    }
+    if (reread.data.cancel_at_period_end !== true) {
+      await transitionOrder(env, order.id, ['pending'], { status: 'canceled', last_error: 'Renewal still active on read-back' });
+      return jsonError('Renewal is still on. Please retry or contact support@decodebook.app.', 502);
+    }
+  }
+  if (row.status === 'past_due' || row.billing_issue || expiredCoverage(row)) {
+    const synced = await reconcileSubscriptionEvent(env, sub.id);
+    if (synced.retry || !(await getSubRow(env,userId))?.cancel_at_period_end) return unavailableBilling();
+  } else if (!await saveSchedule(env, order.id, null, false)) return unavailableBilling();
+  return jsonResponse({ action: 'scheduled', state: await buildPlanState(env, userId) });
+}
+
+// Undo a scheduled period-end change (ours, or a cancellation made in the Stripe Portal).
+async function handlePlanChangeUndo(request: Request, env: Env): Promise<Response> {
+  const auth = await getUserIdFromAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const { userId } = auth;
+  if (!billingCapabilities(env).planChanges) return jsonError('Plan changes are not enabled yet.', 503);
+  const live = await loadLiveSubscription(env, userId, true);
+  if (live instanceof Response) return live;
+  const { row, sub } = live;
+  const open = await getOpenOrder(env, sub.id);
+  if (open === undefined) return jsonError('Billing is not ready for plan changes yet.', 503);
+  const scheduleId = subScheduleId(sub);
+
+  if (scheduleId) {
+    // Only release a schedule this app created; one made by hand in the Dashboard is not ours to drop.
+    if (!(open?.status === 'scheduled' && open.schedule_id === scheduleId)) {
+      return jsonError('This scheduled change is managed by support. Please contact support@decodebook.app.', 409);
+    }
+    const path = '/subscription_schedules/' + encodeURIComponent(scheduleId);
+    const got = await stripeRequest(env, 'GET', path);
+    if (!got.ok) return unavailableBilling();
+    if (!isOwnedDowngrade(got.data,scheduleId,open,sub,env))
+      return jsonError('This schedule was modified. Contact support@decodebook.app before undoing it.',409);
+    const rel = await stripeRequest(env, 'POST', path + '/release', { preserve_cancel_date:'true' }, 'undo-downgrade-' + open.id);
+    if (!rel.ok || rel.data?.status !== 'released' || stripeId(rel.data.released_subscription) !== sub.id) {
+      const after = await stripeRequest(env,'GET','/subscriptions/' + encodeURIComponent(sub.id));
+      if (!after.ok || after.data?.id !== sub.id || stripeId(after.data?.customer) !== row.stripe_customer_id ||
+          subScheduleId(after.data) || subPeriod(after.data).start !== subPeriod(sub).start ||
+          stripeId(after.data?.items?.data?.[0]?.price) !== env.STRIPE_PRO_PRICE_ID)
+        return jsonError('Could not verify the scheduled change. Please try again.', 502);
+    }
+    if (!await saveSchedule(env, open.id, scheduleId, true)) return unavailableBilling();
+  } else if (sub.cancel_at_period_end === true) {
+    const upd = await stripeRequest(env, 'POST', `/subscriptions/${encodeURIComponent(sub.id)}`, { 'cancel_at_period_end': 'false' });
+    if (!upd.ok || upd.data?.id !== sub.id || stripeId(upd.data?.customer) !== row.stripe_customer_id ||
+        upd.data?.cancel_at_period_end !== false || upd.data?.cancel_at) {
+      const actual = await stripeRequest(env, 'GET', '/subscriptions/' + encodeURIComponent(sub.id));
+      if (!actual.ok || actual.data?.id !== sub.id || stripeId(actual.data?.customer) !== row.stripe_customer_id ||
+          actual.data?.cancel_at_period_end !== false || actual.data?.cancel_at)
+        return jsonError('Could not confirm renewal. Please try again.', 502);
+    }
+    if (!row.billing_issue && row.status !== 'past_due' && !expiredCoverage(row) && open?.kind === 'cancel' && open.status === 'scheduled') {
+      if (!await saveSchedule(env, open.id, null, true)) return unavailableBilling();
+    } else {
+      const synced = await reconcileSubscriptionEvent(env, sub.id);
+      if (synced.retry || (await getSubRow(env,userId))?.cancel_at_period_end !== false) return unavailableBilling();
+    }
+  } else if (open?.status === 'scheduled') {
+    await transitionOrder(env, open.id, ['scheduled'], { status: 'canceled', last_error: 'no pending change on Stripe' });
+  }
+  return jsonResponse({ ok: true, state: await buildPlanState(env, userId) });
+}
+
+// Return-from-Checkout (and polling): bring one of the caller's orders up to date with Stripe.
+// Read-mostly — it only ever finishes work that a verified payment already authorised.
+async function handlePlanChangeReconcile(request: Request, env: Env): Promise<Response> {
+  const auth = await getUserIdFromAuth(request, env);
+  if (auth instanceof Response) return auth;
+  if (!env.STRIPE_SECRET_KEY || !env.SUPABASE_SERVICE_ROLE_KEY) return jsonError('Billing not configured', 503);
+  const body = await request.json().catch(() => ({})) as { orderId?: string };
+  let order = await getOrder(env, body.orderId || '');
+  if (!order || order.user_id !== auth.userId) return jsonError('Order not found', 404);
+
+  if (order.kind === 'upgrade_pro') {
+    if (order.status === 'pending' && order.checkout_session_id) {
+      const sess = await stripeRequest(env, 'GET', `/checkout/sessions/${encodeURIComponent(order.checkout_session_id)}`);
+      if (sess.ok && (sess.data.status === 'complete' || sess.data.status === 'expired')) {
+        await fulfillUpgradeSession(env, sess.data, 'reconcile');
+      }
+    } else if (order.status === 'paid') {
+      await applyPaidUpgrade(env, order);
+    } else if (order.status === 'refund_required') {
+      await checkUpgradeRefund(env,order);
+    }
+    order = await getOrder(env, order.id) || order;
+  }
+  return jsonResponse({ order: publicOrder(order), state: await buildPlanState(env, auth.userId) });
+}
+
+// Validate the original payment even if its refund webhook has not reached us yet.
+async function confirmedPayment(env: Env, session: any): Promise<'paid' | 'review' | 'retry'> {
+  const intent = stripeId(session.payment_intent);
+  if (!intent) return 'review';
+  const res = await stripeRequest(env, 'GET', `/payment_intents/${encodeURIComponent(intent)}?expand[]=latest_charge`);
+  if (!res.ok) return stripeTransient(res) ? 'retry' : 'review';
+  const payment = res.data;
+  const charge = payment?.latest_charge;
+  const sameAmount = payment?.amount_received === session.amount_total && payment?.currency === session.currency;
+  const presented = session.presentment_details;
+  const localAmount = presented && payment.amount_received === presented.presentment_amount && payment.currency === presented.presentment_currency;
+  if (payment.id !== intent || payment.status !== 'succeeded' || (!sameAmount && !localAmount)
+      || (session.customer && stripeId(payment.customer) !== stripeId(session.customer))
+      || !charge?.id || stripeId(charge.payment_intent) !== intent || charge.paid !== true
+      || charge.refunded !== false || charge.amount_refunded !== 0 || charge.disputed === true) return 'review';
+  return 'paid';
+}
+
+async function fulfillPackSession(env: Env, session: any, scope: EventScope): Promise<BillingOutcome> {
+  if (session.payment_status !== 'paid') return {};
+  const userId = session.metadata?.user_id;
+  const tier = session.metadata?.pack_tier;
+  const pack = (tier === 'plus' || tier === 'pro') && CREDIT_PACKS[tier as 'plus'|'pro'].find(p => p.type === session.metadata.pack_type);
+  if (!UUID_RE.test(userId) || !pack || String(pack.credits) !== session.metadata.credits ||
+      session.currency !== 'usd' || session.amount_subtotal !== pack.priceCents ||
+      session.amount_total !== pack.priceCents + (session.total_details?.amount_tax || 0) ||
+      (session.total_details?.amount_discount || 0) !== 0) return { review: 'pack_order_mismatch' };
+  const evidence = await confirmedPayment(env, session);
+  if (evidence !== 'paid') return evidence === 'retry' ? { retry: 'pack_payment_read' } : { review: 'pack_payment_check' };
+  const result = await billingRpc<string>(env, 'billing_fulfill_pack', {
+    ...scope, p_user_id: userId, p_session_id: session.id, p_payment_intent: stripeId(session.payment_intent),
+    p_pack_type: pack.type, p_credits: pack.credits, p_amount_cents: session.amount_total, p_customer:stripeId(session.customer),
+  });
+  if (['duplicate', 'granted', 'already_refunded'].includes(result)) return {};
+  return { review: 'pack_' + result };
 }
 
 async function handleStripePortal(request: Request, env: Env): Promise<Response> {
@@ -1309,6 +2512,7 @@ async function handleStripePortal(request: Request, env: Env): Promise<Response>
   const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${auth.userId}&select=stripe_customer_id&limit=1`, {
     method: 'GET', headers: { 'Prefer': '' },
   });
+  if (!subRes.ok) return unavailableBilling();
   const subs = await subRes.json() as any[];
   if (!subs?.length || !subs[0].stripe_customer_id) return jsonError('No subscription found', 404);
 
@@ -1320,16 +2524,19 @@ async function handleStripePortal(request: Request, env: Env): Promise<Response>
     },
     body: new URLSearchParams({
       'customer': subs[0].stripe_customer_id,
-      'return_url': new URL(request.url).origin,
+      // The return only reopens the account. The signed subscription events
+      // determine whether a cancellation or a payment actually succeeded.
+      'return_url': new URL('/?billing=return', request.url).href,
+      // Optional dedicated Portal configuration for "Billing & invoices" (payment method, billing
+      // details, invoices — plan switching / quantity changes turned OFF in the Dashboard). Unset =
+      // the account's default Portal configuration, as before.
+      ...(env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID ? { 'configuration': env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID } : {}),
     }).toString(),
   });
   const portal = await portalRes.json() as any;
   if (portal.error) {
-    // The portal needs an existing customer (no email fallback). If it's dead/wrong-mode, clear it so
-    // a fresh upgrade recreates it, and tell the user plainly instead of leaking Stripe's raw error.
     if (isNoSuchCustomer(portal.error)) {
-      await clearStaleStripeCustomer(env, auth.userId, subs[0].stripe_customer_id);
-      return jsonError('Your billing profile is out of date. Please upgrade again to refresh it.', 409);
+      return jsonError('We could not verify your billing profile. Please contact support@decodebook.app.',409);
     }
     return jsonError(portal.error.message, 400);
   }
@@ -1347,18 +2554,18 @@ async function handlePackCheckout(request: Request, env: Env): Promise<Response>
   const pack = resolvePack(priceId, env);
   if (!pack) return jsonError('Unknown credit pack', 400);
 
-  // Newest active PAID subscription (any tier), then require it match the pack's tier.
-  const subRes = await supabaseAdmin(env, `/subscriptions?user_id=eq.${auth.userId}&select=stripe_customer_id,tier,status,created_at&status=in.(active,trialing)&tier=in.(plus,pro)&order=created_at.desc&limit=1`, {
-    method: 'GET', headers: { 'Prefer': '' },
-  });
-  const subs = await subRes.json() as any[];
-  if (!subs?.length) return jsonError('A paid subscription is required to buy credit packs', 403);
-  if (subs[0].tier !== pack.tier) {
+  let row;
+  try { row = await getSubRow(env, auth.userId); } catch { return unavailableBilling(); }
+  if (effectiveTier(row) === 'free' || row?.billing_issue) return jsonError('A paid subscription is required to buy credit packs', 403);
+  if (row.tier !== pack.tier) {
     return jsonError(pack.tier === 'pro'
       ? 'This pack is for Pro subscribers — upgrade to Pro to buy it'
       : 'This pack is for Plus subscribers only', 403);
   }
 
+  try {
+    if ((await getCreditSnapshot(auth.userId, env)).tier !== pack.tier) return unavailableBilling();
+  } catch { return unavailableBilling(); }
   const packType = pack.packType;
   const credits = pack.credits;
 
@@ -1368,42 +2575,33 @@ async function handlePackCheckout(request: Request, env: Env): Promise<Response>
     'cancel_url': new URL(request.url).origin,
     'line_items[0][price]': priceId,
     'line_items[0][quantity]': '1',
+    'metadata[kind]': 'credit_pack',
     'metadata[user_id]': auth.userId,
     'metadata[pack_type]': packType,
+    'metadata[pack_tier]': pack.tier,
     'metadata[credits]': String(credits),
     // A credit pack is a one-time payment → Stripe makes NO invoice by default. Enable it so the
     // buyer gets a proper, downloadable invoice (business/tax friendly), not just a bare charge.
     'invoice_creation[enabled]': 'true',
+    // Credit-pack prices are tax-exclusive: Stripe adds jurisdiction-specific tax to the displayed
+    // pack price and includes the calculation on the invoice.
+    'automatic_tax[enabled]': 'true',
+    'billing_address_collection': 'required',
   };
-  // A pro account created outside Stripe checkout (e.g. a manually/test-granted Pro) has no
-  // stripe_customer_id. Passing it as `customer` sends the literal string "null" → Stripe
-  // "No such customer: 'null'". Only pass a real customer; otherwise seed the email so Stripe
-  // creates/attaches one (the webhook still credits the pack via metadata[user_id] regardless).
-  if (subs[0].stripe_customer_id) {
-    params['customer'] = subs[0].stripe_customer_id;
-  } else if (auth.email) {
-    params['customer_email'] = auth.email;
-  }
+  // A pack can only be fulfilled for a verified customer.
+  if (!row.stripe_customer_id) return jsonError('Please verify your billing profile before buying a credit pack.',409);
+  params.customer = row.stripe_customer_id;
+  params['customer_update[address]'] = 'auto';
   // Guarantee a receipt email for the payment. In LIVE mode a PaymentIntent with receipt_email set
   // sends a receipt regardless of the dashboard "successful payments" toggle (test mode never emails).
   if (auth.email) params['payment_intent_data[receipt_email]'] = auth.email;
 
-  let session = await createCheckoutSession(env, params);
-  if (session.error && isNoSuchCustomer(session.error) && subs[0].stripe_customer_id) {
-    await clearStaleStripeCustomer(env, auth.userId, subs[0].stripe_customer_id);
-    delete params['customer'];
-    if (auth.email) params['customer_email'] = auth.email;
-    session = await createCheckoutSession(env, params);
+  // Never detach a paid subscriber or create a second checkout on an inconclusive reply.
+  const result = await stripeRequest(env,'POST','/checkout/sessions',params);
+  const session = result.data;
+  if (!result.ok || session?.status !== 'open' || !session.url || stripeId(session.customer) !== row.stripe_customer_id) {
+    return jsonError('Your pack checkout could not be confirmed. Check Billing & invoices before trying again.',503);
   }
-  // Fail-safe: the invoice/receipt params are a nice-to-have, never worth blocking a sale. If Stripe
-  // rejects the session for ANY reason while they're set, strip them and retry so checkout still works.
-  if (session.error && (params['invoice_creation[enabled]'] || params['payment_intent_data[receipt_email]'])) {
-    console.warn('[pack-checkout] retrying without invoice/receipt params:', session.error.message);
-    delete params['invoice_creation[enabled]'];
-    delete params['payment_intent_data[receipt_email]'];
-    session = await createCheckoutSession(env, params);
-  }
-  if (session.error) return jsonError(session.error.message, 400);
   return jsonResponse({ url: session.url });
 }
 
@@ -1459,6 +2657,16 @@ async function handleDeleteAccount(request: Request, env: Env): Promise<Response
     }
   } catch (e) { console.error('[account/delete] storage cleanup error', e); }
 
+  // 2b) Explicitly remove the profile avatar: it lives in its own bucket (sql/044) at the one known
+  //     path {uid}/avatar, which the book-media sweep above never sees. Same best-effort contract.
+  try {
+    const avRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/profile-avatars`, {
+      method: 'DELETE', headers: { ...svc, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefixes: [`${uid}/avatar`] }),
+    });
+    if (!avRes.ok) console.error('[account/delete] avatar remove failed', avRes.status, await avRes.text().catch(() => ''));
+  } catch (e) { console.error('[account/delete] avatar remove error', e); }
+
   // 3) Delete the auth user — cascades the remaining user tables.
   const res = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users/${uid}`, { method: 'DELETE', headers: svc });
   if (!res.ok && res.status !== 404) {
@@ -1467,6 +2675,100 @@ async function handleDeleteAccount(request: Request, env: Env): Promise<Response
     return jsonError('Failed to delete account. Please contact support@decodebook.app.', 500);
   }
   return jsonResponse({ deleted: true });
+}
+
+// Only our completed, paid, two-phase downgrade may be released. Never release
+// unknown schedules, phases planned for the future, or schedules edited by support.
+async function releaseAppliedSchedule(env: Env, row: any, sub: any): Promise<'done' | 'external' | 'retry'> {
+  const id = subScheduleId(sub);
+  if (!id) return 'done';
+  const period = subPeriod(sub);
+  const item = sub.items?.data?.[0];
+  if (sub.status !== 'active' || item?.price?.id !== env.STRIPE_PLUS_PRICE_ID || sub.items?.data?.length !== 1
+      || !row.paid_invoice_id || row.tier !== 'plus' || row.status !== 'active' || row.billing_issue
+      || unixFromIso(row.paid_through) !== period.end || unixFromIso(row.current_period_start) !== period.start) return 'external';
+  const orders = await listOrders(env, 'stripe_subscription_id=eq.' + encodeURIComponent(sub.id)
+    + '&schedule_id=eq.' + encodeURIComponent(id) + '&kind=eq.downgrade_plus&status=eq.applied&select=*');
+  if (!orders) return 'retry';
+  const order = orders[0];
+  if (orders.length !== 1 || order.user_id !== row.user_id || (order.period_end && unixFromIso(order.period_end) !== period.start)) return 'external';
+  const path = '/subscription_schedules/' + encodeURIComponent(id);
+  const result = await stripeRequest(env, 'GET', path);
+  if (!result.ok) return stripeTransient(result) ? 'retry' : 'external';
+  const schedule = result.data;
+  const phases = schedule?.phases || [];
+  const last = phases[phases.length - 1];
+  if (schedule?.id !== id || schedule.metadata?.plan_change_order !== order.id || schedule.end_behavior !== 'release'
+    || stripeId(schedule.customer) !== row.stripe_customer_id || stripeId(schedule.subscription) !== sub.id
+    || schedule.status !== 'active' || phases.length > 2 || schedule.current_phase?.start_date !== period.start
+    || schedule.current_phase?.end_date !== period.end || last?.start_date !== period.start || last?.end_date !== period.end
+    || last?.items?.length !== 1 || (last.items[0].quantity ?? 1) !== 1 || stripeId(last.items[0].price) !== env.STRIPE_PLUS_PRICE_ID)
+    return 'external';
+  const release = await stripeRequest(env, 'POST', path + '/release', { preserve_cancel_date: 'true' }, 'release-applied-' + order.id);
+  if (!release.ok || release.data?.status !== 'released' || stripeId(release.data.released_subscription) !== sub.id) {
+    await transitionOrder(env, order.id, ['applied'], { release_status: 'retry', last_error: 'Schedule release unverified' });
+    return 'retry';
+  }
+  const readback = await stripeRequest(env, 'GET', '/subscriptions/' + encodeURIComponent(sub.id));
+  const after = readback.data;
+  if (!readback.ok || after?.id !== sub.id || stripeId(after.customer) !== row.stripe_customer_id || subScheduleId(after)
+    || after.items?.data?.[0]?.price?.id !== item.price.id || subPeriod(after).start !== period.start
+    || subPeriod(after).end !== period.end || after.cancel_at_period_end !== sub.cancel_at_period_end
+    || (after.cancel_at || null) !== (sub.cancel_at || null) || after.automatic_tax?.enabled !== sub.automatic_tax?.enabled)
+    return 'retry';
+  const saved = await transitionOrder(env, order.id, ['applied'], { release_status: 'released', released_at: new Date().toISOString(), last_error: null });
+  return saved ? 'done' : 'retry';
+}
+
+async function reconcileSubscriptionEvent(env: Env, id: string, deletion = false, snapshot?: any): Promise<BillingOutcome> {
+  if (!id) return { review: 'unknown_subscription' };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${encodeURIComponent(id)}&select=${SUB_ROW_COLS}`, {
+      method: 'GET', headers: { Prefer: '' },
+    });
+    if (!before.ok) return { retry: 'subscription_read' };
+    const rows = await before.json() as any[];
+    if (!Array.isArray(rows)) return { retry: 'invalid_subscription' };
+    if (!rows.length) return {}; // Only verified Checkout can bind a new subscription.
+    if (rows.length !== 1) return { review: 'ambiguous_subscription' };
+    const row = rows[0];
+    let sub = snapshot;
+    if (!deletion) {
+      const latest = await stripeRequest(env, 'GET', `/subscriptions/${encodeURIComponent(id)}?expand[]=latest_invoice`);
+      if (!latest.ok || latest.data?.id !== id || !latest.data.status) return { retry: 'stripe_subscription_read' };
+      sub = latest.data;
+    }
+    if (deletion && sub?.status !== 'canceled') return { review: 'unexpected_deletion' };
+    const customer = stripeId(sub.customer);
+    if (!customer || row.stripe_customer_id !== customer) return { review: 'subscription_customer_mismatch' };
+    const data = await subscriptionEvidence(env, sub);
+    const applied = await billingRpc<string>(env, 'billing_sync_subscription', {
+      p_user: row.user_id, p_subscription: id, p_customer: customer, p_version: row.billing_version, p_data: data,
+    });
+    if (applied === 'refresh') continue;
+    if (applied === 'awaiting_upgrade') {
+      const order = await getOrder(env, data.upgrade_id);
+      if (!order || order.user_id !== row.user_id || order.stripe_subscription_id !== id) return { retry:'upgrade_read' };
+      if (order.status === 'applied') continue;
+      if (order.status !== 'paid') return { review:'upgrade_state' };
+      const outcome = await applyPaidUpgrade(env,order);
+      if (outcome === 'applied') continue;
+      return outcome === 'retry' ? { retry:'upgrade_payment' } : { review:'upgrade_payment' };
+    }
+    if (applied === 'awaiting_reversal') return { retry:'awaiting_reversal' };
+    if (applied === 'stale' || applied === 'ended' || applied === 'awaiting_payment') return {};
+    if (applied !== 'applied') return { review: applied };
+    if (data.tier === 'plus' && subScheduleId(sub)) {
+      const updated = await getSubRow(env, row.user_id);
+      if (!updated || updated.stripe_subscription_id !== id) return { review: 'subscription_replaced' };
+      const release = await releaseAppliedSchedule(env, updated, sub);
+      if (release === 'retry') return { retry: 'schedule_release' };
+      if (release === 'external') return { review: 'schedule_owner' };
+      continue; // Project the remote read-back after release.
+    }
+    return {};
+  }
+  return { retry: 'concurrent_subscription_update' };
 }
 
 async function handleStripeWebhook(request: Request, env: Env): Promise<Response> {
@@ -1478,304 +2780,318 @@ async function handleStripeWebhook(request: Request, env: Env): Promise<Response
   const valid = await verifyStripeSignature(body, signature, env.STRIPE_WEBHOOK_SECRET);
   if (!valid) return jsonError('Invalid signature', 400);
 
-  const event = JSON.parse(body);
-  console.log('[webhook] received', event.type);
+  let event;
+  try { event = JSON.parse(body); } catch { return jsonError('Invalid event', 400); }
+  return receiveBillingEvent(env, event);
+}
 
+// PostgREST RPCs in billing paths must return a verified result. A missing body,
+// a busy lease or a failed write never counts as successful fulfillment.
+async function billingRpc<T>(env: Env, name: string, args: Record<string, unknown>, signal?:AbortSignal): Promise<T> {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Missing billing configuration');
+  const res = await supabaseAdmin(env, '/rpc/' + name, {
+    method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(args), signal,
+  });
+  if (!res.ok) throw new Error(name + ' failed: ' + res.status);
+  const result = await res.json() as T;
+  if (result == null) throw new Error(name + ' missing result');
+  return result;
+}
+
+type BillingOutcome = { review?: string; retry?: string; unchanged?: boolean };
+
+function refundExtent(charge: any): 'full' | 'partial' | 'unknown' {
+  if (!Number.isSafeInteger(charge?.amount) || charge.amount <= 0 || !Number.isSafeInteger(charge.amount_refunded)) return 'unknown';
+  if (charge.refunded === true && charge.amount_refunded === charge.amount) return 'full';
+  if (charge.amount_refunded > 0 && charge.amount_refunded < charge.amount) return 'partial';
+  return 'unknown';
+}
+
+async function receiveBillingEvent(env: Env, event: any): Promise<Response> {
+  const obj = event?.data?.object;
+  if (!event?.id || !event.type || !obj?.id || typeof event.livemode !== 'boolean') return jsonError('Invalid event', 400);
+  const mode = /^(?:sk|rk)_(live|test)_/.exec(env.STRIPE_SECRET_KEY)?.[1];
+  if (mode && event.livemode !== (mode === 'live')) return jsonError('Event mode mismatch', 400);
+  // The application uses one direct Stripe account per Supabase project. Never handle a
+  // connected account event with platform credentials.
+  if (event.account && event.account !== env.STRIPE_ACCOUNT_ID) return jsonError('Unexpected Stripe account', 400);
+  const scope = { p_scope: env.STRIPE_ACCOUNT_ID || 'direct', p_live: event.livemode };
+  const key = { ...scope, p_event: event.id };
+  const claim = {
+    ...key, p_type: event.type, p_object: obj.id, p_intent: stripeId(obj.payment_intent),
+    p_reversal: event.type === 'charge.refunded' ? refundExtent(obj)
+      : event.type.startsWith('charge.dispute.') ? 'dispute' : null,
+  };
+  let token = '';
+  try {
+    for (const wait of [0, 60, 160, 320]) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      token = await billingRpc<string>(env, 'billing_claim_event', claim);
+      if (token === 'done') return jsonResponse({ received: true });
+      if (token !== 'busy') break;
+    }
+    if (!UUID_RE.test(token)) return jsonError('Billing event in progress', 503);
+    const result = await processBillingEvent(env, event, scope);
+    const recorded = await billingRpc<boolean>(env, 'billing_finish_event', {
+      ...key, p_token: token, p_state: result.retry ? 'retry' : result.review ? 'review' : 'processed',
+      p_code: result.retry || result.review || 'ok',
+    });
+    if (!recorded || result.retry) return jsonError('Billing event pending', 500);
+    return jsonResponse({ received: true });
+  } catch (error) {
+    console.error('[billing] retry', event.id, error instanceof Error ? error.message.slice(0, 100) : 'unavailable');
+    if (UUID_RE.test(token)) {
+      await billingRpc(env, 'billing_finish_event', { ...key, p_token: token, p_state: 'retry', p_code: 'dependency_error' }).catch(() => {});
+    }
+    return jsonError('Billing event pending', 500);
+  }
+}
+
+async function processBillingEvent(env: Env, event: any, scope: EventScope): Promise<BillingOutcome> {
   switch (event.type) {
-    case 'checkout.session.completed': {
+    case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded': {
       const session = event.data.object;
-      const userId = session.metadata?.user_id;
-      const customerId = session.customer;
-      const subscriptionId = session.subscription;
-
-      if (session.mode === 'payment' && userId && session.metadata?.pack_type) {
-        const credits = parseInt(session.metadata.credits, 10) || 0;
-        const packType = session.metadata.pack_type;
-        if (credits > 0) {
-          // Idempotent: insert the purchase FIRST (stripe_session_id is UNIQUE). Only grant credits
-          // when this insert actually created a row — so a replayed/redelivered webhook (same session)
-          // gets a 409 and skips the grant, instead of double-crediting.
-          const purRes = await supabaseAdmin(env, '/credit_pack_purchases', {
-            method: 'POST',
-            body: JSON.stringify({
-              user_id: userId,
-              stripe_session_id: session.id,
-              pack_type: packType,
-              credits,
-              amount_cents: session.amount_total || 0,
-            }),
-          });
-          if (purRes.ok) {
-            await supabaseAdmin(env, '/rpc/add_pack_credits', {
-              method: 'POST',
-              body: JSON.stringify({ p_user_id: userId, p_credits: credits }),
-            });
-          }
-        }
+      // Fixed Plus → Pro top-up: verify the payment, then switch the subscription (see fulfillUpgradeSession).
+      if (session.mode === 'payment' && session.metadata?.kind === 'plan_upgrade') {
+        const r = await fulfillUpgradeSession(env, session, event.type === 'checkout.session.completed' ? 'completed' : 'async_payment_succeeded');
+        if (r === 'retry') return { retry: 'upgrade_fulfillment' };
+        if (r === 'review') return { review: 'upgrade_payment' };
         break;
       }
 
-      if (!userId || !subscriptionId) break;
-
-      const subRes = await fetch(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
-        headers: { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' },
-      });
-      const sub = await subRes.json() as any;
-      const item = sub.items?.data?.[0];
-      const priceId = item?.price?.id;
-      const tier = mapPriceToTier(priceId, env);
-      const periodStart = sub.current_period_start || item?.current_period_start || sub.start_date;
-      const periodEnd = sub.current_period_end || item?.current_period_end;
-
-      // Free→Pro carry-over: when a FREE user upgrades, move their UNUSED free credits into the
-      // PERMANENT bonus balance so upgrading never forfeits them (Pro's 1000 then stacks on top).
-      // Done atomically in SQL (claim-once flag + grant + consume) so it fires at most ONCE per user
-      // ever and can't half-finish or re-accumulate across upgrade/cancel cycles. See sql/038.
-      if (tier !== 'free') {
-        const coRes = await supabaseAdmin(env, '/rpc/carry_over_free_credits', {
-          method: 'POST', headers: { 'Prefer': 'return=representation' },
-          body: JSON.stringify({ p_user_id: userId }),
-        }).catch(() => null);
-        if (coRes && coRes.ok) {
-          const carried = await coRes.json().catch(() => 0);
-          if (carried) console.log('[carryover] carried', carried, 'free credits for', userId);
-        } else if (coRes) {
-          console.error('[carryover] carry_over_free_credits FAILED', coRes.status, await coRes.text().catch(() => ''), 'user=' + userId);
-        }
+      if (session.mode === 'payment' && session.metadata?.pack_type) {
+        return fulfillPackSession(env, session, scope);
       }
+      if (session.mode === 'subscription') return activateCheckout(env,session);
+      break;
+    }
 
-      // One row per user (sql/038 UNIQUE(user_id)) — merge onto it so a re-subscribe updates the same
-      // row and keeps its pack credits, instead of inserting a new row that orphans them.
-      await supabaseAdmin(env, '/subscriptions?on_conflict=user_id', {
-        method: 'POST',
-        headers: { 'Prefer': 'resolution=merge-duplicates' },
-        body: JSON.stringify({
-          user_id: userId,
-          stripe_customer_id: customerId,
-          stripe_subscription_id: subscriptionId,
-          stripe_price_id: priceId,
-          tier,
-          status: sub.status,
-          current_period_start: periodStart ? new Date(periodStart * 1000).toISOString() : new Date().toISOString(),
-          current_period_end: periodEnd ? new Date(periodEnd * 1000).toISOString() : null,
-          cancel_at_period_end: sub.cancel_at_period_end || false,
-          updated_at: new Date().toISOString(),
-        }),
-      });
-
-      // Pro START note (delta-0 'subscription' ledger row) so the client derives a "Welcome to Pro"
-      // billing notification — the cancel/ended counterparts are written in subscription.updated/deleted.
-      if (tier !== 'free') {
-        await addCreditNote(env, userId, `Welcome to ${tier === 'pro' ? 'Pro' : 'Plus'} — your plan is active`).catch(() => {});
+    case 'checkout.session.async_payment_failed':
+    case 'checkout.session.expired': {
+      // Nothing was granted for an unpaid session; just close the upgrade order so the user can retry.
+      const session = event.data.object;
+      if (session.mode === 'subscription' && session.metadata?.checkout_attempt) {
+        if (session.payment_status === 'paid') return activateCheckout(env,session);
+        const ok = await saveCheckout(env,session.metadata.user_id,session.metadata.checkout_attempt,session.id,
+          event.type === 'checkout.session.expired' ? 'expired' : 'failed');
+        if (!ok) return { retry: 'checkout_close' };
+        break;
       }
-
-      // Referral reward is handled by a DB trigger on engagement (sql/019), not here.
+      if (session.mode === 'payment' && session.metadata?.kind === 'plan_upgrade') {
+        const src = event.type === 'checkout.session.expired' ? 'expired' : 'async_payment_failed';
+        if (await fulfillUpgradeSession(env, session, src) === 'retry') return { retry: 'order_update_pending' };
+      }
       break;
     }
 
     case 'customer.subscription.updated':
-    case 'customer.subscription.deleted': {
-      const sub = event.data.object;
-      const subItem = sub.items?.data?.[0];
-      const priceId = subItem?.price?.id;
-      const tier = event.type === 'customer.subscription.deleted' ? 'free' : mapPriceToTier(priceId, env);
-      const status = event.type === 'customer.subscription.deleted' ? 'canceled' : sub.status;
-      const pStart = sub.current_period_start || subItem?.current_period_start || sub.start_date;
-      const pEnd = sub.current_period_end || subItem?.current_period_end;
+    case 'customer.subscription.deleted':
+      return reconcileSubscriptionEvent(env, event.data.object.id, event.type === 'customer.subscription.deleted', event.data.object);
 
-      // Old tier (pre-PATCH) so we can detect an in-place plan change (Plus↔Pro via /api/stripe/switch,
-      // which arrives as subscription.updated, not .created) and post a "Welcome" note to the inbox.
-      const priorRow = await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${sub.id}&select=tier`, {
-        method: 'GET', headers: { 'Prefer': '' },
-      }).then(r => (r.ok ? r.json() : [])).catch(() => []) as any[];
-      const oldTier = Array.isArray(priorRow) ? priorRow[0]?.tier : undefined;
-
-      const patched = await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${sub.id}&select=user_id`, {
-        method: 'PATCH',
-        headers: { 'Prefer': 'return=representation' },
-        body: JSON.stringify({
-          tier, status, stripe_price_id: priceId,
-          current_period_start: pStart ? new Date(pStart * 1000).toISOString() : new Date().toISOString(),
-          current_period_end: pEnd ? new Date(pEnd * 1000).toISOString() : null,
-          cancel_at_period_end: sub.cancel_at_period_end || false,
-          updated_at: new Date().toISOString(),
-        }),
-      }).then(r => (r.ok ? r.json() : [])).catch(() => []) as any[];
-      const subUserId = Array.isArray(patched) ? patched[0]?.user_id : undefined;
-
-      // Record the lifecycle change as a Credit-History note (delta 0 — monthly credits are computed,
-      // not a stored balance, so there's nothing to debit; the note just documents what happened).
-      if (subUserId) {
-        if (event.type === 'customer.subscription.deleted') {
-          await addCreditNote(env, subUserId, 'Subscription ended — reverted to Free');
-        } else {
-          const prev = (event.data as any).previous_attributes || {};
-          const tierLabel = tier === 'pro' ? 'Pro' : 'Plus';
-          // In-place plan change (Plus↔Pro) → same "Welcome" note as a new subscription, so the inbox
-          // reflects the switch. Only when the tier actually changed (not a renewal / card update).
-          if (tier !== 'free' && oldTier && oldTier !== tier) {
-            await addCreditNote(env, subUserId, `Switched to ${tierLabel} — plan updated`);
-          }
-          if (prev.cancel_at_period_end !== undefined && sub.cancel_at_period_end === true) {
-            const until = pEnd ? new Date(pEnd * 1000).toISOString().slice(0, 10) : 'the period end';
-            await addCreditNote(env, subUserId, `${tierLabel} set to cancel — active until ${until}`);
-          } else if (prev.cancel_at_period_end === true && sub.cancel_at_period_end === false) {
-            await addCreditNote(env, subUserId, `${tierLabel} cancellation reverted — subscription continues`);
-          }
-        }
-      }
-      break;
-    }
-
-    case 'invoice.payment_failed': {
-      // Stripe 2025+/dahlia removed invoice.subscription → read the new locations too.
-      const inv: any = event.data.object;
-      const subscriptionId = inv.subscription ?? inv.parent?.subscription_details?.subscription
-        ?? inv.lines?.data?.[0]?.subscription ?? inv.lines?.data?.[0]?.parent?.subscription_item_details?.subscription;
-      if (subscriptionId) {
-        await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${subscriptionId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: 'past_due', updated_at: new Date().toISOString() }),
-        });
-      }
-      break;
-    }
-
+    case 'invoice.paid':
+    case 'invoice.payment_failed':
     case 'invoice.payment_succeeded': {
-      // Stripe 2025+/dahlia removed invoice.subscription → read the new locations too.
-      const inv: any = event.data.object;
-      const subscriptionId = inv.subscription ?? inv.parent?.subscription_details?.subscription
-        ?? inv.lines?.data?.[0]?.subscription ?? inv.lines?.data?.[0]?.parent?.subscription_item_details?.subscription;
-      if (subscriptionId) {
-        const subRes = await fetch(`https://api.stripe.com/v1/subscriptions/${subscriptionId}`, {
-          headers: { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' },
-        });
-        const sub = await subRes.json() as any;
-        const invItem = sub.items?.data?.[0];
-        const invStart = sub.current_period_start || invItem?.current_period_start || sub.start_date;
-        const invEnd = sub.current_period_end || invItem?.current_period_end;
-        await supabaseAdmin(env, `/subscriptions?stripe_subscription_id=eq.${subscriptionId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            status: 'active',
-            current_period_start: invStart ? new Date(invStart * 1000).toISOString() : new Date().toISOString(),
-            current_period_end: invEnd ? new Date(invEnd * 1000).toISOString() : null,
-            updated_at: new Date().toISOString(),
-          }),
-        });
-      }
-      break;
+      const subscription = invoiceSubscriptionId(event.data.object);
+      return subscription ? reconcileSubscriptionEvent(env, subscription) : {};
     }
 
-    case 'charge.refunded': {
-      // A charge was (fully or partially) refunded. Subscription charge → revoke Pro; one-time
-      // (pack) charge → debit the pack credits. Both record a Credit-History line. See handleRefund.
-      await handleRefund(env, event.data.object, false);
-      break;
-    }
-
-    case 'charge.dispute.created': {
-      // A dispute/chargeback pulls the funds back like a refund. The event object is the DISPUTE,
-      // so fetch its underlying charge and run the same revoke/debit path (tagged "disputed").
-      const dispute: any = event.data.object;
-      if (dispute.charge && env.STRIPE_SECRET_KEY) {
-        const chRes = await fetch(`https://api.stripe.com/v1/charges/${dispute.charge}`, {
-          headers: { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' },
-        }).catch(() => null);
-        if (chRes && chRes.ok) await handleRefund(env, await chRes.json(), true);
-      }
-      break;
-    }
+    case 'refund.created':
+    case 'refund.updated':
+    case 'refund.failed':
+    case 'charge.refund.updated':
+      return handleRefundChange(env, scope, event.data.object);
+    case 'charge.refunded':
+      return handleRefund(env, scope, event.data.object);
+    case 'charge.dispute.created':
+    case 'charge.dispute.updated':
+    case 'charge.dispute.closed':
+      return handleDispute(env, scope, event.data.object);
   }
-
-  return jsonResponse({ received: true });
+  return {};
 }
 
-// Write a delta-0 Credit-History note (cancel / downgrade / refund). Best-effort: a cancel/refund
-// must not fail because the note couldn't be written, and the RPC may predate a given deploy.
-async function addCreditNote(env: Env, userId: string, reason: string, type: string = 'subscription'): Promise<void> {
-  if (!userId) return;
-  await supabaseAdmin(env, '/rpc/add_credit_note', {
-    method: 'POST',
-    body: JSON.stringify({ p_user_id: userId, p_reason: reason, p_type: type }),
-  }).catch(() => {});
+// Financial evidence and entitlement outcomes are separate. A refund or a new
+// dispute never sends a cancellation request for the current subscription.
+interface ReversalState {
+  source: 'unknown' | 'subscription' | 'credit_pack' | 'plan_upgrade';
+  entitlement: string;
+  closed: boolean;
+  conflict?: boolean;
+  stale?: boolean;
+}
+async function trackReversal(env: Env, scope: EventScope, kind: 'refund' | 'dispute', reference: string,
+  proof: ReversalProof): Promise<ReversalState> {
+  const record = await billingRpc<ReversalState>(env, 'billing_track_reversal', {
+    ...scope, p_kind: kind, p_reference: reference, p_info: proof,
+  });
+  if (!record.conflict && !record.source) throw new Error('Invalid reversal response');
+  return record;
 }
 
-// Handle a refunded (or disputed) charge. Stripe refunds return money but DON'T cancel a subscription
-// or remove credits on their own — the worker must. We distinguish the two cases by trying to match
-// the charge to a tracked one-time PACK purchase (via its checkout session); anything that ISN'T a
-// pack is treated as a SUBSCRIPTION refund. We do NOT rely solely on charge.invoice being present —
-// in some API versions it can be absent on the delivered event, which would misroute a sub refund.
-//   • pack charge (matches a credit_pack_purchases row) → debit the pack's credits, idempotently
-//     (the .refunded flag guards a redelivered webhook) + record "Credit pack refunded −N".
-//   • otherwise (subscription, incl. renewals) → cancel the Stripe sub + flip our row to Free +
-//     record "Pro subscription refunded". Monthly credits are computed, so there's no balance to debit.
-async function handleRefund(env: Env, charge: any, isDispute: boolean): Promise<void> {
-  if (!charge) return;
-  const verb = isDispute ? 'disputed' : 'refunded';
-  const stripeAuth = { 'Authorization': `Basic ${btoa(env.STRIPE_SECRET_KEY + ':')}`, 'Stripe-Version': '2026-04-22.dahlia' };
-  console.log('[refund]', verb, 'charge=', charge.id, 'invoice=', charge.invoice ?? null, 'pi=', charge.payment_intent ?? null, 'customer=', charge.customer ?? null);
-
-  // ── PACK path — only one-time payments (no invoice). Match the charge's checkout session to a
-  //    tracked pack purchase; if found, debit and we're done. ──
-  if (!charge.invoice && charge.payment_intent && env.STRIPE_SECRET_KEY) {
-    const sRes = await fetch(`https://api.stripe.com/v1/checkout/sessions?payment_intent=${charge.payment_intent}&limit=1`, { headers: stripeAuth }).catch(() => null);
-    const sessionId = sRes && sRes.ok ? ((await sRes.json().catch(() => null) as any)?.data?.[0]?.id) : null;
-    if (sessionId) {
-      // Mark refunded false→true atomically; a 0-row result = already handled (idempotent) or not a pack.
-      const marked = await supabaseAdmin(env, `/credit_pack_purchases?stripe_session_id=eq.${sessionId}&refunded=is.false&select=user_id,credits`, {
-        method: 'PATCH',
-        headers: { 'Prefer': 'return=representation' },
-        body: JSON.stringify({ refunded: true, refunded_at: new Date().toISOString() }),
-      }).then(r => (r.ok ? r.json() : [])).catch(() => []) as any[];
-      const pur = Array.isArray(marked) ? marked[0] : null;
-      if (pur?.user_id && pur.credits > 0) {
-        await supabaseAdmin(env, '/rpc/refund_pack_credits', {
-          method: 'POST',
-          body: JSON.stringify({ p_user_id: pur.user_id, p_credits: pur.credits }),
-        }).catch(() => {});
-        console.log('[refund] pack refund recorded', pur.user_id, 'credits=', pur.credits);
-        return;
-      }
+async function handleRefundChange(env: Env, scope: EventScope, snapshot: any): Promise<BillingOutcome> {
+  const orderId = snapshot.metadata?.plan_change_order;
+  if (orderId && UUID_RE.test(orderId)) {
+    const order = await getOrder(env, orderId);
+    if (order?.kind === 'upgrade_pro' && order.payment_intent_id === stripeId(snapshot.payment_intent)
+        && ['refund_required','refunded'].includes(order.status) && (!order.refund_id || order.refund_id === snapshot.id)) {
+      const result = await checkUpgradeRefund(env, order);
+      return result === 'retry' ? { retry:'refund_read' } : result === 'review' ? { review:'refund_check' } : {};
     }
-    // No matching pack purchase → fall through and treat it as a subscription refund.
-    console.log('[refund] no pack match; treating as subscription refund');
   }
-
-  // ── SUBSCRIPTION path → revoke Pro for the charge's customer. ──
-  const customerId = charge.customer;
-  if (!customerId) { console.warn('[refund] no customer on charge', charge.id); return; }
-  const rows = await supabaseAdmin(env, `/subscriptions?stripe_customer_id=eq.${customerId}&select=user_id,stripe_subscription_id,status&order=created_at.desc&limit=1`, { method: 'GET' })
-    .then(r => (r.ok ? r.json() : [])).catch(() => []) as any[];
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row?.user_id) { console.warn('[refund] no subscription row for customer', customerId); return; }
-
-  // Cancel the live subscription so billing truly stops (its subscription.deleted may also fire and
-  // re-flip us to Free — idempotent). No-op/ignored if it's already canceled.
-  if (row.stripe_subscription_id && row.status !== 'canceled' && env.STRIPE_SECRET_KEY) {
-    await fetch(`https://api.stripe.com/v1/subscriptions/${row.stripe_subscription_id}`, { method: 'DELETE', headers: stripeAuth }).catch(() => {});
+  const chargeId = stripeId(snapshot.charge);
+  const intent = stripeId(snapshot.payment_intent);
+  if (chargeId) {
+    const lookup = await stripeRequest(env, 'GET', '/charges/' + encodeURIComponent(chargeId));
+    if (lookup.ok && lookup.data?.id === chargeId && (!intent || stripeId(lookup.data.payment_intent) === intent)) {
+      return handleRefund(env, scope, lookup.data);
+    }
+    if (stripeTransient(lookup)) return { retry:'refund_charge_lookup' };
   }
-  // Flip our row to Free immediately (don't depend on the cancel webhook arriving).
-  const filter = row.stripe_subscription_id
-    ? `stripe_subscription_id=eq.${row.stripe_subscription_id}`
-    : `user_id=eq.${row.user_id}`;
-  await supabaseAdmin(env, `/subscriptions?${filter}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ tier: 'free', status: 'canceled', cancel_at_period_end: false, updated_at: new Date().toISOString() }),
-  }).catch(() => {});
-  await addCreditNote(env, row.user_id, `Pro subscription ${verb} — access reverted to Free`, 'refund');
-  console.log('[refund] subscription refund recorded for', row.user_id);
+  await trackReversal(env, scope, 'refund', intent || snapshot.id, {
+    charge:chargeId, intent, customer:null, refund_ids:[snapshot.id], funds:'unknown', code:'refund_charge_missing',
+  });
+  return { review:'refund_charge_missing' };
 }
 
-function mapPriceToTier(priceId: string, env: Env): string {
-  if (!priceId) return 'free';
-  if (priceId === env.STRIPE_PRO_PRICE_ID) return 'pro';
-  if (env.STRIPE_PRO_ANNUAL_PRICE_ID && priceId === env.STRIPE_PRO_ANNUAL_PRICE_ID) return 'pro';
-  if (priceId === env.STRIPE_PLUS_PRICE_ID) return 'plus';
-  // Any OTHER (legacy) subscription price grandfathers to Plus — the pre-v2 Pro ($9.99 / 1,000 / 1 GB)
-  // == new Plus, so old subscribers keep working. A truly unexpected price is logged for visibility.
-  console.warn('[stripe] unmapped subscription price', priceId, '→ defaulting to plus');
-  return 'plus';
+async function handleDispute(env: Env, scope: EventScope, snapshot: any): Promise<BillingOutcome> {
+  const res = await stripeRequest(env, 'GET', '/disputes/' + encodeURIComponent(snapshot.id));
+  const dispute = res.ok && res.data?.id === snapshot.id ? res.data : null;
+  const chargeId = stripeId(dispute?.charge) || stripeId(snapshot.charge);
+  const chargeResult = chargeId ? await stripeRequest(env, 'GET', '/charges/' + encodeURIComponent(chargeId)) : null;
+  const charge = chargeResult?.ok && chargeResult.data?.id === chargeId ? chargeResult.data : null;
+  const valid = dispute && charge && (!dispute.payment_intent || stripeId(dispute.payment_intent) === stripeId(charge.payment_intent))
+    && (!dispute.currency || dispute.currency === charge.currency) && Number.isSafeInteger(dispute.amount) && dispute.amount > 0
+    && dispute.amount <= charge.amount;
+  const funds = valid ? dispute.status : 'unknown';
+  const proof: ReversalProof = {
+    ...chargeProof(charge), intent:stripeId(charge?.payment_intent) || stripeId(snapshot.payment_intent), charge:chargeId,
+    funds, disputed:valid ? dispute.amount : undefined, code:'dispute_' + funds,
+    retry:stripeTransient(res) || !!(chargeResult && stripeTransient(chargeResult)),
+  };
+  let state = await trackReversal(env, scope, 'dispute', snapshot.id, proof);
+  if (state.conflict) return { review:'dispute_mismatch' };
+  if (proof.retry) return { retry:'dispute_lookup' };
+  if (state.source === 'unknown' && !state.closed && valid) {
+    const source = await resolveReversalSource(env, proof);
+    state = await trackReversal(env, scope, 'dispute', snapshot.id, source);
+    if (source.retry) return { retry:source.code };
+  }
+  return state.closed ? {} : { review:proof.code };
+}
+
+async function handleRefund(env: Env, scope: EventScope, charge: any): Promise<BillingOutcome> {
+  let proof = await refundProof(env, charge);
+  const intent = proof.intent;
+  const original = intent || charge.id;
+  let state = await trackReversal(env, scope, 'refund', original, proof);
+  if (state.conflict) return { review:'ambiguous_payment' };
+  if (state.closed) return {};
+  if (proof.retry) return { retry:proof.code };
+  if (!intent || state.stale) return { review:'refund_original_payment' };
+  if (state.source === 'unknown') {
+    proof = await resolveReversalSource(env, proof);
+    state = await trackReversal(env, scope, 'refund', original, proof);
+    if (state.conflict) return { review:'refund_identity_mismatch' };
+    if (state.closed) return {};
+    if (proof.retry) return { retry:proof.code };
+  }
+  if (charge.disputed || proof.funds !== 'succeeded' || refundExtent(charge) !== 'full'
+      || state.source === 'unknown' || state.source === 'subscription') {
+    return { review:proof.code };
+  }
+  if (state.source === 'credit_pack') {
+    const result = await billingRpc<string>(env, 'billing_reverse_pack', {
+      ...scope, p_intent:intent, p_amount:charge.amount, p_customer:stripeId(charge.customer),
+    });
+    return ['duplicate','debited','blocked'].includes(result) ? {} : { review:'pack_' + result };
+  }
+  const orders = await listOrders(env, 'payment_intent_id=eq.' + encodeURIComponent(intent) + '&select=*');
+  if (!orders) return { retry:'refund_lookup' };
+  if (orders.length !== 1) return { review:'ambiguous_payment' };
+  const order = orders[0];
+  if (order.status === 'paid') {
+    // A manual refund can settle after the payment was saved but before the
+    // Pro write succeeded. Confirm both sides still show Plus before closing it.
+    const row = await getSubRow(env, order.user_id);
+    if (proof.refund_ids?.length !== 1 || proof.settled !== order.amount_total_cents || proof.currency !== order.currency ||
+        !row || row.tier !== 'plus' || row.stripe_subscription_id !== order.stripe_subscription_id ||
+        row.stripe_customer_id !== proof.customer) return { review:'refund_before_upgrade' };
+    const actual = await stripeRequest(env,'GET','/subscriptions/' + encodeURIComponent(order.stripe_subscription_id));
+    if (!actual.ok) return stripeTransient(actual) ? { retry:'upgrade_read' } : { review:'upgrade_read' };
+    const remote = actual.data;
+    if (remote?.id !== order.stripe_subscription_id || stripeId(remote.customer) !== proof.customer ||
+        remote.items?.data?.length !== 1 || remote.items.data[0].price?.id !== env.STRIPE_PLUS_PRICE_ID ||
+        remote.metadata?.plan_change_order === order.id) return { review:'refund_before_upgrade' };
+    if (!await transitionOrder(env,order.id,['paid'],{ status:'refund_required', last_error:'Payment returned before upgrade' }))
+      return { retry:'refund_order_changed' };
+    order.status='refund_required';
+  }
+  if (order.status === 'refund_required') {
+    if (proof.refund_ids?.length !== 1) return { review:'multiple_refunds' };
+    const result = await recordUpgradeRefund(env, order, {
+      id:proof.refund_ids[0], payment_intent:intent, status:'succeeded', amount:proof.settled, currency:proof.currency,
+    });
+    return result === 'refunded' ? {} : result === 'retry' ? { retry:'refund_write' } : { review:'refund_check' };
+  }
+  const outcome = await handleUpgradeRefund(env, order, charge);
+  const status = outcome.retry ? 'retry' : outcome.review ? 'review' :
+    order.status === 'refunded' || outcome.unchanged ? 'unchanged' : 'restored';
+  if (!await billingRpc<boolean>(env,'billing_reversal_outcome',{
+    ...scope,p_intent:intent,p_state:status,p_code:outcome.retry || outcome.review || 'upgrade_' + status,
+  })) return { retry:'upgrade_refund_write' };
+  return outcome;
+}
+
+async function handleUpgradeRefund(env: Env, order: any, charge: any): Promise<BillingOutcome> {
+  if (order.kind !== 'upgrade_pro' || order.amount_total_cents !== charge.amount || order.currency !== charge.currency)
+    return { review: 'upgrade_refund_mismatch' };
+  if (['reversed','refunded'].includes(order.status)) return { unchanged: order.status === 'refunded' || !!order.last_error?.includes('period already renewed') };
+  const row = await getSubRow(env, order.user_id);
+  if (!row || row.stripe_subscription_id !== order.stripe_subscription_id || !row.stripe_customer_id
+    || row.stripe_customer_id !== stripeId(charge.customer)) return { review: 'upgrade_binding' };
+  const got = await stripeRequest(env, 'GET', `/subscriptions/${encodeURIComponent(order.stripe_subscription_id)}`);
+  if (!got.ok) return stripeTransient(got) ? { retry: 'upgrade_read' } : { review: 'upgrade_read' };
+  const sub = got.data;
+  const item = sub?.items?.data?.[0];
+  if (sub.id !== order.stripe_subscription_id || stripeId(sub.customer) !== row.stripe_customer_id ||
+      sub.items?.data?.length !== 1 || sub.status !== 'active') return { review: 'upgrade_identity' };
+  if (order.status !== 'applied') return { review: 'upgrade_refund_timing' };
+  const period = subPeriod(sub);
+  const proof = await subscriptionEvidence(env, sub);
+  if (!('invoice_price' in proof) || !proof.invoice) return { review: 'upgrade_base_invoice' };
+  if (period.start > unixFromIso(order.period_start) && period.start === unixFromIso(row.current_period_start)
+      && row.status === 'active' && row.tier === 'pro' && item?.price?.id === env.STRIPE_PRO_PRICE_ID
+      && proof.invoice_price === env.STRIPE_PRO_PRICE_ID && row.paid_invoice_id === proof.invoice) {
+    // No effect on the next independently paid cycle.
+    return await transitionOrder(env, order.id, ['applied'], { status: 'reversed', last_error: 'period already renewed — plan not changed' })
+      ? { unchanged:true } : { retry: 'upgrade_reversal_write' };
+  }
+  if (proof.invoice_price !== env.STRIPE_PLUS_PRICE_ID ||
+      !order.period_end || period.start !== unixFromIso(order.period_start) || period.end !== unixFromIso(order.period_end)
+      || sub.metadata?.plan_change_order !== order.id || subScheduleId(sub)
+      || row.status !== 'active' || unixFromIso(row.current_period_start) !== period.start) return { review: 'upgrade_period' };
+  if (item.price?.id === env.STRIPE_PRO_PRICE_ID) {
+    const changed = await stripeRequest(env, 'POST', `/subscriptions/${encodeURIComponent(sub.id)}`, {
+      'items[0][id]': item.id, 'items[0][price]': env.STRIPE_PLUS_PRICE_ID, 'proration_behavior': 'none',
+    }, `plan-upgrade-reverse-${order.id}`);
+    if (!changed.ok) {
+      if (stripeTransient(changed)) return { retry: 'upgrade_price_write' };
+      await transitionOrder(env, order.id, ['applied'], { last_error: 'Refund settled. Plus restoration requires review.' });
+      return { review: 'upgrade_price_refused' };
+    }
+  } else if (item.price?.id !== env.STRIPE_PLUS_PRICE_ID) return { review: 'upgrade_unexpected_price' };
+  const checked = await stripeRequest(env, 'GET', `/subscriptions/${encodeURIComponent(sub.id)}`);
+  if (!checked.ok) return { retry: 'upgrade_recheck' };
+  const actual = checked.data;
+  if (actual.id !== sub.id || actual.status !== 'active' || stripeId(actual.customer) !== row.stripe_customer_id
+    || subPeriod(actual).start !== period.start || subPeriod(actual).end !== period.end
+    || subScheduleId(actual) || !!actual.cancel_at_period_end !== !!sub.cancel_at_period_end
+    || !!actual.automatic_tax?.enabled !== !!sub.automatic_tax?.enabled || actual.items?.data?.length !== 1 || actual.items.data[0].price?.id !== env.STRIPE_PLUS_PRICE_ID)
+    return { review: 'upgrade_price_not_restored' };
+  return await billingRpc<boolean>(env, 'billing_restore_plus', {
+    p_order: order.id, p_customer: row.stripe_customer_id, p_price: env.STRIPE_PLUS_PRICE_ID, p_intent: order.payment_intent_id,
+  }) ? {} : { review: 'upgrade_binding_changed' };
 }
 
 async function verifyStripeSignature(payload: string, header: string, secret: string): Promise<boolean> {
@@ -1798,67 +3114,87 @@ async function verifyStripeSignature(payload: string, header: string, secret: st
 // --- Seedance handlers ---
 
 async function handleFalImage(request: Request, env: Env, userId?: string, ctx?: { waitUntil: (p: Promise<any>) => void }): Promise<Response> {
-  if (!env.FAL_API_KEY) return jsonError('fal.ai API key not configured', 500);
+  if (!env.FAL_API_KEY) return jsonError('Image generation unavailable.', 500);
 
   const body = await request.json() as any;
   const endpoint = body.model || 'fal-ai/nano-banana-2';
 
-  const res = await fetch(`https://fal.run/${endpoint}`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Key ${env.FAL_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      prompt: body.prompt,
-      num_images: 1,
-      aspect_ratio: body.aspect_ratio || '1:1',
-      output_format: 'png',
-      resolution: body.resolution || '2K',
-      safety_tolerance: '4',
-    }),
-  });
+  const proof=userId && ctx ? costObserver(env,userId,ctx)?.({source:'fal',action:'generateImage',model:endpoint,
+    reference:usageMetaFromHeaders(request).usageId,requestedSize:body.resolution || '2K'}) : undefined;
+  let res:Response, data:any;
+  try {
+    res = await fetch(`https://fal.run/${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Key ${env.FAL_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        prompt: body.prompt,
+        num_images: 1,
+        aspect_ratio: body.aspect_ratio || '1:1',
+        output_format: 'png',
+        resolution: body.resolution || '2K',
+        safety_tolerance: '4',
+      }),
+    });
 
-  const data = await res.json() as any;
-  if (!res.ok) return jsonError(data.detail || 'fal.ai image generation failed', res.status);
-
-  const imageUrl = data.images?.[0]?.url;
-  if (!imageUrl) return jsonError('No image generated', 500);
+    data = await res.json();
+  } catch {
+    proof?.({outcome:'unknown'});
+    return jsonError('Image generation unavailable.',502);
+  }
+  const imageUrl = data?.images?.[0]?.url;
+  const malformed = guardDelivery(env) && !!imageUrl &&
+    (typeof imageUrl !== 'string' || !safeFetchUrl(imageUrl));
+  proof?.({outcome:!res.ok ? 'failed' : malformed ? 'invalid' : outputState(data,'fal'),data});
+  if (!res.ok) return jsonError('Image generation failed.',res.status);
+  if (!imageUrl || malformed) return jsonError('No image generated',guardDelivery(env)?422:500);
 
   meterMediaFromHeaders(env, userId, request, ctx, 'generateImage'); // idempotent dual-write (flat per image)
   return jsonResponse({ imageUrl });
 }
 
-async function handleSeedanceGenerate(request: Request, env: Env): Promise<Response> {
-  if (!env.BYTEPLUS_API_KEY) return jsonError('BytePlus API key not configured', 500);
+async function handleSeedanceGenerate(request: Request, env: Env, observe?:CostObserver): Promise<Response> {
+  if (!env.BYTEPLUS_API_KEY) return jsonError('Video generation unavailable.', 500);
 
   const body = await request.json() as any;
-  const res = await fetch(`${BYTEPLUS_BASE}/contents/generations/tasks`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${env.BYTEPLUS_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: body.model || 'dreamina-seedance-2-0-mini-260615',
-      content: [{ type: 'text', text: body.prompt }],
-      resolution: body.resolution || '1080p',
-      ratio: body.ratio || '16:9',
-      duration: body.duration || 5,
-      generate_audio: body.generate_audio || false,
-      watermark: false,
-    }),
-  });
+  const model=body.model || 'dreamina-seedance-2-0-mini-260615';
+  const proof=observe?.({source:'video_start',action:videoActionForModel(model),model,
+    reference:usageMetaFromHeaders(request).usageId,requestedSeconds:body.duration||5,requestedSize:body.resolution||'1080p'});
+  let res:Response, data:any;
+  try {
+    res = await fetch(`${BYTEPLUS_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${env.BYTEPLUS_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: body.model || 'dreamina-seedance-2-0-mini-260615',
+        content: [{ type: 'text', text: body.prompt }],
+        resolution: body.resolution || '1080p',
+        ratio: body.ratio || '16:9',
+        duration: body.duration || 5,
+        generate_audio: body.generate_audio || false,
+        watermark: false,
+      }),
+    });
 
-  const data = await res.json() as any;
-  if (!res.ok) return jsonError(data.error?.message || 'Seedance task creation failed', res.status);
+    data = await res.json();
+  } catch {
+    proof?.({outcome:'unknown'});
+    return jsonError('Video generation unavailable.',502);
+  }
+  proof?.({outcome:!res.ok?'failed':data?.id?'accepted':'invalid',task:data?.id,data});
+  if (!res.ok || !data?.id) return jsonError('Video generation failed.', res.ok ? 502:res.status);
   // Stash the REAL model keyed by taskId so the poll-success charge prices it (not a spoofable header).
   await stashVideoModel(env, data.id, body.model || DEFAULT_VIDEO_MODEL.videoSeedance);
   return jsonResponse({ taskId: data.id });
 }
 
 async function handleSeedancePoll(request: Request, env: Env, userId?: string, ctx?: { waitUntil: (p: Promise<any>) => void }): Promise<Response> {
-  if (!env.BYTEPLUS_API_KEY) return jsonError('BytePlus API key not configured', 500);
+  if (!env.BYTEPLUS_API_KEY) return jsonError('Video generation unavailable.', 500);
 
   const { taskId } = await request.json() as { taskId: string };
   // taskId is interpolated into a URL that carries the BytePlus key — validate its charset and
@@ -1869,16 +3205,29 @@ async function handleSeedancePoll(request: Request, env: Env, userId?: string, c
   });
 
   const data = await res.json() as any;
-  if (!res.ok) return jsonError(data.error?.message || 'Seedance poll failed', res.status);
+  if (!res.ok) return jsonError('Video status unavailable.', res.status);
+  const url = data.content?.video_url;
+  const videoUrl = guardDelivery(env) && (typeof url !== 'string' || !safeFetchUrl(url)) ? null : url;
   // Meter at GENERATION COMPLETION (the poll that reports success), not on download — matches our
   // provider cost and doesn't depend on the user fetching the file. Idempotent on usage_id.
-  if (data.status === 'succeeded') {
+  if (['succeeded','failed','cancelled','expired'].includes(data.status) && userId && ctx) {
     const m = usageMetaFromHeaders(request);
-    meterVideo(env, userId, taskId, m.usageId, m.action, m.book, m.session, ctx); // model from the taskId stash, constant seconds
+    const usageId=m.usageId || crypto.randomUUID();
+    ctx.waitUntil((async()=>{
+      const model=await resolveVideoModel(env,taskId,m.action);
+      const action=videoActionForModel(model);
+      costObserver(env,userId,ctx)?.({source:'video_end',action,model,reference:usageId})({
+        outcome:data.status!=='succeeded'?'failed':videoUrl?'output':'empty',
+        task:taskId,data,
+      });
+      if (data.status==='succeeded' && (!guardDelivery(env) || videoUrl)) await recordUsage(env,userId,{
+        action,model,book:m.book,session:m.session,usageId,seconds:VIDEO_SECONDS_DEFAULT,
+      });
+    })());
   }
   return jsonResponse({
     status: data.status,
-    videoUrl: data.content?.video_url || null,
+    videoUrl: videoUrl || null,
     tokensUsed: data.usage?.total_tokens || 0,
   });
 }

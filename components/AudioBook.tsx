@@ -6,7 +6,10 @@ import { Play, Pause, ChevronLeft, ChevronRight, Eye, Headphones, Download, Rota
 import { Sparkles } from 'lucide-react';
 import { genButton } from '../utils/genButton';
 import { Chapter, FileContext, AppSettings, ThemeColor, ReaderPageTarget, PdfFigure } from '../types';
-import { extractChapterText, generateSpeech, translateSentences, translateFigureText, redrawFigureTranslated, logGenerationPartial, beginUsageSession, endUsageSession, getGenerationMode } from '../services/gemini';
+import { extractChapterText, generateSpeech, translateSentences, translateFigureText, redrawFigureTranslated, logGenerationPartial, beginUsageSession, type UsageSession, getGenerationMode } from '../services/gemini';
+import { deliveryChecksEnabled } from '../utils/deliveryConfig';
+import { mergeSentences, translationWork } from '../utils/translationWork';
+import { runBatches, shareBatch } from '../utils/paidBatches';
 import { ensureCredits, isInsufficientCreditsError, getCachedTier, openAccount } from '../services/credits';
 import { creditsForAction } from '../services/pricing';
 import { getSelectedVoice as getVoicePref, setSelectedVoice as setVoicePref } from '../services/voicePreference';
@@ -18,7 +21,7 @@ import { EmptyState } from './ui/EmptyState';
 import { pcmToWav } from '../utils/audio';
 import { createPortal } from 'react-dom';
 import { saveFile, getFile, deleteFile, deleteMatchingKeys, buildCacheKey } from '../services/fileCache';
-import { uploadFigureToCloud, fetchFigureFromCloud, uploadGenFileToCloud } from '../services/supabase';
+import { uploadFigureToCloud, fetchFigureFromCloud, uploadGenFileToCloud, fetchGenFileFromCloud } from '../services/supabase';
 import { syncBookFiguresToCloud, getFileOrCloud } from '../services/figureSync';
 import { shareFile } from '../utils/share';
 import { titleCase, chapterFileLabel } from '../utils/filename';
@@ -49,6 +52,8 @@ import {
 } from '../utils/footnotes';
 
 interface Props {
+  owner?: string;
+  translationPaused?: boolean;
   chapter: Chapter;
   allChapters: Chapter[];
   fileContext: FileContext;
@@ -103,6 +108,8 @@ const TRANSLATION_CACHE_VERSION = 'v21-keep-index-pageref-numbers';
 // Module-level store for in-flight audio generation.
 // Survives component unmount/remount so generation isn't lost on tab switch.
 interface InFlightAudio {
+  signal: AbortSignal;
+  run: UsageSession;
   promise: Promise<{ blob: Blob; timings: ChunkTiming[] } | null>;
   abort: () => void;
 }
@@ -166,9 +173,6 @@ const timingsCache = new Map<string, ChunkTiming[]>();
 // memKeys whose chapter-memory we've already back-filled to the cloud this session (push once, not on
 // every chapter open) — see the cold-seed in loadOrGeneratePageTranslation.
 const translationMemPushed = new Set<string>();
-// Serializes translation work per chapter+language key so concurrent page/prefetch requests share one
-// accumulating map instead of each re-translating and re-saving.
-const translationJobMap = new Map<string, Promise<unknown>>();
 // Per chapter+language key: a map of normalized-sentence -> translation. Sentence text is the STABLE
 // identity (pagination-independent), so re-flowing a chapter never re-translates or re-saves.
 const translationMemoryCache = new Map<string, Map<string, string>>();
@@ -1369,35 +1373,6 @@ const leadingTopicHeadingFor = (chapter: Chapter, sourceText?: string, chapterTe
   ) || chapter.sourceHeading || chapter.title;
 };
 
-const processQueue = async <T, R>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T, index: number) => Promise<R>,
-  checkAbort?: () => boolean
-): Promise<(R | null)[]> => {
-  const results: (R | null)[] = new Array(items.length).fill(null);
-  const queue = items.map((item, index) => ({ item, index }));
-  const worker = async (workerIdx: number) => {
-    // Stagger worker start to avoid simultaneous API bursts
-    if (workerIdx > 0) await new Promise(resolve => setTimeout(resolve, workerIdx * 300));
-    while (queue.length > 0) {
-      if (checkAbort && checkAbort()) break;
-      const task = queue.shift();
-      if (!task) break;
-      const { item, index } = task;
-      try {
-        const result = await fn(item, index);
-        results[index] = result;
-      } catch (e: any) {
-        results[index] = null;
-      }
-    }
-  };
-  const workers = Array.from({ length: concurrency }).map((_, i) => worker(i));
-  await Promise.all(workers);
-  return results;
-};
-
 export const buildPageSentenceData = (pageText: string): {
   paragraphData: ParagraphData[];
   flatSentenceMap: SentenceMap[];
@@ -2114,17 +2089,17 @@ const PdfFigureBlock: React.FC<{ figId: string; bookId: string; bookTitle?: stri
   );
 };
 
-export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, settings, onSettingsUpdate, bookId, bookTitle, initialPageTarget = 'first', onChapterChange, onPageSizeComputed, onReadingPositionChange }) => {
+export const AudioBook: React.FC<Props> = ({ owner = '', translationPaused = false, chapter, allChapters, fileContext, settings, onSettingsUpdate, bookId, bookTitle, initialPageTarget = 'first', onChapterChange, onPageSizeComputed, onReadingPositionChange }) => {
   const [pages, setPages] = useState<ReaderPage[]>([]);
   // The current chapter's cleaned source text, kept so we can RE-paginate on a text-size / viewport
   // change without re-fetching, preserving the reading position.
   const cleanTextRef = useRef<string>('');
   const [paragraphData, setParagraphData] = useState<ParagraphData[]>([]);
-  const [flatSentenceMap, setFlatSentenceMap] = useState<SentenceMap[]>([]);
-  // The exact page text that flatSentenceMap was built from. flatSentenceMap is rebuilt one render AFTER
-  // currentPage/pages change, so during re-pagination it briefly belongs to the PREVIOUS page — this ref
-  // lets the translation effect skip that transient and only act when the map matches the current page.
-  const flatMapTextRef = useRef('');
+  // Keep the source and its sentence map in the same render. A ref updated by
+  // the page effect can otherwise describe a new page while its map is still old.
+  const [{ text: mappedPageText, flatSentenceMap }, setPageSentences] = useState<{
+    text: string; flatSentenceMap: SentenceMap[];
+  }>({ text: '', flatSentenceMap: [] });
   // Page count of the last pagination, so when a chapter re-paginates to FEWER pages (font/line-spacing
   // change) we can delete the now-orphan higher-page translation files instead of leaving them stale.
   const paginatedPageCountRef = useRef(0);
@@ -2171,8 +2146,12 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
-  const abortGenerationRef = useRef<boolean>(false);
+  const activeAudioRef = useRef<AbortController | null>(null);
   const latestTranslationRequestRef = useRef<string>('');
+  // A temporary pause can end an effect while its paid batch is still in
+  // flight. The next effect on that same page must retain the operation ID.
+  // Individual upstream calls continue to get their own unique usage IDs.
+  const pendingPageTranslation = useRef<{ key: string; run: UsageSession } | null>(null);
   const animationRef = useRef<number | null>(null);
   const sentencePointerRef = useRef<{ x: number; y: number; time: number } | null>(null);
   
@@ -2774,11 +2753,10 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
        buildPageSentenceData(pages[currentPage].text);
 
      setParagraphData(newParagraphData);
-     setFlatSentenceMap(newSentenceMap);
-     flatMapTextRef.current = pages[currentPage].text;
+     setPageSentences({ text: pages[currentPage].text, flatSentenceMap: newSentenceMap });
      resetAudioState();
      setActiveSentenceIndex(-1);
-     abortGenerationRef.current = true;
+     activeAudioRef.current?.abort();
      latestTranslationRequestRef.current = '';
      setIsTranslating(false);
      setTranslationError(null);
@@ -2935,108 +2913,97 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     _pageText: string,
     sentenceMap: SentenceMap[],
     language: string = settings.targetLanguage,
-    creditSession?: string // when set, this page's translation charge joins that shared credit line
+    run = beginUsageSession('Translation', bookTitle),
+    prefetch = false,
+    current: () => boolean = () => true,
   ): Promise<string[] | null> => {
-    if (language === 'Original' || sentenceMap.length === 0) return null;
-
+    const guarded = deliveryChecksEnabled();
+    if (language === 'Original' || !sentenceMap.length || (guarded && prefetch)) return null;
     const pageSentences = sentenceMap.map(m => m.text);
-    if (pageSentences.length === 0) return null;
-
-    const mapKey = translationSentenceMapKey(language);
-    const memKey = translationSentenceMapKey(language); // chapter-level memory FILE (pagination-independent)
+    const memKey = translationSentenceMapKey(language);
+    const mapKey = JSON.stringify([owner, memKey]);
     const pageKey = translationPageFileKey(pageIndex, language);
     const norm = (s: string) => normalizeSentenceForCache(s);
+    const memName = `translation-memory-${chapterFileLabel(chapter, allChapters)}-${titleCase(language, 20)}.json`;
 
-    // Serialize on the chapter+language key so concurrent page + prefetch requests share one growing
-    // sentence map (each translating only what's new) rather than racing.
-    const run = (translationJobMap.get(mapKey) || Promise.resolve()).then(async () => {
-      let map = translationMemoryCache.get(mapKey);
-      const coldMap = !map; // fresh mount / reload → nothing in memory yet
-      if (!map) { map = new Map<string, string>(); translationMemoryCache.set(mapKey, map); }
-
-      // COLD map (reload / new session): seed from the persisted CHAPTER memory FIRST. It's keyed by
-      // chapter+lang+fingerprint+version but NOT by page, so a sentence that shifted across a page
-      // boundary since the per-page files were written is still covered → no re-translation. Guarded:
-      // a missing/invalid mem file silently falls back to the per-page seed below (today's behavior).
-      if (coldMap) {
+    return translationWork(mapKey, guarded, async () => {
+      if (guarded && !current()) return null;
+      const map = translationMemoryCache.get(mapKey) ?? new Map<string, string>();
+      const cold = !translationMemoryCache.has(mapKey);
+      translationMemoryCache.set(mapKey, map);
+      const missing = () => pageSentences.filter(s => norm(s) && !map.has(norm(s)));
+      const mergeBlob = async (blob?: Blob | null) => {
+        if (!blob) return false;
         try {
-          const memName = `translation-memory-${chapterFileLabel(chapter, allChapters)}-${titleCase(language, 20)}.json`;
-          // Local-first: if THIS device already translated the chapter, seed from the local memory and
-          // back-fill it to the cloud ONCE per session — so a device that never translated it can reuse
-          // it (covers chapters done BEFORE cross-device memory sync existed). Otherwise PULL the memory
-          // from the cloud (getFileOrCloud) so every sentence already paid for seeds the map → no
-          // re-charge. Pagination-independent, so it also covers pages that reflowed differently.
-          let memFile = await getFile(memKey).catch(() => null);
-          if (memFile?.blob && !translationMemPushed.has(memKey)) {
-            translationMemPushed.add(memKey);
-            uploadGenFileToCloud(memKey, memFile.blob, { filename: memName, fileType: 'translation-mem', bookId, bookTitle, size: memFile.blob.size }).catch(() => {});
-          }
-          if (!memFile) memFile = await getFileOrCloud(memKey).catch(() => null);
-          if (memFile) {
-            const memObj = JSON.parse(await memFile.blob.text());
-            if (memObj && typeof memObj === 'object') {
-              for (const [k, v] of Object.entries(memObj)) {
-                if (typeof v === 'string' && v) map!.set(k, stripLeakedTokens(v));
-              }
-            }
-          }
-        } catch (memErr) { console.warn('[tcache] chapter-memory seed ignored:', memErr); }
+          const obj = JSON.parse(await blob.text());
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+          mergeSentences(map, obj, stripLeakedTokens);
+          return true;
+        } catch { return false; }
+      };
+
+      // A sibling tab may have finished while this one waited for the chapter
+      // lock. Re-read local files inside it, including on a warm cache miss.
+      if (cold || (guarded && missing().length)) {
+        const local = await getFile(memKey).catch(() => null);
+        await mergeBlob(local?.blob);
+        if (!guarded && !local) await mergeBlob((await getFileOrCloud(memKey).catch(() => null))?.blob);
       }
-
-      const stillMissing = () => pageSentences.filter(s => { const n = norm(s); return n && !map!.get(n); });
-
-      // Read this page's already-saved file ONCE — to seed the map (cross-session reuse, no model call)
-      // AND to know its current stored content so we only re-save when it would actually change.
       let existingText: string | null = null;
-      const cached = await getFileOrCloud(pageKey).catch(() => null);
+      const cached = await (guarded ? getFile(pageKey) : getFileOrCloud(pageKey)).catch(() => null);
       if (cached) {
         try {
           existingText = await cached.blob.text();
-          const parsed = JSON.parse(existingText);
-          const src = parsed?.sourceSentences, tr = parsed?.translations;
+          const { sourceSentences: src, translations: tr } = JSON.parse(existingText);
           if (Array.isArray(src) && Array.isArray(tr)) {
             src.forEach((s: unknown, i: number) => {
-              const t = tr[i];
-              if (typeof s === 'string' && typeof t === 'string' && t) map!.set(norm(s), stripLeakedTokens(t));
+              if (typeof s === 'string' && typeof tr[i] === 'string' && tr[i] && !map.has(norm(s))) {
+                const value = stripLeakedTokens(tr[i]).trim();
+                if (value) map.set(norm(s), value);
+              }
             });
           }
-        } catch (cacheError) {
-          console.warn('Ignoring invalid translation cache:', cacheError);
-        }
+        } catch { /* use the chapter memory if a page is damaged */ }
       }
 
-      const missing = stillMissing();
-      if (missing.length > 0) {
-        const originalByNorm = new Map<string, string>(); // dedupe identical sentences within the page
-        missing.forEach(s => { const n = norm(s); if (!originalByNorm.has(n)) originalByNorm.set(n, s); });
-        const originals = [...originalByNorm.values()];
-        const translated = normalizeTranslationArray(
-          (await translateSentences(originals, language, creditSession)).map(stripLeakedTokens),
-          originals.length,
-          false
-        );
-        if (translated) originals.forEach((orig, i) => { const t = translated[i]; if (t) map!.set(norm(orig), t); });
-        // New sentences were translated → persist the whole (merged) chapter memory so a future reload
-        // reuses them regardless of pagination. Only written when the map actually grew (guarded above),
-        // so pure cache-hit revisits never touch disk.
-        try {
-          const memBlob = new Blob([JSON.stringify(Object.fromEntries(map!))], { type: 'application/json' });
-          const memName = `translation-memory-${chapterFileLabel(chapter, allChapters)}-${titleCase(language, 20)}.json`;
-          await saveFile(memKey, memBlob, {
-            filename: memName,
-            mimeType: 'application/json',
-            timestamp: Date.now(),
-            bookId,
-            bookTitle,
-            chapterId: chapter.id,
-            componentSource: 'audiobook',
-            fileType: 'translation-mem',
-          }).catch(e => console.warn('[tcache] chapter-memory save failed:', e));
-          // Push the grown chapter MEMORY to the cloud so ANOTHER device seeds from it and never
-          // re-charges for sentences already paid for. One file per chapter+language, pagination-
-          // independent; 'translation-mem' is a HIDDEN_TYPE so it never clutters Cloud mode. Best-effort.
-          uploadGenFileToCloud(memKey, memBlob, { filename: memName, fileType: 'translation-mem', bookId, bookTitle, size: memBlob.size }).catch(() => {});
-        } catch (memSaveErr) { console.warn('[tcache] chapter-memory save error:', memSaveErr); }
+      const initialSize = map.size;
+      const backfill = cold && initialSize > 0 && !translationMemPushed.has(mapKey);
+      let readRemote = false;
+      if (guarded && owner && (missing().length || backfill)) {
+        readRemote = await mergeBlob(await fetchGenFileFromCloud(memKey, owner).catch(() => null));
+      }
+      const afterMerge = map.size;
+      const originals = [...new Map(missing().map(s => [norm(s), s])).values()];
+      const delivered = (source: string, value: string) => {
+        const translation = stripLeakedTokens(value).trim();
+        if (translation) map.set(norm(source), translation);
+      };
+      try {
+        if (originals.length) {
+          if (guarded && !current()) return null;
+          const values = await translateSentences(originals, language, run.session, prefetch, {
+            run, owner, current, delivered,
+          });
+          const translated = normalizeTranslationArray(values.map(stripLeakedTokens), originals.length, false);
+          if (translated) originals.forEach((s, i) => { if (translated[i]) delivered(s, translated[i]); });
+        }
+      } finally {
+        // Keep earlier successes even if a later batch fails or the reader
+        // navigates away. Never replace a cloud file we failed to read.
+        if (map.size > initialSize || backfill) {
+          const blob = new Blob([JSON.stringify(Object.fromEntries(map))], { type: 'application/json' });
+          if (map.size > initialSize) await saveFile(memKey, blob, {
+            filename: memName, mimeType: 'application/json', timestamp: Date.now(), bookId, bookTitle,
+            chapterId: chapter.id, componentSource: 'audiobook', fileType: 'translation-mem',
+          }).catch(() => {});
+          if (owner && (map.size > afterMerge || backfill)) {
+            translationMemPushed.add(mapKey);
+            const meta = { filename: memName, fileType: 'translation-mem', bookId, bookTitle, size: blob.size };
+            const write = uploadGenFileToCloud(memKey, blob, meta, { owner, replace: !guarded || readRemote });
+            if (guarded) await write.catch(() => false);
+            else void write.catch(() => false);
+          }
+        }
       }
 
       const pageTranslations = pageSentences.map(s => map!.get(norm(s)) || '');
@@ -3065,46 +3032,51 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       return pageTranslations;
     });
 
-    translationJobMap.set(mapKey, run.catch(() => {}));
-    return run;
+
   };
+
+  // A background reader can mount underneath an account or a settings modal.
+  // Wait for a visible page and the signed-in owner's language before charging.
+  const [pageHidden, setPageHidden] = useState(() => typeof document !== 'undefined' && document.hidden);
+  useEffect(() => {
+    if (!deliveryChecksEnabled()) return;
+    const sync = () => setPageHidden(document.hidden);
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
+  const deferTranslation = deliveryChecksEnabled() && (translationPaused || pageHidden);
+  const translationMode = deliveryChecksEnabled() ? getGenerationMode() : null;
+  const currentTranslationIdentity = translationIdentityFor(currentPage, currentPageText, flatSentenceMap, settings.targetLanguage);
 
   useEffect(() => {
     let ignore = false;
     const loadTranslation = async () => {
       const pageText = pages[currentPage]?.text || '';
-      // Only act when flatSentenceMap belongs to the CURRENT page. During re-pagination it lags by a
-      // render, and translating/saving then would write the new page number's file with the previous
-      // pagination's sentence slice (content that starts and ends mid-page).
-      if (settings.targetLanguage === 'Original' || flatSentenceMap.length === 0 || flatMapTextRef.current !== pageText) {
+      const requestIdentity = currentTranslationIdentity;
+      const key = JSON.stringify([owner, requestIdentity, translationMode]);
+      if (pendingPageTranslation.current?.key !== key) pendingPageTranslation.current = null;
+      if (deferTranslation || settings.targetLanguage === 'Original' || !pageText ||
+          !flatSentenceMap.length || mappedPageText !== pageText) {
         setIsTranslating(false);
         return;
       }
-
-      const allSentences = flatSentenceMap.map(m => m.text);
-      if (allSentences.length === 0) return;
 
       setIsTranslating(true);
       setTranslationError(null);
       setCreditTier(null);
       try {
         const requestSentenceMap = [...flatSentenceMap];
-        const requestIdentity = translationIdentityFor(
-          currentPage,
-          pageText,
-          requestSentenceMap,
-          settings.targetLanguage
-        );
         latestTranslationRequestRef.current = requestIdentity;
-        // One session for this page-VIEW: the current page + its next-page prefetch bill into ONE line.
-        const viewSession = `Translation#${(typeof crypto !== 'undefined' && (crypto as any).randomUUID) ? (crypto as any).randomUUID() : String(currentPage)}`;
-        const translations = await loadOrGeneratePageTranslation(currentPage, pageText, requestSentenceMap, settings.targetLanguage, viewSession);
-        if (!translations) {
-          setIsTranslating(false);
-          return;
-        }
-
-        if (ignore || latestTranslationRequestRef.current !== requestIdentity) return;
+        const view = pendingPageTranslation.current?.run ?? beginUsageSession('Translation', bookTitle);
+        if (deliveryChecksEnabled()) pendingPageTranslation.current = { key, run: view };
+        const current = () => !ignore && latestTranslationRequestRef.current === requestIdentity &&
+          (!deliveryChecksEnabled() || !document.hidden);
+        const translations = await loadOrGeneratePageTranslation(
+          currentPage, pageText, requestSentenceMap, settings.targetLanguage, view, false, current,
+        );
+        if (!current() || !translations) return;
+        pendingPageTranslation.current = null;
 
         setTranslationState(() => {
           const byIndex: Record<number, string> = {};
@@ -3114,18 +3086,20 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           return { identity: requestIdentity, byIndex };
         });
 
-        // Prefetch ONLY the next page so turning the page is instant — billed into THIS view's line
-        // (same session), so it's one record, not a separate charge. Runs after the current page renders.
+        // The guarded reader only translates a page that has been opened.
         const nextIdx = currentPage + 1;
-        if (!ignore && nextIdx < pages.length && pages[nextIdx]?.text) {
+        if (!deliveryChecksEnabled() && !ignore && nextIdx < pages.length && pages[nextIdx]?.text) {
           try {
             const { flatSentenceMap: nextMap } = buildPageSentenceData(pages[nextIdx].text);
-            if (nextMap.length) await loadOrGeneratePageTranslation(nextIdx, pages[nextIdx].text, nextMap, settings.targetLanguage, viewSession);
+            if (nextMap.length) await loadOrGeneratePageTranslation(nextIdx, pages[nextIdx].text, nextMap, settings.targetLanguage, view, true);
           } catch (e) { console.warn('Next-page prefetch translation failed:', e); }
         }
       } catch(e) {
-        console.error("Translation error", e);
-        if (!ignore) {
+        // document.hidden can change just before the visibility effect runs.
+        // A suspended batch will be resumed after the tab is shown again.
+        if (!ignore && !(deliveryChecksEnabled() && document.hidden && e?.name === 'AbortError')) {
+          pendingPageTranslation.current = null;
+          console.error("Translation error", e);
           if (isInsufficientCreditsError(e)) outOfCredits();
           else { logError('translation', 'chapter_translate', e); setTranslationError(e instanceof Error && e.message ? scrubVendor(e.message) : 'Translation failed. Please try again.'); }
         }
@@ -3137,6 +3111,11 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     loadTranslation();
     return () => { ignore = true; };
   }, [
+    deferTranslation,
+    mappedPageText,
+    currentTranslationIdentity,
+    translationMode,
+    owner,
     bookId,
     chapter.id,
     chapter.title,
@@ -3148,13 +3127,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     settings.targetLanguage,
   ]);
 
-  // Next-page prefetch now runs inside the current-page translation effect above (billed into the same
-  // credit line), so a separate +3 prefetch effect is no longer needed.
-
-  // Keep the per-page translation files in sync with the CURRENT pagination whenever it changes (bigger
-  // font / more line spacing repacks words per page). The reader's live translation only touches the
-  // current page + a forward prefetch, so pages BEHIND the cursor would otherwise keep their old, larger
-  // slice — producing stale files whose content overlaps the neighbouring page. Here we:
+  // Reflow already translated sentences without generating any new text.
   //   - re-write the file of every page whose sentences are ALL already translated, rebuilt from the
   //     current page text. This ONLY re-emits from the in-memory map — it never calls the model, so it
   //     costs no credits and never touches pages the user hasn't translated yet.
@@ -3166,13 +3139,13 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     const prev = paginatedPageCountRef.current;
     paginatedPageCountRef.current = newCount;
 
-    const mapKey = translationSentenceMapKey();
+    const mapKey = JSON.stringify([owner, translationSentenceMapKey()]);
     const map = translationMemoryCache.get(mapKey);
     const norm = (s: string) => normalizeSentenceForCache(s);
     const pagesSnapshot = pages;
     let cancelled = false;
 
-    const run = (translationJobMap.get(mapKey) || Promise.resolve()).then(async () => {
+    void translationWork(mapKey, deliveryChecksEnabled(), async () => {
       if (prev > newCount) {
         for (let i = newCount; i < prev; i++) deleteFile(translationPageFileKey(i)).catch(() => {});
       }
@@ -3205,11 +3178,10 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           }).catch(e => console.warn('Translation re-sync save failed:', e));
         }
       }
-    });
-    translationJobMap.set(mapKey, run.catch(() => {}));
+    }).catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pages, settings.targetLanguage]);
+  }, [pages, settings.targetLanguage, owner]);
 
   const initAudioVisualizer = () => {
     if (!audioRef.current || audioContextRef.current) return;
@@ -3443,12 +3415,12 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     const key = audioCacheKeyFor(currentPage, currentPageText, selectedVoice, audioLanguage);
     audioGenKeyRef.current = key;
     const inflight = inflightAudioMap.get(key);
-    if (inflight && !audioSrc) {
+    if (inflight && !inflight.signal.aborted && !audioSrc) {
       setIsGenerating(true);
       setHasInitiated(true);
       setGenerationProgress("RESUMING...");
       inflight.promise.then(result => {
-        if (audioGenKeyRef.current !== key) return; // stale
+        if (audioGenKeyRef.current !== key || inflight.signal.aborted) return;
         if (result) {
           const url = URL.createObjectURL(result.blob);
           setTimings(result.timings);
@@ -3456,26 +3428,26 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           attachedAudioKeyRef.current = key;
         }
       }).catch((e) => {
+        if (audioGenKeyRef.current !== key || inflight.signal.aborted) return;
         if (isInsufficientCreditsError(e)) outOfCredits();
         else setAudioError("Failed to generate audio, try again later.");
         setGenerationProgress("");
       }).finally(() => {
-        if (audioGenKeyRef.current === key) setIsGenerating(false);
+        if (audioGenKeyRef.current === key && !inflight.signal.aborted) setIsGenerating(false);
       });
     }
   }, [currentPage, selectedVoice, audioLanguage, bookId, chapter.id, currentPageText, sourceFingerprint, audioSrc]);
 
   const handleInitiateToggle = async () => {
     if (isGenerating) {
-        abortGenerationRef.current = true;
         const key = audioGenKeyRef.current;
         const inflight = inflightAudioMap.get(key);
         if (inflight) inflight.abort();
-        inflightAudioMap.delete(key);
+        // The aborted run owns its slot until all completed batches are saved.
         setIsGenerating(false);
         setHasInitiated(true);
         setReadPartial(true); // finished batches are cached → RESUME reuses them (no re-charge)
-        logGenerationPartial('tts'); // stopped part-way → tag the delivered audio "(Partial)"
+        logGenerationPartial('tts', inflight?.run);
         return;
     }
     setReadPartial(false);
@@ -3494,8 +3466,11 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       && k.endsWith(`:${selectedVoice}:${audioLanguage}`)
       && k !== genKey;
 
-    // If already in-flight (e.g. double-click), just attach
-    if (inflightAudioMap.has(genKey)) return;
+    // Finish old cache writes before reading a stopped task's partial audio.
+    const previous = inflightAudioMap.get(genKey);
+    if (previous && !previous.signal.aborted) return;
+    if (previous) await previous.promise.catch(() => null);
+    if (audioGenKeyRef.current !== genKey || inflightAudioMap.has(genKey)) return;
 
     // Read-aloud synthesizes the WHOLE page in several TTS batches, so gate on the page's estimated
     // total cost (from its characters), not one flat batch. Conservative 1.3x headroom covers the
@@ -3504,13 +3479,14 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     const estCjk = (spokenText.match(/[㐀-鿿豈-﫿぀-ヿ가-힯]/g) || []).length;
     const estTts = Math.ceil(creditsForAction('tts', 'gemini-3.1-flash-tts', { chars: spokenText.length, cjkChars: estCjk }) * 1.3);
     const gate = await ensureCredits('tts', estTts);
+    if (audioGenKeyRef.current !== genKey || inflightAudioMap.has(genKey)) return;
     if (!gate.ok) { setCreditTier(gate.tier); return; }
     setCreditTier(null);
     setAudioError(null);
 
-    abortGenerationRef.current = false;
-    // Cancels in-flight TTS requests on STOP so a stopped batch isn't billed (see inflight.abort below).
     const abortController = new AbortController();
+    activeAudioRef.current = abortController;
+    const stopped = () => abortController.signal.aborted;
     setIsGenerating(true);
     setHasInitiated(true);
     setGenerationProgress("INIT_VOICE_CORE...");
@@ -3571,6 +3547,8 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     const capturedChapterLabel = chapterFileLabel(chapter, allChapters);
 
     // The core generation runs as a standalone promise stored at module level
+    if (inflightAudioMap.has(genKey)) return;
+    const run = beginUsageSession('Audio generation', capturedBookTitle);
     const genPromise = (async (): Promise<{ blob: Blob; timings: ChunkTiming[] } | null> => {
       try {
         let sentencesToSpeak: string[] = [];
@@ -3582,7 +3560,8 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           // only genuinely-missing sentences, serialized on the shared job map). When the voice language
           // matches the reader language, any page already viewed in split view costs ZERO here — no more
           // re-translating what was already paid for. It also feeds that language's memory + .txt.
-          const translated = await loadOrGeneratePageTranslation(capturedPage, '', capturedSentenceMap, capturedAudioLanguage);
+          const translated = await loadOrGeneratePageTranslation(capturedPage, '', capturedSentenceMap,
+            capturedAudioLanguage, beginUsageSession('Translation', capturedBookTitle), false, () => !stopped());
           sentencesToSpeak = (translated && translated.length === capturedSentenceMap.length)
             ? translated.map((t, i) => t || capturedSentenceMap[i].text) // fall back to original if a sentence didn't translate (no silent gaps)
             : capturedSentenceMap.map(m => m.text);
@@ -3595,7 +3574,6 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
 
         // This execution's TTS batches group into ONE "Audio generation" credit line (a re-run gets its
         // own new line). Translation above already ran under its own 'Translation' session.
-        beginUsageSession('Audio generation');
 
         const audioResults: (string | null)[] = new Array(batchedSentences.length).fill(null);
         let lastStreamedPrefix = 0;
@@ -3612,54 +3590,45 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           const p = buildPrefix();
           if (p.k <= lastStreamedPrefix || p.totalBytes <= 0) return;
           lastStreamedPrefix = p.k;
+          if (stopped() || audioGenKeyRef.current !== genKey) return;
           const url = URL.createObjectURL(pcmToWav(p.mergedBuffer.buffer, 24000));
-            setTimings(p.newTimings);
+          setTimings(p.newTimings);
           setAudioSrc(url);
         };
 
-        await processQueue<string, string | null>(
-          batchedSentences,
-          CONCURRENCY_LIMIT,
-          async (batchText, idx) => {
-            if (abortGenerationRef.current) return null;
-            // Reuse a previously-synthesized batch (same voice + exact text) — no charge, no API call.
-            try {
-              const cachedBatch = await getFile(batchAudioKey(capturedVoice, batchText));
-              if (cachedBatch) { const b64 = await cachedBatch.blob.text(); audioResults[idx] = b64; streamContiguousPrefix(); return b64; }
-            } catch { /* not cached → synthesize */ }
-            if (abortGenerationRef.current) return null;
-            setGenerationProgress(`PACKET_${idx + 1}_OF_${batchedSentences.length}`);
-            let result: string | null = null;
-            try {
-              result = await generateSpeech(batchText, capturedVoice, abortController.signal);
-            } catch (e: any) {
-              if (abortGenerationRef.current || e?.name === 'AbortError') return null; // stopped → not billed
-              throw e;
-            }
+        const batchAudio = shareBatch<string>();
+        await runBatches(batchedSentences, CONCURRENCY_LIMIT, async (batchText, idx) => {
+          const result = await batchAudio(batchText, async () => {
+            const key = batchAudioKey(capturedVoice, batchText);
+            const cached = await getFile(key).catch(() => null);
+            const audio = await cached?.blob.text().catch(() => null);
+            if (audio) return audio;
+            if (stopped()) return '';
+            if (audioGenKeyRef.current === genKey) setGenerationProgress(`PACKET_${idx + 1}_OF_${batchedSentences.length}`);
+            const generated = await generateSpeech(batchText, capturedVoice, abortController.signal, run);
+            if (!generated) throw new Error('Audio unavailable.');
+            await saveFile(key, new Blob([generated], { type: 'text/plain' }), {
+              filename: `Voice-batch-${capturedChapterLabel}-${capturedVoice.toUpperCase()}.txt`,
+              mimeType: 'text/plain', timestamp: Date.now(),
+              bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapterId,
+              componentSource: 'audiobook', fileType: 'audio-batch',
+            }).catch(() => {});
+            return generated;
+          }).catch(error => { if (stopped()) return ''; throw error; });
+          if (result) {
             audioResults[idx] = result;
-            if (result) {
-              // Persist this batch so a re-run / resume reuses it with no re-charge (translation-style).
-              saveFile(batchAudioKey(capturedVoice, batchText), new Blob([result], { type: 'text/plain' }), {
-                filename: `Voice-batch-${capturedChapterLabel}-${capturedVoice.toUpperCase()}.txt`,
-                mimeType: 'text/plain', timestamp: Date.now(),
-                bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapterId,
-                componentSource: 'audiobook', fileType: 'audio-batch',
-              }).catch(() => {});
-              streamContiguousPrefix();
-            }
-            return result;
-          },
-          () => abortGenerationRef.current
-        );
+            streamContiguousPrefix();
+          }
+        }, stopped, 300);
 
-        if (abortGenerationRef.current) {
+        if (stopped()) {
           // Stopped part-way: save the delivered contiguous prefix under the page key so returning to
           // the page replays it (instead of losing it). The per-batch cache above already lets a re-run
           // reuse the finished batches without re-charging.
           const p = buildPrefix();
           if (p.k > 0 && p.totalBytes > 0) {
             const pblob = pcmToWav(p.mergedBuffer.buffer, 24000);
-            saveFile(genKey, pblob, {
+            await saveFile(genKey, pblob, {
               filename: `Voice-${capturedAudioLanguage}-${capturedChapterLabel}-pg${capturedPage + 1}-${capturedVoice.toUpperCase()}.wav`,
               mimeType: 'audio/wav', timestamp: Date.now(),
               bookId: capturedBookId, bookTitle: capturedBookTitle, chapterId: capturedChapterId,
@@ -3673,7 +3642,8 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
           return null;
         }
 
-        // Build final complete audio
+        // Never persist a silent gap as a completed file.
+        if (!audioResults.length || audioResults.some(r => !r)) throw new Error('Audio incomplete.');
         const final = buildAudioFromResults(audioResults, sentencesToSpeak);
         const blob = pcmToWav(final.mergedBuffer.buffer, 24000);
 
@@ -3699,19 +3669,20 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
         trackGeneration({ bookId: capturedBookId, chapterIndex: capturedChapterId, module: 'voice', provider: 'gemini', model: 'tts', inputChars: sentencesToSpeak.join('').length, outputDurationMs: Math.round((final.totalBytes / BYTES_PER_SEC) * 1000) });
         return { blob, timings: final.newTimings };
       } catch (e: any) {
-        console.error('TTS generation failed:', e);
+        if (stopped() || audioGenKeyRef.current !== genKey) return null;
+        setReadPartial(true);
+        logGenerationPartial('tts',run);
         trackGeneration({ bookId: capturedBookId, chapterIndex: capturedChapterId, module: 'voice', status: 'failed', errorMessage: e.message });
         if (isInsufficientCreditsError(e)) { outOfCredits(); setGenerationProgress(""); return null; }
         setAudioError("Failed to generate audio, try again later.");
         setGenerationProgress("");
         return null;
       } finally {
-        endUsageSession();
-        inflightAudioMap.delete(genKey);
+        if (inflightAudioMap.get(genKey)?.run === run) inflightAudioMap.delete(genKey);
       }
     })();
 
-    inflightAudioMap.set(genKey, { promise: genPromise, abort: () => { abortGenerationRef.current = true; abortController.abort(); } });
+    inflightAudioMap.set(genKey, { run, signal:abortController.signal, promise:genPromise, abort: () => abortController.abort() });
 
     try {
       const result = await genPromise;
@@ -3725,7 +3696,7 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
       if (isInsufficientCreditsError(e)) { outOfCredits(); setGenerationProgress(""); }
       else { setAudioError("Failed to generate audio, try again later."); setGenerationProgress(""); }
     } finally {
-      if (audioGenKeyRef.current === genKey) setIsGenerating(false);
+      if (audioGenKeyRef.current === genKey && activeAudioRef.current === abortController) setIsGenerating(false);
     }
   };
 
@@ -3806,12 +3777,6 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
     currentPage < pages.length - 1 ||
     (onChapterChange && currentChapterIndex >= 0 && currentChapterIndex < allChapters.length - 1);
 
-  const currentTranslationIdentity = translationIdentityFor(
-    currentPage,
-    currentPageText,
-    flatSentenceMap,
-    settings.targetLanguage
-  );
   const translationByIndex = new Map<number, string>();
   if (translationState.identity === currentTranslationIdentity) {
     Object.entries(translationState.byIndex).forEach(([index, translated]) => {
@@ -6135,15 +6100,18 @@ export const AudioBook: React.FC<Props> = ({ chapter, allChapters, fileContext, 
                       }
                     : undefined;
                   // Body-text alignment. 'auto' mirrors the source (justify + hyphenation when the PDF
-                  // is justified, else the default left); 'justify'/'left' force it. Never applied to a
-                  // heading, list, index, or an explicitly aligned display block.
+                  // is justified, else the default left). Justify and right alignment apply to
+                  // body paragraphs and preserve explicitly aligned blocks.
                   const alignPref = settings.textAlign ?? 'auto';
-                  const justifyBody = !isListRole && !isHeadingRole && !isIndexChapter && !effectiveAlign && !isBulletParagraph
-                    && !isNotesSectionHeadingParagraph(para.original)
+                  const canAlignBody = !isListRole && !isHeadingRole && !isIndexChapter && !effectiveAlign && !isBulletParagraph
+                    && !isNotesSectionHeadingParagraph(para.original);
+                  const justifyBody = canAlignBody
                     && (alignPref === 'justify' || (alignPref === 'auto' && fileContext.sourceJustified === true));
                   const justifyStyle: React.CSSProperties = justifyBody
                     ? ({ textAlign: 'justify', hyphens: 'auto', WebkitHyphens: 'auto', overflowWrap: 'break-word' } as React.CSSProperties)
-                    : (alignPref === 'left' && !effectiveAlign ? { textAlign: 'left' } : {});
+                    : (alignPref === 'left' && !effectiveAlign) || (alignPref === 'right' && canAlignBody)
+                      ? { textAlign: alignPref }
+                      : {};
 
                   const _plainBody = (
                     <div key={`${currentTranslationIdentity}-plain-p-${pIdx}`} className="w-full space-y-0" style={{ ...bulletBlockStyle, ...indexIndentStyle, ...(isIndexChapter ? { breakInside: 'avoid' } : {}) }}>

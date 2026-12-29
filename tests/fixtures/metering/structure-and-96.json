@@ -1,0 +1,86 @@
+{
+  "invoiceVerified": false,
+  "events": [
+    {
+      "stage": "start",
+      "at": 1798262253363,
+      "chars": 113873,
+      "chapters": 82
+    },
+    {
+      "stage": "preflight",
+      "outputLimit": 4096,
+      "ms": 271,
+      "structureIn": 24571,
+      "indexIn": 28969,
+      "firstBatch": 24445,
+      "maximum": 23,
+      "passages": 114
+    },
+    {
+      "stage": "structure",
+      "stop": "MAX_TOKENS",
+      "outputLimit": 4096,
+      "input": 24571,
+      "output": 4077,
+      "cached": null,
+      "thoughts": null,
+      "delivered": false,
+      "ms": 16705
+    },
+    {
+      "stage": "preflight",
+      "outputLimit": 8192,
+      "ms": 295,
+      "structureIn": 24571,
+      "indexIn": 28969,
+      "firstBatch": 24445,
+      "maximum": 32,
+      "passages": 114
+    },
+    {
+      "stage": "structure",
+      "stop": "STOP",
+      "outputLimit": 8192,
+      "input": 24571,
+      "output": 4116,
+      "cached": 22546,
+      "thoughts": null,
+      "delivered": true,
+      "returned": 82,
+      "hits": 82,
+      "exactOrder": true,
+      "credits": 12,
+      "review": false,
+      "ms": 17152
+    },
+    {
+      "stage": "index",
+      "units": 96,
+      "expected": 24445,
+      "actual": 24445,
+      "matches": true,
+      "ms": 1682
+    },
+    {
+      "stage": "complete",
+      "ok": true,
+      "counts": 6,
+      "generations": 2,
+      "batches": 1,
+      "exposureNanoUSD": 263366400,
+      "at": 1798262289468
+    }
+  ],
+  "estimatedNanoUSD": {
+    "uncachedInput": 750,
+    "cachedInput": 75,
+    "output": 3750,
+    "embeddingInput": 200,
+    "structure4096": 33717000,
+    "structure8192": 18644700,
+    "embedding96": 4889000,
+    "total": 57250700
+  },
+  "approvedBudgetUSD": 0.3
+}

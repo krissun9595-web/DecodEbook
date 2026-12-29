@@ -1,12 +1,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { trackFunnel } from '../utils/funnel';
-import { LogIn, UserPlus, Github, Mail, Key, Loader2, Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { LogIn, UserPlus, Github, Mail, Key, Loader2, Eye, EyeOff, ArrowLeft, AlertTriangle } from 'lucide-react';
 import { Privacy } from './ui/glyphs';
 import { StatusMessage } from './ui/StatusMessage';
 import BrandMark from './ui/BrandMark';
 import {
-  signIn, signUp, signInWithOAuth, resetPassword,
+  signIn, signUp, signInWithOAuth, resetPassword, updatePassword,
   isSupabaseConfigured
 } from '../services/supabase';
 import type { User } from '@supabase/supabase-js';
@@ -25,18 +25,56 @@ interface AuthGateProps {
   initialMode?: 'login' | 'signup';
   /** Escape hatch back to the landing page (renders a ← Back button). */
   onBack?: () => void;
+  /** A message to show up front (e.g. why an emailed auth link was rejected). */
+  initialError?: string;
+  /** Non-null while a password-recovery session is active: the gate shows ONLY the
+   *  set-new-password form (value = the account email, may be ''). */
+  recoveryEmail?: string | null;
+  onRecoveryComplete?: () => void;
+  onRecoveryCancel?: () => void | Promise<void>;
 }
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 'login', onBack }) => {
+const MIN_PASSWORD_LENGTH = 8;
+
+export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 'login', onBack, initialError = '', recoveryEmail = null, onRecoveryComplete, onRecoveryCancel }) => {
+  const recovering = recoveryEmail !== null;
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [recoveryDone, setRecoveryDone] = useState(false);
   const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
   const [success, setSuccess] = useState('');
   const inAppBrowser = isInAppBrowser();
+  const callbackError = error && error === initialError ? error.split(/(?<=\.) /, 2) : null;
+  // The notice is set after bootstrap, which can be after this gate first mounted.
+  useEffect(() => { if (initialError) setError(initialError); }, [initialError]);
+
+  const handleSetNewPassword = async () => {
+    if (loading || recoveryDone) return;
+    if (newPassword.length < MIN_PASSWORD_LENGTH) { setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`); return; }
+    if (newPassword !== confirmPassword) { setError('Passwords do not match'); return; }
+    setLoading(true); setError('');
+    try {
+      await updatePassword(newPassword);
+      trackAuth('password_reset');
+      setRecoveryDone(true);
+      setSuccess('Password updated. Signing you in…');
+      setTimeout(() => onRecoveryComplete?.(), 1200);
+    } catch (e: any) { setError(e.message || 'Could not update password'); }
+    finally { setLoading(false); }
+  };
+
+  const handleCancelRecovery = async () => {
+    if (loading || recoveryDone) return;
+    setLoading(true); setError(''); setSuccess('');
+    try { await onRecoveryCancel?.(); }
+    finally { setLoading(false); setNewPassword(''); setConfirmPassword(''); }
+  };
 
   useEffect(() => { trackFunnel('auth_open'); }, []); // funnel: gate shown
   const handleAuth = async () => {
@@ -76,7 +114,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
   return (
     <div className="fixed inset-0 z-[300] flex justify-center overflow-y-auto bg-void-0">
       <div className="absolute inset-0 bg-grid opacity-20 pointer-events-none"></div>
-      {onBack && (
+      {onBack && !recovering && (
         <button type="button" onClick={onBack}
           className="absolute left-4 top-4 z-20 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest text-zinc-500 transition-colors hover:text-neon-cyan">
           <ArrowLeft size={13} /> Back
@@ -89,10 +127,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
           <p className="text-[10px] text-zinc-600 font-mono uppercase tracking-widest">V.1.0 // Book Decoding Interface</p>
         </div>
 
-        {error && <div className="mb-4"><StatusMessage variant="error" title={error} inline /></div>}
+        {callbackError ? (
+          <div role="alert" className="mb-4 flex flex-col items-center gap-1.5 text-center font-mono text-[11px] leading-5 text-neon-red">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <div>
+              {callbackError.map(line => <p key={line}>{line}</p>)}
+            </div>
+          </div>
+        ) : error && <div className="mb-4"><StatusMessage variant="error" title={error} inline /></div>}
         {success && <div className="mb-4"><StatusMessage variant="success" title={success} inline /></div>}
 
-        {inAppBrowser && (
+        {inAppBrowser && !recovering && (
           <div className="mb-4 p-3 bg-amber-950/20 border border-amber-900/40 rounded-lg space-y-2">
             <p className="text-[11px] text-amber-400 font-mono leading-relaxed text-center">
               Open in your browser for the best experience
@@ -103,7 +148,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthChange, initialMode = 
           </div>
         )}
 
-        {mode === 'forgot' ? (
+        {recovering ? (
+          <form className="space-y-4" onSubmit={e => { e.preventDefault(); handleSetNewPassword(); }}>
+            <p className="text-xs text-zinc-500 font-mono leading-relaxed text-center">
+              Set a new password{recoveryEmail ? <> for <span className="text-zinc-300 break-all">{recoveryEmail}</span></> : null}.
+            </p>
+            {/* Hidden username field so password managers file the new password under this account. */}
+            <input type="email" name="email" autoComplete="username" value={recoveryEmail || ''} readOnly hidden />
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 bg-void-1 border border-zinc-800 rounded px-3 py-2.5">
+                <Key size={14} className="text-zinc-600 shrink-0" />
+                <input id="gate-new-password" name="new-password" autoComplete="new-password" autoFocus aria-label="New password" value={newPassword} onChange={e => setNewPassword(e.target.value)} type={showPassword ? 'text' : 'password'} placeholder="new password" className="bg-transparent text-xs text-zinc-300 outline-none w-full font-mono" />
+                <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="!min-h-0 p-1 -my-1 text-zinc-600 hover:text-zinc-400 transition-colors shrink-0">
+                  {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+              <div className="flex items-center gap-2 bg-void-1 border border-zinc-800 rounded px-3 py-2.5">
+                <Key size={14} className="text-zinc-600 shrink-0" />
+                <input id="gate-confirm-password" name="confirm-password" autoComplete="new-password" aria-label="Confirm new password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} type={showPassword ? 'text' : 'password'} placeholder="confirm new password" className="bg-transparent text-xs text-zinc-300 outline-none w-full font-mono" />
+              </div>
+            </div>
+            <button type="submit" disabled={loading || recoveryDone} className="w-full min-h-[2.75rem] py-2.5 bg-neon-cyan text-[var(--on-accent)] font-bold rounded text-xs font-mono uppercase tracking-widest hover:brightness-110 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
+              {loading && <Loader2 size={14} className="animate-spin" />}
+              Save New Password
+            </button>
+            <button type="button" onClick={handleCancelRecovery} disabled={loading || recoveryDone} className="w-full py-2 text-zinc-500 hover:text-neon-cyan text-[10px] font-mono uppercase tracking-widest transition-colors disabled:opacity-50">
+              Cancel &amp; Sign Out
+            </button>
+          </form>
+        ) : mode === 'forgot' ? (
           <div className="space-y-4">
             <p className="text-xs text-zinc-500 font-mono leading-relaxed text-center">
               Enter your email to receive a password reset link.

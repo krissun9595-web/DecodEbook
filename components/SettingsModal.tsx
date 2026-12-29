@@ -1,17 +1,20 @@
 
 import React, { useEffect } from 'react';
 import { NativeSelect } from './ui/NativeSelect';
-import { Globe, Highlighter, PenLine, Type, AlignJustify, AlignLeft, MoveHorizontal, Cpu, MessageSquare, AudioLines, ImageIcon, Film, CaseSensitive, ALargeSmall, Send, Palette } from 'lucide-react';
+import { Globe, Sparkles, ExternalLink, Highlighter, PenLine, Type, AlignJustify, AlignLeft, MoveHorizontal, Cpu, MessageSquare, AudioLines, ImageIcon, Film, CaseSensitive, ALargeSmall, Send, Palette } from 'lucide-react';
 import { CloseButton } from './ui/CloseButton';
 import { Engine } from './ui/glyphs';
 import { AppSettings, ThemeColor, ThemeName, themesEnabled } from '../types';
 import { inkLineStyle } from '../utils/inkLine';
+import type { GenMode } from '../services/gemini';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
   settings: AppSettings;
   onUpdate: (newSettings: AppSettings) => void;
+  genMode: GenMode;
+  onModeChange: (mode: GenMode) => void;
 }
 
 // Interface themes — each swatch previews its own bg/text/accent with INLINE colors
@@ -102,7 +105,7 @@ const LANGUAGES = [
   'Vietnamese'
 ];
 
-export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUpdate }) => {
+export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUpdate, genMode, onModeChange }) => {
   // The wavy ink preview embeds the color in an SVG data-URI — var() is dead there; resolve the hex.
   const accentHex = (typeof window !== 'undefined' && getComputedStyle(document.documentElement).getPropertyValue('--neon-cyan').trim()) || '#00f3ff';
   useEffect(() => {
@@ -145,6 +148,35 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
               ))}
             </NativeSelect>
           </div>
+
+          <section className="space-y-3" aria-labelledby="generation-mode-title">
+            <h3 id="generation-mode-title" className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest font-mono text-neon-cyan">
+              <Sparkles size={18} /> Generation_Mode
+            </h3>
+            <div className="content-panel space-y-2 rounded-sm p-3 font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-neon-cyan">{genMode === 'premium' ? 'Ultra' : 'Core'}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Ultra generation mode"
+                  aria-checked={genMode === 'premium'}
+                  onClick={() => onModeChange(genMode === 'premium' ? 'balanced' : 'premium')}
+                  className={`relative h-4 w-8 !min-h-0 shrink-0 rounded-full transition-colors ${genMode === 'premium' ? 'bg-neon-cyan/30' : 'bg-zinc-700'}`}
+                >
+                  <span className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-neon-cyan transition-transform ${genMode === 'premium' ? 'translate-x-4' : ''}`} />
+                </button>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-[10px] leading-3 text-zinc-500">
+                  {genMode === 'premium' ? 'Deeper analysis with more capable models where available. May use more credits.' : 'Everyday reading with lower credit use.'}
+                </p>
+                <a href="/docs/core-vs-ultra" target="_blank" rel="noopener" className="flex shrink-0 items-center gap-1 text-[9px] uppercase tracking-widest text-zinc-500 transition hover:text-neon-cyan">
+                  <ExternalLink size={9} /> Compare
+                </a>
+              </div>
+            </div>
+          </section>
 
           {/* Interface Theme — picks the background/texture AND remaps the 7 highlight slots below.
               Hidden while the prod theme launch is gated (types.ts themesEnabled). */}
@@ -314,11 +346,11 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onUp
                     <span>Alignment</span>
                  </div>
                 <div className="flex bg-zinc-900 p-1 rounded-sm border border-zinc-800">
-                {(['auto', 'justify', 'left'] as const).map((al) => (
+                {(['auto', 'justify', 'left', 'right'] as const).map((al) => (
                     <button
                     key={al}
                     onClick={() => onUpdate({ ...settings, textAlign: al })}
-                    title={al === 'auto' ? 'Mirror the source (justify + hyphenation when the book is justified)' : al === 'justify' ? 'Justify with hyphenation' : 'Left-aligned (ragged right)'}
+                    title={al === 'auto' ? 'Mirror the source (justify + hyphenation when the book is justified)' : al === 'justify' ? 'Justify with hyphenation' : al === 'right' ? 'Right-aligned (ragged left)' : 'Left-aligned (ragged right)'}
                     className={`flex-1 !min-h-0 py-1.5 rounded-sm text-[10px] font-bold uppercase tracking-wide transition-colors ${
                         (settings.textAlign ?? 'auto') === al ? 'bg-zinc-800 text-neon-cyan shadow' : 'text-zinc-500 hover:text-zinc-300'
                     }`}

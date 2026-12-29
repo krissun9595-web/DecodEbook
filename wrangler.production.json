@@ -1,0 +1,95 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "decodebook0219",
+  "main": "worker/index.ts",
+  "compatibility_date": "2024-11-01",
+  "assets": {
+    "directory": "./.wrangler/book-053-dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "build": {
+    "command": "npm run build:book-staging"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true,
+      "persist": true
+    }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "RATE_LIMIT",
+      "id": "48a66e5ac6d246449e07c02fc2b3f51c"
+    }
+  ],
+  "vars": {
+    "STRIPE_PLUS_PRICE_ID": "price_1UMKhHC4Xp42vcb2L9Ja1erD",
+    "STRIPE_PRO_PRICE_ID": "price_1UfFNFC4Xp42vcb2zrB4MTre",
+    "STRIPE_PACK_PLUS_S_PRICE_ID": "price_1UMKhIC4Xp42vcb26QnZKWi2",
+    "STRIPE_PACK_PLUS_M_PRICE_ID": "price_1UMKhIC4Xp42vcb22jxyN9aY",
+    "STRIPE_PACK_PLUS_L_PRICE_ID": "price_1UMKhIC4Xp42vcb2NHsf4FKv",
+    "STRIPE_PACK_PRO_S_PRICE_ID": "price_1UfFMXC4Xp42vcb2R4JKq8TQ",
+    "STRIPE_PACK_PRO_M_PRICE_ID": "price_1UfFMXC4Xp42vcb2S1yfHIiS",
+    "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFMXC4Xp42vcb2LCau666P",
+    "BILLING_PLAN_CHANGES_ENABLED": "true",
+    "STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID": "price_1Up0PzC4Xp42vcb2oC1E5t6l",
+    "BILLING_UPGRADE_TAX_MODE": "exclusive",
+    "ENVIRONMENT": "production",
+    "AI_DELIVERY_RELEASE": "v1",
+    "BOOK_PREPARATION_RELEASE": "053",
+    "BOOK_PREPARATION_PAUSED": "false",
+    "RETRIEVAL_DAILY_LIMITS": {
+      "account": {
+        "document": 5000,
+        "query": 200
+      },
+      "site": {
+        "document": 20000,
+        "query": {
+          "mode": "monitor",
+          "recordAt": 800,
+          "alertAbove": 10000
+        }
+      }
+    },
+    "AI_TRANSLATION_RELEASE": "medium-full-v1"
+  },
+  "secrets": {
+    "required": [
+      "GEMINI_API_KEY",
+      "GEMINI_EMBEDDING_API_KEY",
+      "SUPABASE_URL",
+      "SUPABASE_ANON_KEY",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "DEEPSEEK_API_KEY",
+      "BYTEPLUS_API_KEY",
+      "RETRIEVAL_ALERT_KEY",
+      "RETRIEVAL_ALERT_FROM",
+      "RETRIEVAL_ALERT_TO"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RETRIEVAL_BUDGET",
+        "class_name": "RetrievalBudget"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "retrieval-production-v1",
+      "new_sqlite_classes": [
+        "RetrievalBudget"
+      ]
+    }
+  ],
+  "keep_vars": true
+}

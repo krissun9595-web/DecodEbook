@@ -5,7 +5,7 @@ import { NativeSelect } from './ui/NativeSelect';
 import { Lightbulb, Image as ImageIcon, Download, RefreshCw, Settings2, Hexagon, Globe, Archive, PlayCircle, Play, Square, Sparkles, Maximize, ChevronLeft, ChevronRight, Copy, Share2 } from 'lucide-react';
 import { genButton } from '../utils/genButton';
 import { Concept, Chapter, FileContext } from '../types';
-import { extractConcepts, generateConceptImage, logGenerationPartial, beginUsageSession, endUsageSession, estimateImageCredits } from '../services/gemini';
+import { extractConcepts, generateConceptImage, logGenerationPartial, beginUsageSession, type UsageSession, estimateImageCredits } from '../services/gemini';
 import { Loader } from './ui/Loader';
 import { LoaderScroll } from './ui/LoaderScroll';
 import { LoaderBreath } from './ui/LoaderBreath'; // backup option (breathing >_)
@@ -73,6 +73,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
   useEffect(() => { try { localStorage.setItem('visualizer_ratio', selectedRatio); } catch {} }, [selectedRatio]);
 
   const abortRef = useRef<boolean>(false);
+  const activeRun = useRef<UsageSession | undefined>(undefined);
   const generatingRef = useRef<boolean>(false); // true during an INITIATE/generate cycle — pauses the cache-load effect so it can't clobber in-progress results
   // Non-null → the user ran out of credits; render the HAZARD notice instead of charging.
   const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
@@ -131,7 +132,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
     return () => { cancelled = true; };
   }, [concepts, bookId, chapter.id, selectedStyle, selectedRatio]);
 
-  const handleGenerateImage = async (concept: Concept, forceRegenerate = false, preChecked = false) => {
+  const handleGenerateImage = async (concept: Concept, forceRegenerate = false, preChecked = false, run = beginUsageSession('Image generation',bookTitle)) => {
     if (loadingImages[concept.term] && !forceRegenerate) return;
     const key = buildCacheKey(bookId, chapter.id, 'concept-image', slugify(concept.term), selectedStyle, selectedRatio);
     // Never re-charge for an image already generated at this style+ratio — load the cached one.
@@ -150,7 +151,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
     setLoadingImages(prev => ({ ...prev, [concept.term]: true }));
     setImgError(null);
     try {
-      const imgUrl = await generateConceptImage(concept.visualPrompt, selectedStyle, selectedRatio);
+      const imgUrl = await generateConceptImage(concept.visualPrompt, selectedStyle, selectedRatio, run);
       setImages(prev => ({ ...prev, [concept.term]: imgUrl }));
       trackGeneration({ bookId, chapterIndex: chapter.id, module: 'visualizer', provider: 'gemini', inputChars: concept.visualPrompt.length });
       try {
@@ -185,13 +186,14 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
       generatingRef.current = false;
       setIsGeneratingAll(false);
       setIsInitializing(false);
-      logGenerationPartial('generateImage'); // stopped part-way → tag delivered images "(Partial)"
+      logGenerationPartial('generateImage', activeRun.current); // stopped part-way → tag delivered images "(Partial)"
       return;
     }
 
     abortRef.current = false;
     generatingRef.current = true;
-    beginUsageSession('Image generation'); // fold concept-extraction + all images into ONE history line
+    const run = beginUsageSession('Image generation',bookTitle);
+    activeRun.current = run;
     try {
     setCreditTier(null); // fresh attempt — clear any prior out-of-credits notice
     let activeConcepts = concepts;
@@ -209,7 +211,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
           // Concept extraction costs credits — gate before the call.
           const gate = await ensureCredits('extractConcepts');
           if (!gate.ok) { setCreditTier(gate.tier); setIsInitializing(false); generatingRef.current = false; return; }
-          extracted = await extractConcepts(fileContext, chapter);
+          extracted = await extractConcepts(fileContext, chapter, run);
           saveFile(conceptsKey(), new Blob([JSON.stringify(extracted)], { type: 'application/json' }), {
             filename: `Concepts-${chapterFileLabel(chapter, allChapters)}.json`, mimeType: 'application/json', timestamp: Date.now(),
             bookId, bookTitle, chapterId: chapter.id, componentSource: 'visualizer', fileType: 'concepts',
@@ -251,7 +253,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
         const batch = targets.slice(i, i + BATCH_SIZE);
         await Promise.all(batch.map(concept => {
             if (abortRef.current) return Promise.resolve();
-            return handleGenerateImage(concept, forceRegen, true);
+            return handleGenerateImage(concept, forceRegen, true, run);
         }));
     }
     setIsGeneratingAll(false);
@@ -259,7 +261,7 @@ export const Visualizer: React.FC<Props> = ({ chapter, allChapters, fileContext,
     // Reflect the just-generated images for the current style/ratio (the effect was paused).
     setHasInitiated(true);
     } finally {
-      endUsageSession();
+      if (activeRun.current === run) activeRun.current = undefined;
     }
   };
 

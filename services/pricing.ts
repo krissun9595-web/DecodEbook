@@ -222,7 +222,7 @@ export const GATE_COSTS: Record<string, number> = {
   quickDefinition: 1,          //  single call, flat 1 credit (was 2 when Define double-called)
   tts: 15,                     //  max 13 (per read-aloud batch)
   // measured text (whole-chapter input) — calibrated conservative from usage
-  chat: 50,                    //  max 45 (premium pro + thinking)
+  // Chat has no flat gate. Its Worker quote uses the full prompt and the model's output budget.
   analyzeBookStructure: 15,    //  max 10
   extractConcepts: 50,         //  max 45
   // extractChapterText is LOCAL-only (slices already-extracted source text, no LLM call) → never
@@ -240,6 +240,7 @@ export const GATE_COSTS: Record<string, number> = {
 const GATE_FALLBACK = 5;
 export function gateCost(action: string): number {
   const key = action.startsWith('text:') ? 'translate' : action;
+  if (key === 'chat') return Infinity; // A static check cannot authorize an unquoted chat.
   return GATE_COSTS[key] ?? GATE_FALLBACK;
 }
 

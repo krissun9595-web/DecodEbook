@@ -34,85 +34,112 @@ function labelFor(e: CreditHistoryEntry): string {
   return e.reason || e.type;
 }
 
-// The friendly label a consumption row groups under (all 'text:*' + translate → "Translation", etc.).
-const labelKeyFor = (action: string): string => {
-  const key = action?.startsWith('text:') ? 'translate' : action;
-  return ACTION_LABELS[key] || action || 'Usage';
-};
+interface DisplayRow { group?: string; usageRowId?: string; parts?: DisplayRow[]; id?: string; created_at: string; periodStart?: string; label: string; book?: string; delta: number; type: string; mode?: string; balance?: number; }
 
-interface DisplayRow { created_at: string; label: string; book?: string; delta: number; type: string; mode?: string; balance?: number; }
-
-// Balanced vs Premium — only for functions the mode toggle actually switches. Fixed internal steps
-// (book analysis, concept extraction, video prompt) and TTS always use the same model regardless of
-// mode, so they'd be misleading as "Balanced"; they get a blank (—). For the mode-switched ones the
-// tier is read from the served model: gemini-pro / pro-image / veo = Premium, else Balanced.
-const MODE_SWITCHED = new Set(['translate', 'chat', 'quickDefinition', 'podcastScript', 'generateImage', 'redrawFigureTranslated', 'videoVeo', 'videoSeedance', 'videoSeedanceFast']);
-function modeForRow(action?: string, model?: string): string {
-  if (!model || model === '__partial__') return '';
-  const key = action?.startsWith('text:') ? 'translate' : (action || '');
-  if (!MODE_SWITCHED.has(key)) return '';
-  const m = model.toLowerCase();
-  if (/tts/.test(m)) return '';
-  if (/gemini[-\d.]*pro|pro-image|veo/.test(m)) return 'Ultra';
-  return 'Core';
+// PostgREST returns decimal bigint IDs as strings. Keep the precision even past 2^53.
+function compareIds(a = '', b = '') {
+  return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-// One "generate" fires many API calls → many rows. Collapse a single EXECUTION's rows into ONE line:
-// primarily by its per-execution session id (so a re-run or a different page is its OWN immutable line,
-// never merged with a previous one), and — only for legacy/session-less rows — by a tight label+book
-// burst as a fallback. Tag "(Partial)" when a stop-marker belongs to the same execution. Additions pass
-// through unchanged. This keeps history readable without exposing per-batch amounts.
-const GROUP_GAP_MS = 5 * 60 * 1000;
-function buildDisplayRows(entries: CreditHistoryEntry[]): DisplayRow[] {
-  const consume = entries.filter(e => e.type === 'consume');
-  const markers = entries.filter(e => e.type === 'partial-marker');
-  const others = entries.filter(e => e.type !== 'consume' && e.type !== 'partial-marker');
-  const rows: DisplayRow[] = [];
-
-  // 1) Session-tagged rows → one line PER EXECUTION (exact, immutable). Label is the session prefix.
-  const bySession = new Map<string, CreditHistoryEntry[]>();
-  const sessionless: CreditHistoryEntry[] = [];
-  for (const e of consume) {
-    if (e.session) { if (!bySession.has(e.session)) bySession.set(e.session, []); bySession.get(e.session)!.push(e); }
-    else sessionless.push(e);
-  }
-  for (const [sid, es] of bySession) {
-    const label = sid.split('#')[0] || labelKeyFor(es[0].reason);
-    const credits = es.reduce((s, e) => s + -e.delta, 0);
-    const latest = es.reduce((t, e) => (e.created_at > t ? e.created_at : t), es[0].created_at);
-    const partial = markers.some(m => m.session === sid);
-    rows.push({ created_at: latest, label: label + (partial ? ' (Partial)' : ''), book: es[0].book, delta: -credits, type: 'consume', mode: modeForRow(es[0].reason, (es.find(e => e.model) || es[0]).model) });
-  }
-
-  // 2) Legacy / single-call rows (no session) → burst-group by label+book as a fallback.
-  const asc = [...sessionless].sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
-  interface G { label: string; book?: string; startMs: number; endMs: number; endIso: string; credits: number; model?: string; action?: string; }
-  const groups: G[] = [];
-  const lastIdx = new Map<string, number>();
-  for (const e of asc) {
-    const label = labelKeyFor(e.reason);
-    const k = `${label}|${e.book || ''}`;
-    const ms = new Date(e.created_at).getTime();
-    const gi = lastIdx.get(k);
-    if (gi != null && ms - groups[gi].endMs <= GROUP_GAP_MS) {
-      groups[gi].endMs = ms; groups[gi].endIso = e.created_at; groups[gi].credits += -e.delta;
-    } else {
-      groups.push({ label, book: e.book, startMs: ms, endMs: ms, endIso: e.created_at, credits: -e.delta, model: e.model, action: e.reason });
-      lastIdx.set(k, groups.length - 1);
+// A Stripe test clock advances the billing period, not the database clock.
+// The trigger writes expiry -> monthly grant -> plan receipt, but only the grant
+// is dated at the period start. Pair it with the confirmed posting in this
+// user's ledger, after grant deduplication. Never rewrite the source timestamps.
+function monthlyPostingTimes(entries: CreditHistoryEntry[]) {
+  const posted = new Map<CreditHistoryEntry, string>();
+  const ledger = entries.filter(e => e.id && /^\d+$/.test(e.id)).sort((a, b) => compareIds(a.id, b.id));
+  for (const [i, grant] of ledger.entries()) {
+    if (grant.type !== 'monthly' || grant.delta <= 0) continue;
+    const tier = /^Monthly credits · (Plus|Pro)$/.exec(grant.reason)?.[1];
+    if (!tier) continue;
+    const next = ledger[i + 1], prev = ledger[i - 1];
+    const start = Date.parse(grant.created_at);
+    if (next?.type === 'subscription' && next.delta === 0 &&
+        /^(?:Switched to|Welcome to) (Plus|Pro)\b/.exec(next.reason)?.[1] === tier &&
+        Date.parse(next.created_at) < start) {
+      posted.set(grant, next.created_at);
+    } else if (start > Date.now() && prev?.type === 'monthly' && prev.delta < 0 &&
+        prev.reason === `Unused ${tier} credits reset` && Date.parse(prev.created_at) < start) {
+      // A same-plan renewal has no plan-change receipt.
+      posted.set(grant, prev.created_at);
     }
   }
-  for (const g of groups) {
-    const partial = markers.some(m => {
-      if (m.session || labelKeyFor(m.reason) !== g.label || (m.book || '') !== (g.book || '')) return false;
-      const t = new Date(m.created_at).getTime();
-      return t >= g.startMs - GROUP_GAP_MS && t <= g.endMs + GROUP_GAP_MS;
-    });
-    rows.push({ created_at: g.endIso, label: g.label + (partial ? ' (Partial)' : ''), book: g.book, delta: -g.credits, type: 'consume', mode: modeForRow(g.action, g.model) });
+  return posted;
+}
+
+// Fixed steps have no mode. In particular, a definition uses a different
+// pair of models from a chapter translation. Do not guess from an unknown id.
+function modeForRow(action = '', model = ''): string {
+  const key = action.startsWith('text:') ? 'translate' : action;
+  const m = model.toLowerCase();
+  if (key === 'quickDefinition') {
+    if (m.startsWith('gemini-2.5-flash-lite')) return 'Core';
+    if (m.startsWith('gemini-3.6-flash')) return 'Ultra';
+    return '';
+  }
+  if (!['translate','chat','podcastScript','generateImage','videoVeo','videoSeedance','videoSeedanceFast'].includes(key)) return '';
+  if (/^(?:gemini-[\d.]+-pro|veo-)/.test(m)) return 'Ultra';
+  if (/^(?:gemini-[\d.]+-flash|deepseek-flash|dreamina-|fal-ai\/nano-banana-2)/.test(m)) return 'Core';
+  return '';
+}
+
+// Date.parse truncates postgres microseconds. Preserve the last three digits
+// and use the original bigint for ties within the same source.
+function postingOrder(a: DisplayRow, b: DisplayRow) {
+  const micros = (s: string) => Number(((/\.(\d+)/.exec(s)?.[1] || '') + '000000').slice(3,6));
+  return Date.parse(b.created_at) - Date.parse(a.created_at) ||
+    micros(b.created_at) - micros(a.created_at) ||
+    compareIds(b.id, a.id) || compareIds(b.usageRowId, a.usageRowId);
+}
+
+function buildDisplayRows(entries: CreditHistoryEntry[], balance?: number): DisplayRow[] {
+  const other = entries.filter(e => e.type !== 'consume' && e.type !== 'partial-marker');
+  const posted = monthlyPostingTimes(other);
+  const markers = new Set<string>();
+  const raw: DisplayRow[] = [];
+  for (const e of entries) {
+    if (e.type !== 'consume' && e.type !== 'partial-marker') {
+      const time = posted.get(e);
+      raw.push({ id: e.id, created_at: time ?? e.created_at, periodStart: time ? e.created_at : undefined,
+        label: labelFor(e), book: e.book, delta: e.delta, type: e.type });
+      continue;
+    }
+    // Never concatenate a user-provided session label into a visible action.
+    // Group only an explicit execution, its billable item and the same book.
+    const action = e.reason?.startsWith('text:') ? 'translate' : e.reason;
+    const label = action === 'analyzeBookStructure' && e.session?.startsWith('Book#')
+      ? 'Book' : ACTION_LABELS[action] || 'Usage';
+    const group = e.session ? JSON.stringify([e.session, label, e.book || '']) : undefined;
+    if (e.type === 'partial-marker') {
+      if (group) markers.add(group);
+      continue;
+    }
+    raw.push({ group, usageRowId: e.usageRowId, label, book: e.book, type: e.type,
+      delta: e.delta, mode: modeForRow(action, e.model), created_at: e.created_at });
   }
 
-  // 3) additions (packs / bonus / renewal) pass through unchanged.
-  for (const o of others) rows.push({ created_at: o.created_at, label: labelFor(o), book: o.book, delta: o.delta, type: o.type });
-  return rows.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  // Compute the posted balance *before* folding a sequence into one line.
+  // Other activity can settle in the middle of a translation or audio session.
+  const rows: DisplayRow[] = [];
+  const groups = new Map<string, DisplayRow>();
+  for (const item of raw.sort(postingOrder)) {
+    if (balance != null) {
+      item.balance = balance;
+      balance -= item.delta;
+    }
+    if (!item.group) { rows.push(item); continue; }
+    const group = groups.get(item.group);
+    if (group) {
+      group.delta += item.delta;
+      group.parts!.push(item);
+      if (group.mode !== item.mode) group.mode = 'Mixed';
+    } else {
+      const first = { ...item, parts: [item], label: item.label + (markers.has(item.group) ? ' (Partial)' : '') };
+      rows.push(first);
+      groups.set(item.group, first);
+    }
+  }
+  return rows;
 }
 
 // YYYY-MM-DD HH:MM:SS
@@ -171,10 +198,9 @@ function deriveMonthlyRows(notes: CreditHistoryEntry[], consumption: CreditHisto
       let segTier = startTier;
       for (const e of events) {
         if (e.t > pStart && e.t < pEnd && e.tier !== 'free' && e.tier !== segTier) {
-          // Adjustment = the REAL change in available monthly at the switch, accounting for usage already
-          // spent this period. For a plain upgrade (no overflow) this equals newN−oldN; after an overflow
-          // (used > oldN, which drew packs that aren't refunded) it's smaller — so the ledger stays exact.
-          const usedSoFar = consIn(pStart, e.t);
+          // Only the original allowance can carry into a larger allowance.
+          // An overage was already paid for from bonus or pack credits.
+          const usedSoFar = Math.min(MONTHLY_N(segTier), consIn(pStart, e.t));
           const d = Math.max(0, MONTHLY_N(e.tier) - usedSoFar) - Math.max(0, MONTHLY_N(segTier) - usedSoFar);
           if (d !== 0) out.push({ delta: d, type: 'monthly',
             reason: `Plan credit adjustment · ${tierLabel(e.tier)}`, created_at: new Date(e.t).toISOString() });
@@ -195,51 +221,49 @@ function deriveMonthlyRows(notes: CreditHistoryEntry[], consumption: CreditHisto
   return out;
 }
 
+// Actual ledger deltas take precedence. Only estimate dates before the first
+// recorded monthly event for older histories. Never synthesize a second grant
+// when the paid period and its receipt arrive in different seconds.
+export function withMonthlyHistory(rows: CreditHistoryEntry[], account?: { tier: string; periodStart: string; monthly: number }) {
+  const actual = rows.filter(r => r.type === 'monthly');
+  const cutoff = Math.min(...actual.map(r => Date.parse(r.created_at)));
+  const legacy = deriveMonthlyRows(
+    rows.filter(r => r.type === 'subscription' && Date.parse(r.created_at) < cutoff),
+    rows.filter(r => r.type === 'consume' && Date.parse(r.created_at) < cutoff)
+  ).filter(r => Date.parse(r.created_at) < cutoff && !actual.some(a =>
+    Math.sign(r.delta) === Math.sign(a.delta) && Math.abs(Date.parse(a.created_at) - Date.parse(r.created_at)) < 60000));
+  const started = Date.parse(account?.periodStart || '');
+  if (account && account.tier !== 'free' && account.monthly > 0 && Number.isFinite(started)) {
+    const hasGrant = [...actual, ...legacy].some(r => r.delta > 0 && !/adjustment/i.test(r.reason)
+      && Math.abs(Date.parse(r.created_at) - started) < 60000);
+    if (!hasGrant) {
+      const firstChange = [...actual, ...legacy].filter(r => /adjustment/i.test(r.reason) && Date.parse(r.created_at) >= started)
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
+      const tier = firstChange ? (firstChange.delta > 0 ? 'plus' : 'pro') : account.tier;
+      legacy.push({ delta: MONTHLY_N(tier), type: 'monthly', reason: 'Monthly credits · ' + tierLabel(tier), created_at: account.periodStart });
+    }
+  }
+  return [...rows, ...legacy];
+}
+
 // Credits cell: +N (added, cyan), −N (spent/refunded, zinc), or — for a delta-0 note (cancel/downgrade).
 const deltaText = (d: number): string => (d === 0 ? '—' : d > 0 ? `+${d}` : String(d));
 const deltaCls = (d: number): string => (d > 0 ? 'text-neon-cyan' : d === 0 ? 'text-zinc-600' : 'text-zinc-500');
 // Bonus GRANTS use the theme amber (same as the inbox 'bonus' color); everything else keeps deltaCls.
 const creditCls = (type: string, d: number): string => ((type === 'bonus' || type === 'earn') && d > 0 ? 'text-neon-amber' : deltaCls(d));
 
-// `account` carries the authoritative balance (from get_user_credits) so the running-balance column can
-// be ANCHORED to the real available total: the most-recent row's balance === current available, and older
-// rows are reconstructed by walking back through the deltas. This guarantees "shown balance = real balance".
-export function CreditHistory({ userId, account }: { userId?: string; account?: { tier: string; periodStart: string; monthly: number; used: number; pack: number; bonus: number } }) {
-  const [rows, setRows] = useState<CreditHistoryEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [monthOffset, setMonthOffset] = useState(0); // 0 = current, -1 = last month …
+interface HistoryAccount { tier: string; periodStart: string; monthly: number; used: number; pack: number; bonus: number }
 
-  useEffect(() => {
-    if (!userId) return;
-    setLoading(true);
-    fetchCreditHistory(userId, 500).then(setRows).catch(() => setRows([])).finally(() => setLoading(false));
-  }, [userId]);
-
-  if (!userId) return null;
-
-  // Derive monthly grant / renewal / expiry / switch rows across every paid stretch (increment ③).
-  const monthlyRows = deriveMonthlyRows(rows.filter(r => r.type === 'subscription'), rows.filter(r => r.type === 'consume'));
-  // Fallback: ensure the CURRENT open period has a grant even if its Welcome note is beyond the fetch window.
-  if (account && account.tier !== 'free' && account.monthly > 0 && account.periodStart
-      && !monthlyRows.some(r => r.delta > 0 && Math.abs(new Date(r.created_at).getTime() - new Date(account.periodStart).getTime()) < 60000)) {
-    monthlyRows.push({ delta: account.monthly, type: 'monthly',
-      reason: `Monthly credits · ${account.tier === 'pro' ? 'Pro' : 'Plus'}`, created_at: account.periodStart });
-  }
-  const all: CreditHistoryEntry[] = [...rows, ...monthlyRows];
+// Compute balances across month boundaries before filtering the selected month.
+export function creditHistoryRows(rows: CreditHistoryEntry[], account?: HistoryAccount): DisplayRow[] {
+  const all = withMonthlyHistory(rows, account);
 
   // Authoritative current balance = computed monthly remaining + packs + bonus (same math as get_user_credits).
   const currentAvailable = account
     ? Math.max(0, (account.monthly || 0) - (account.used || 0)) + (account.pack || 0) + (account.bonus || 0)
     : 0;
 
-  const now = new Date();
-  const selKey = monthKey(now) + monthOffset;
-  const monthLabel = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1)
-    .toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-
-  // Build ALL rows (every month), assign a running balance anchored to the real current available, THEN
-  // filter to the selected month — so each row's Balance is its true post-transaction balance.
-  let allRows = buildDisplayRows(all);            // newest-first
+  let allRows = buildDisplayRows(all, account ? currentAvailable : undefined);            // newest-first
   // Relabel subscription notes by tier TIMELINE (old+new rows): paid→paid change = "Switched to X";
   // first-paid / post-Free = "Welcome to X". A SAME-tier duplicate note (messy re-subscribe in testing)
   // is a no-op and is dropped. "— your plan is active" suffixes are trimmed.
@@ -269,14 +293,61 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
   for (const r of allRows) {
     if (r.type === 'consume' || r.book) continue;
     let short = ({ purchase: 'Credit pack', bonus: 'Bonus', earn: 'Bonus', refund: 'Refund', subscription: 'Plan' } as Record<string, string>)[r.type] || 'Account';
-    if (r.type === 'renewal') short = /expired/i.test(r.label) ? 'Expiry' : /switched|ended|reverted/i.test(r.label) ? 'Plan' : 'Renewal';
+    if (r.type === 'renewal' || r.type === 'monthly')
+      short = /expired|reset/i.test(r.label) ? 'Expiry' : /adjustment|switched|ended|reverted/i.test(r.label) ? 'Plan' : 'Renewal';
     r.book = r.label;
     r.label = short;
   }
-  let running = currentAvailable;
-  for (const r of allRows) { r.balance = running; running -= r.delta; }
-  const shown = allRows.filter(e => monthKey(new Date(e.created_at)) === selKey);
+  return allRows;
+}
 
+export function CreditHistory({ userId, account }: { userId?: string; account?: HistoryAccount }) {
+  const [history, setHistory] = useState<{ owner: string; rows: CreditHistoryEntry[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [monthOffset, setMonthOffset] = useState(0);
+  const [open, setOpen] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => { setMonthOffset(0); setOpen(undefined); }, [userId]);
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    const {signal} = controller;
+    setLoading(true);
+    setFailed(false);
+    fetchCreditHistory(userId, 500, signal).then(rows => {
+      if (!signal.aborted) setHistory({ owner: userId, rows });
+    }).catch(() => { if (!signal.aborted) setFailed(true); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [userId, account?.tier, account?.periodStart, account?.used, account?.bonus, account?.pack, refresh]);
+
+  if (!userId) return null;
+  const rows = history?.owner === userId ? history.rows : [];
+  const allRows = creditHistoryRows(rows, account);
+
+  // A paid renewal with neither unused credits nor a plan change has no posting
+  // marker. Keep its actual period date accessible instead of guessing a time.
+  const current = monthKey(new Date());
+  const latest = allRows.reduce((month, row) => row.type === 'monthly' && row.id && row.delta > 0
+    ? Math.max(month, monthKey(new Date(row.created_at))) : month, current);
+  const selKey = latest + monthOffset;
+  const monthLabel = new Date(Math.floor(selKey / 12), selKey % 12, 1)
+    .toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const shown = allRows.filter(e => monthKey(new Date(e.created_at)) === selKey)
+    .flatMap(e => e.group && open === e.group && e.parts ? [e, ...e.parts] : [e]);
+  const actionCell = (e: DisplayRow) => {
+    if (e.group && !e.parts) return <span className="pl-2 text-zinc-500">↳ Batch</span>;
+    if (!e.parts || e.parts.length < 2) return e.label;
+    const expanded = open === e.group;
+    return <button type="button" className="!min-h-0 text-left hover:text-neon-cyan" aria-expanded={expanded}
+      aria-label={`${e.label} · ${e.parts.length} batches`} onClick={() => setOpen(expanded ? undefined : e.group)}>
+      {e.label} <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+    </button>;
+  };
+
+  const timeHint = (row: DisplayRow) => row.periodStart ? 'Billing period starts ' + fmtTimestamp(row.periodStart) : undefined;
   const btn = 'p-1 !min-h-0 aspect-square flex items-center justify-center text-zinc-500 hover:text-neon-cyan transition active:scale-90 disabled:opacity-30 disabled:pointer-events-none';
   // Desktop columns = ONE grid over header+rows: the five data columns auto-size to the widest cell
   // in the whole table (max-content), Source takes every remaining pixel (minmax(0,1fr)).
@@ -298,6 +369,10 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
 
       {loading ? (
         <p className="text-[9px] text-zinc-600 font-mono py-2">Loading…</p>
+      ) : failed ? (
+        <p role="alert" className="text-[10px] text-zinc-400 font-mono py-2">
+          Couldn’t load credit history. <button className="text-neon-cyan" onClick={() => setRefresh(x => x + 1)}>Retry</button>
+        </p>
       ) : shown.length === 0 ? (
         <p className="text-[9px] text-zinc-600 font-mono py-2">No activity this month.</p>
       ) : (
@@ -313,8 +388,8 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
             <span className={hd}>Balance</span>
             {shown.map((e, i) => (
               <Fragment key={i}>
-                <span className={`${cell} text-zinc-600`}>{fmtTimestamp(e.created_at)}</span>
-                <span className={`${cell} text-zinc-600`}>{e.label}</span>
+                <span className={`${cell} text-zinc-600`} title={timeHint(e)}>{fmtTimestamp(e.created_at)}</span>
+                <span className={`${cell} text-zinc-600`}>{actionCell(e)}</span>
                 <span className={`${cell} text-zinc-600`}>{e.mode || '—'}</span>
                 <span className={`${cell} !whitespace-nowrap min-w-0 truncate text-zinc-600`}>{e.book || '—'}</span>
                 <span className={`${cell} ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
@@ -327,11 +402,11 @@ export function CreditHistory({ userId, account }: { userId?: string; account?: 
             {shown.map((e, i) => (
               <div key={i} className="py-1">
                 <div className="flex items-center justify-between gap-2 min-w-0">
-                  <span className={`truncate min-w-0 ${e.type === 'renewal' ? 'text-zinc-500' : 'text-zinc-300'}`}>{e.label}</span>
+                  <span className={`truncate min-w-0 ${e.type === 'renewal' ? 'text-zinc-500' : 'text-zinc-300'}`}>{actionCell(e)}</span>
                   <span className={`shrink-0 ${creditCls(e.type, e.delta)}`}>{deltaText(e.delta)}</span>
                 </div>
                 <div className="flex items-center gap-2 min-w-0 mt-0.5 text-[8px] text-zinc-600">
-                  <span className="shrink-0">{fmtTimestamp(e.created_at)}</span>
+                  <span className="shrink-0" title={timeHint(e)}>{fmtTimestamp(e.created_at)}</span>
                   <span className="shrink-0">{e.mode || '—'}</span>
                   <span className="truncate min-w-0">{e.book || '—'}</span>
                   {e.balance != null && <span className="shrink-0 ml-auto text-zinc-500">bal {Math.round(e.balance).toLocaleString()}</span>}

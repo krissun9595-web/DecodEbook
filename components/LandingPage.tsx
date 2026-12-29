@@ -588,9 +588,9 @@ function VersionA({ onEnterApp, onSignIn }: { onEnterApp: () => void; onSignIn: 
           </FadeSection>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
             {[
-              { tag: 'Private', body: 'Your uploaded books are visible to you only. Never indexed, never shared, never resold.', color: '#10b981' },
-              { tag: 'No training', body: "Nothing you upload is used to train models. The AI reads — it doesn't remember.", color: '#00f3ff' },
-              { tag: 'Keys on the server', body: 'API keys never touch the browser. Every call routes through our worker, encrypted in transit.', color: '#a78bfa' },
+              { tag: 'Private library', body: 'Your library is private by default. For book search, AI Assistant may send text in sections to an AI service.', color: '#10b981' },
+              { tag: 'Book search', body: 'Your browser saves a search index. AI Assistant uses selected passages and recent chat to answer your questions.', color: '#00f3ff' },
+              { tag: 'Model training', body: 'We do not use your content to train our own models. AI providers process it under their own terms.', color: '#a78bfa' },
             ].map((p, i) => (
               <FadeSection key={i} delay={i * 80}>
                 <div className="bg-void-2 border rounded-sm p-4 sm:p-5 h-full" style={{ borderColor: `${p.color}20` }}>
@@ -3313,14 +3313,14 @@ const F_SECONDARY = [
   { icon: BookOpen, title: 'True to the Original', body: 'Chapters, figures, footnotes, indexes, even two-column layouts — reproduced faithfully, not flattened to text.' },
   { icon: Sparkles, title: 'Every Mode, Your Way', body: 'Pick the language, narration voice, podcast debate style, art style, and video look — every mode to your taste.' },
   { icon: Play, title: 'Generate Once, Replay Forever', body: 'Audio, podcasts, and videos are never re-billed, and cache to your device to replay offline anytime.' },
-  { icon: Privacy, title: 'Private by Default', body: 'Your files are yours alone — per-user isolation, encrypted at rest, and never used to train AI.' },
+  { icon: Privacy, title: 'Private by Default', body: 'We don’t train our AI on your books. Providers set their own terms.' },
   { icon: Cloud, title: 'Yours on Every Device', body: 'Your library follows you across devices — you decide, file by file, exactly what syncs.' },
   { icon: Download, title: 'Download, Export, Share', body: 'Every artifact — audio, scripts, images, videos — downloads, exports, and shares in a tap, no lock-in.' },
 ];
 
 const F_FAQ = [
   { q: 'Which file formats are supported?', a: 'PDF, EPUB, TXT, MD, and HTML, up to 50 MB — chapters, figures, footnotes, and indexes are preserved faithfully.' },
-  { q: 'Is my book private?', a: 'Your files are processed for you alone and stored in your own library and cloud space. Nobody else can see them.' },
+  { q: 'Is my book private?', a: 'Your library is private by default. AI Assistant may send text in sections to an AI service, save a search index in your browser and use selected passages to answer.' },
   { q: 'Do my free credits reset?', a: 'No — the 500 free credits are a one-time starter grant. Paid plans (Plus and Pro) get a fresh monthly allowance that resets each cycle, and purchased credit packs never expire.' },
   { q: 'What happens when I run out of credits?', a: 'Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro, or buy a one-time credit pack.' },
   { q: 'Can I use DecodEbook on my phone?', a: 'Yes — the full app works in any modern mobile browser, and your library syncs across devices through the cloud.' },

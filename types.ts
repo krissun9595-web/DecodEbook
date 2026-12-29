@@ -226,8 +226,8 @@ export interface AppSettings {
   lineHeight: 'tight' | 'normal' | 'relaxed' | 'loose';
   letterSpacing: 'tighter' | 'normal' | 'wide' | 'wider';
   // Body text alignment. 'auto' mirrors the source PDF (justify + hyphenation when the source is
-  // justified, else left); 'justify'/'left' force it. Defaults to 'auto'.
-  textAlign?: 'auto' | 'justify' | 'left';
+  // justified, else left). Defaults to 'auto'.
+  textAlign?: 'auto' | 'justify' | 'left' | 'right';
   font: string;
   llmModel: string;
   ttsModel: string;

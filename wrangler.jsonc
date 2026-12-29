@@ -1,4 +1,7 @@
 {
+  // Shared source for named environments and the offline release comparison.
+  // The top level is the pre-053 baseline. Use npm run deploy:production for
+  // the active Production profile, migrations and private book index assets.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "decodebook0219",
   "main": "worker/index.ts",
@@ -26,7 +29,7 @@
   "kv_namespaces": [
     { "binding": "RATE_LIMIT", "id": "48a66e5ac6d246449e07c02fc2b3f51c" }
   ],
-  // Stripe LIVE price IDs — PUBLIC (also surfaced via /api/config), so plain vars (not secrets). Keep
+  // Stripe LIVE price IDs are public. /api/config exposes the monthly and pack IDs only. Keep
   // them here so a `wrangler deploy` (production) doesn't wipe the dashboard-set vars. The SECRET key
   // and WEBHOOK secret stay as encrypted Worker secrets (never put those here). Named envs (staging)
   // do NOT inherit these — staging keeps its own test price IDs.
@@ -39,7 +42,11 @@
     "STRIPE_PACK_PLUS_L_PRICE_ID": "price_1UMKhIC4Xp42vcb2NHsf4FKv",
     "STRIPE_PACK_PRO_S_PRICE_ID": "price_1UfFMXC4Xp42vcb2R4JKq8TQ",
     "STRIPE_PACK_PRO_M_PRICE_ID": "price_1UfFMXC4Xp42vcb2S1yfHIiS",
-    "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFMXC4Xp42vcb2LCau666P"
+    "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFMXC4Xp42vcb2LCau666P",
+    // Baseline only. The approved production profile enables plan changes.
+    "BILLING_PLAN_CHANGES_ENABLED": "false",
+    "STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID": "price_1Up0PzC4Xp42vcb2oC1E5t6l",
+    "BILLING_UPGRADE_TAX_MODE": "exclusive"
   },
   "env": {
     // Design-preview worker (decodebook0219-preview.krissun9595.workers.dev): serves the same
@@ -56,17 +63,54 @@
     },
     "staging": {
       "workers_dev": true,
+      // Keep the 053 upload flow and its credit/privacy copy together.
+      // The default and preview builds continue to use ./dist.
+      "build": {
+        "command": "npm run build:book-staging"
+      },
+      // This migration and the trial limits below are scoped to Staging only.
+      "durable_objects": {
+        "bindings": [{ "name": "RETRIEVAL_BUDGET", "class_name": "RetrievalBudget" }]
+      },
+      "migrations": [{ "tag": "retrieval-v1", "new_sqlite_classes": ["RetrievalBudget"] }],
+      // Names only. Cloudflare holds the values. Wrangler also uses this list
+      // to load local Staging secrets for auth, billing and the active AI routes.
+      "secrets": {
+        "required": [
+          "GEMINI_API_KEY",
+          "GEMINI_EMBEDDING_API_KEY",
+          "SUPABASE_URL",
+          "SUPABASE_ANON_KEY",
+          "SUPABASE_SERVICE_ROLE_KEY",
+          "STRIPE_SECRET_KEY",
+          "STRIPE_WEBHOOK_SECRET",
+          "DEEPSEEK_API_KEY",
+          "BYTEPLUS_API_KEY"
+        ]
+      },
       "assets": {
-        "directory": "./dist",
+        "directory": "./.wrangler/book-053-dist",
         "binding": "ASSETS",
         "run_worker_first": true
       },
       "vars": {
         "ENVIRONMENT": "staging",
+        "BOOK_PREPARATION_TRIAL": "053",
+        "AI_COST_RECEIPTS": "054",
+        "AI_RETRIEVAL_LINKS": "055",
+        "AI_DELIVERY_GUARD": "054",
+        "AI_TRANSLATION_TRIAL": "medium-full-v1",
+        // UTC day. Index limits are hard. Only account searches have a daily cap.
+        // Secrets for operator mail are optional and belong in encrypted Worker bindings.
+        "RETRIEVAL_DAILY_LIMITS": {
+          "account": { "document": 5000, "query": 200 },
+          "site": {
+            "document": 20000,
+            "query": { "mode": "monitor", "recordAt": 800, "alertAbove": 10000 }
+          }
+        },
         // Stripe TEST-mode price IDs (public — also surfaced via /api/config). Named envs do
         // NOT inherit the top-level (live) vars, so staging keeps its own here.
-        // The old test "Pro" + packs become the Plus tier; Pro-tier test prices are TODO (create
-        // a test-mode $29.99 Pro sub + Pro S/M/L packs to exercise the Pro flow on staging).
         "STRIPE_PLUS_PRICE_ID": "price_1TgRkHFqmNp5yslBaez0dGoc",
         "STRIPE_PRO_PRICE_ID": "price_1UfFu1FqmNp5yslBMcOzPCb4",
         "STRIPE_PACK_PLUS_S_PRICE_ID": "price_1TgRjgFqmNp5yslBZZF7Cu0G",
@@ -74,7 +118,17 @@
         "STRIPE_PACK_PLUS_L_PRICE_ID": "price_1TgRjhFqmNp5yslBJqdtirGx",
         "STRIPE_PACK_PRO_S_PRICE_ID": "price_1UfFsvFqmNp5yslBbkAQKxXu",
         "STRIPE_PACK_PRO_M_PRICE_ID": "price_1UfFsvFqmNp5yslBvMpqYJ0x",
-        "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFsvFqmNp5yslB9mzc2bC2"
+        "STRIPE_PACK_PRO_L_PRICE_ID": "price_1UfFsvFqmNp5yslB9mzc2bC2",
+        // Staging has migration 045. Plus → Pro uses a one-time USD 20.00 Sandbox price.
+        "BILLING_PLAN_CHANGES_ENABLED": "true",
+        "STRIPE_UPGRADE_PLUS_TO_PRO_PRICE_ID": "price_1UmEqCFqmNp5yslBd6O1p3nd",
+        "BILLING_UPGRADE_TAX_MODE": "exclusive"
+
+        // "STRIPE_LEGACY_PLUS_PRICE_IDS": "price_…,price_…"
+        //     Verified legacy recurring prices that carry Plus benefits. Unmapped prices no longer
+        //     default to Plus.
+        // "STRIPE_BILLING_PORTAL_CONFIGURATION_ID": "bpc_…"
+        //     Optional dedicated Portal configuration for "Billing & invoices" (plan switching off).
       },
       "kv_namespaces": [
         { "binding": "RATE_LIMIT", "id": "7a30e45009e14647922ca96a562ea2c8" }

@@ -1,0 +1,34 @@
+{
+  "historyBeijing": "2026-12-28 11:43:50",
+  "report": {
+    "result": "partial",
+    "matched_lines": 1,
+    "flags": [
+      "cache_not_reported",
+      "thought_not_reported"
+    ],
+    "counts": {
+      "band": "promo",
+      "miss": null,
+      "basis": "split",
+      "input": 1016,
+      "tools": null,
+      "total": 1046,
+      "cached": null,
+      "output": 30,
+      "outcome": "output",
+      "thought": null,
+      "thinking": "disabled"
+    },
+    "counters_agree": true,
+    "measured": 1,
+    "charged": 1,
+    "max_credits": 6,
+    "allocated": true,
+    "retrieval_usd": "0.000004000000000000000000",
+    "standard_answer_usd": null,
+    "partial_answer_scenario_usd": "0.00087450000000000000",
+    "combined_scenario_usd": "0.00087850000000000000",
+    "agrees_with_051_rounding": true
+  }
+}

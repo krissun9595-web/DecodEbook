@@ -1,15 +1,23 @@
 // Type gate with a FROZEN BASELINE: pre-existing errors (85 at adoption, 2026-12-06) are known
 // fingerprints; any NEW type error fails the build. Fingerprints drop line/col numbers so code
 // motion doesn't churn the baseline. Refresh after intentional cleanups: node scripts/check-types.mjs --update
-import { execSync } from 'child_process';
+import ts from 'typescript';
+import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 
-let out = '';
-try { out = execSync('npx tsc --noEmit', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
-catch (e) { out = (e.stdout || '') + (e.stderr || ''); }
-const fps = [...new Set(out.split('\n')
-  .filter(l => / error TS/.test(l))
-  .map(l => l.replace(/\(\d+,\d+\)/, '').trim()))].sort();
+// Read diagnostics in-process. A missing compiler, bad config or subprocess with
+// empty output must never be mistaken for a successful check.
+const configPath = fileURLToPath(new URL('../tsconfig.json',import.meta.url));
+const host = { ...ts.sys, getCanonicalFileName: f => f, getNewLine: () => '\n' };
+const config = ts.getParsedCommandLineOfConfigFile(configPath, { noEmit:true }, {
+  ...host,
+  onUnRecoverableConfigFileDiagnostic(d) { throw Error(ts.formatDiagnostic(d,host)); },
+});
+if (config.errors.length) throw Error(ts.formatDiagnostics(config.errors,host));
+const program = ts.createProgram({rootNames:config.fileNames, options:config.options, projectReferences:config.projectReferences});
+const diagnostics = ts.getPreEmitDiagnostics(program).filter(d=>d.category===ts.DiagnosticCategory.Error);
+const fps = [...new Set(diagnostics.map(d=>ts.formatDiagnostic(d,host)
+  .split('\n')[0].replace(/\(\d+,\d+\)/, '').trim()))].sort();
 
 const BASE = new URL('./.tsc-baseline.json', import.meta.url).pathname;
 if (process.argv.includes('--update') || !existsSync(BASE)) {

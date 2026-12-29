@@ -7,6 +7,7 @@ export interface UserTier {
   period_end: string | null;
   cancel_at_period_end: boolean;
   credits_used: number;
+  credits_held?: number;    // Active holds are not settled charges. Omitted before 047b.
   pack_credits: number;      // remaining pack balance
   pack_purchased?: number;   // cumulative packs bought (progress-bar denominator)
   bonus_credits: number;
@@ -24,7 +25,7 @@ const REF_TEXT = 'gemini-3-flash';
 export const CREDIT_COSTS: Record<string, number> = {
   translate:            creditsForAction('translate', REF_TEXT),
   quickDefinition:      creditsForAction('quickDefinition', REF_TEXT),
-  chat:                 creditsForAction('chat', REF_TEXT),
+  // Chat estimates are specific to a prompt. The Assistant gets them from /api/chat/quote.
   analyzeBookStructure: creditsForAction('analyzeBookStructure', REF_TEXT),
   extractConcepts:      creditsForAction('extractConcepts', REF_TEXT),
   extractChapterText:   creditsForAction('extractChapterText', REF_TEXT),
@@ -43,7 +44,8 @@ export function getAvailableCredits(tier: UserTier): number {
   // Backend (sql/018) caps credits_used at the monthly allowance and draws over-monthly
   // usage from bonus_credits then pack_credits, so both are true REMAINING balances here.
   // (Order doesn't affect this total — it's the sum of all three pools.)
-  return Math.max(0, monthly - tier.credits_used) + (tier.pack_credits || 0) + (tier.bonus_credits || 0);
+  return Math.max(0, Math.max(0, monthly - tier.credits_used)
+    + (tier.pack_credits || 0) + (tier.bonus_credits || 0) - (tier.credits_held ?? 0));
 }
 
 // Pre-check gate. Uses the calibrated GATE_COSTS (single source shared with the
@@ -61,14 +63,14 @@ async function authHeaders(): Promise<Record<string, string>> {
 }
 
 export async function fetchUserTier(): Promise<UserTier> {
-  try {
-    const headers = await authHeaders();
-    const res = await fetch('/api/user/tier', { headers });
-    if (!res.ok) return { tier: 'free', period_start: '', period_end: null, cancel_at_period_end: false, credits_used: 0, pack_credits: 0, pack_purchased: 0, bonus_credits: 0 };
-    return await res.json() as UserTier;
-  } catch {
-    return { tier: 'free', period_start: '', period_end: null, cancel_at_period_end: false, credits_used: 0, pack_credits: 0, pack_purchased: 0, bonus_credits: 0 };
+  const res = await fetch('/api/user/tier', { headers: await authHeaders(), cache: 'no-store' });
+  if (!res.ok) throw new Error('Could not verify your credits.');
+  const data = await res.json() as UserTier;
+  if (!['free', 'plus', 'pro'].includes(data?.tier) ||
+      ![data.credits_used, data.pack_credits, data.bonus_credits, data.credits_held ?? 0].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('Incomplete credit balance.');
   }
+  return data;
 }
 
 // Reads the Worker's JSON response and returns the checkout URL, or throws an
@@ -105,24 +107,101 @@ export async function createPackCheckout(priceId: string): Promise<string> {
   return readCheckoutUrl(res);
 }
 
-// Switch an existing subscription to a new price IN PLACE (Plus↔Pro) — no new Checkout, no stacking.
-// The change is applied on Stripe + synced to our DB via webhook; the caller refetches/reloads after.
-export async function switchSubscription(priceId: string): Promise<void> {
+// ── Manage_Plan (app-driven plan changes) ────────────────────────────────────
+// Free → Plus/Pro still starts with createCheckoutSession. Everything else goes through the
+// Worker's /api/billing/* endpoints, which decide what the change means:
+//   Plus → Pro       fixed one-time top-up in Stripe Checkout (returns a checkout URL)
+//   Pro → Plus       scheduled for the end of the period
+//   Plus/Pro → Free  renewal stops at the end of the period
+// The old instant, prorated in-place switch (/api/stripe/switch) is retired.
+
+export type PlanTarget = 'free' | 'plus' | 'pro';
+
+export interface PlanOrder {
+  id: string;
+  kind: 'upgrade_pro' | 'downgrade_plus' | 'cancel';
+  status: 'pending' | 'paid' | 'applied' | 'scheduled' | 'canceled' | 'failed' | 'refunded' | 'refund_required' | 'reversed';
+  target: PlanTarget;
+  effective_at: string | null;
+  amount_cents: number | null;
+  refund_status?: string | null;
+}
+
+export interface BillingPlanState {
+  tier: PlanTarget;
+  subscription_status: string | null;
+  period_end: string | null;
+  has_billing_profile: boolean;
+  has_subscription?: boolean; // Older Workers only indicate whether a customer exists.
+  payment_overdue?: boolean;
+  payment_attention: boolean;
+  stop_renewal_pending: boolean;
+  can_start_subscription: boolean;
+  capabilities: {
+    plan_changes: boolean;                       // period-end downgrade / cancel / undo available
+    fixed_upgrade: boolean;                      // Plus → Pro top-up available
+    upgrade_tax_mode: 'inclusive' | 'exclusive' | null;
+    upgrade_blockers: string[];
+  };
+  // A period-end change that is registered but not yet in effect.
+  pending: { kind: 'downgrade_plus' | 'cancel'; target: PlanTarget; effective_at: string | null; undoable: boolean } | null;
+  // An upgrade order that is still being paid / applied.
+  upgrade: PlanOrder | null;
+}
+
+export type PlanChangeResult =
+  | { action: 'checkout'; url: string; order: PlanOrder }
+  | { action: 'scheduled'; state: BillingPlanState }
+  | { action: 'processing'; order: PlanOrder | null; state: BillingPlanState };
+
+async function billingJson<T>(path: string, init: RequestInit, fallback: string): Promise<T> {
   const headers = await authHeaders();
-  const res = await fetch('/api/stripe/switch', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ priceId }),
-  });
-  const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
-  if (!res.ok || !data.ok) throw new Error(data.error || `Plan switch failed (${res.status})`);
+  const res = await fetch(path, { ...init, headers });
+  const data = await res.json().catch(() => ({})) as any;
+  if (!res.ok) throw new Error(data?.error || `${fallback} (${res.status})`);
+  return data as T;
+}
+
+// null = state unavailable (signed out / network / Worker without the endpoint). The dialog then
+// offers nothing beyond what it can prove is safe.
+export async function fetchPlanState(signal?: AbortSignal): Promise<BillingPlanState | null> {
+  try {
+    const state = await billingJson<BillingPlanState>('/api/billing/plan', { method: 'GET', cache: 'no-store', signal }, 'Plan lookup failed');
+    if (!['free', 'plus', 'pro'].includes(state?.tier) || typeof state.capabilities?.plan_changes !== 'boolean'
+        || typeof state.capabilities.fixed_upgrade !== 'boolean' || !Array.isArray(state.capabilities.upgrade_blockers)
+        || typeof state.has_billing_profile !== 'boolean' || typeof state.payment_attention !== 'boolean'
+        || (state.has_subscription !== undefined && typeof state.has_subscription !== 'boolean')
+        || (state.payment_overdue !== undefined && typeof state.payment_overdue !== 'boolean')
+        || (state.payment_overdue && !state.payment_attention)
+        || (state.pending !== null && !['cancel', 'downgrade_plus'].includes(state.pending?.kind))) return null;
+    return state;
+  }
+  catch { return null; }
+}
+
+export function reconcileSubscriptionCheckout(attempt: string): Promise<{status: string}> {
+  return billingJson('/api/billing/checkout/reconcile', { method: 'POST', body: JSON.stringify({attempt}) }, 'Could not verify checkout.');
+}
+
+export function requestPlanChange(target: PlanTarget): Promise<PlanChangeResult> {
+  return billingJson<PlanChangeResult>('/api/billing/plan-change', { method: 'POST', body: JSON.stringify({ target }) }, 'Plan change failed');
+}
+
+export function undoPlanChange(): Promise<{ ok: boolean; state: BillingPlanState }> {
+  return billingJson('/api/billing/plan-change/undo', { method: 'POST' }, 'Undo failed');
+}
+
+// After returning from Checkout: ask the Worker to bring the order up to date with Stripe.
+export function reconcilePlanOrder(orderId: string): Promise<{ order: PlanOrder | null; state: BillingPlanState }> {
+  return billingJson('/api/billing/plan-change/reconcile', { method: 'POST', body: JSON.stringify({ orderId }) }, 'Status check failed');
 }
 
 export async function openCustomerPortal(): Promise<string> {
   const headers = await authHeaders();
-  const res = await fetch('/api/stripe/portal', {
-    method: 'POST',
-    headers,
-  });
-  return readCheckoutUrl(res);
+  const request = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 15_000);
+  try {
+    const res = await fetch('/api/stripe/portal', { method: 'POST', headers, signal: request.signal });
+    return await readCheckoutUrl(res);
+  } finally { clearTimeout(timeout); }
 }

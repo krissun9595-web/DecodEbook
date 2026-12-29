@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Pencil, Zap, Crown, Key as KeyIcon, ExternalLink, Loader2, BarChart3, Shield, Github, Mail, Eye, EyeOff, LogIn, UserPlus, LogOut, RefreshCw, Package, Gift, Share2, Copy, Check, Facebook, Linkedin, Instagram, Wallet, Trash2 } from 'lucide-react';
+import { Zap, Crown, Key as KeyIcon, Loader2, BarChart3, Shield, Github, Mail, Eye, EyeOff, LogIn, UserPlus, LogOut, RefreshCw, Gift, Share2, Copy, Check, Facebook, Linkedin, Instagram, Wallet, Trash2 } from 'lucide-react';
 import { CloseButton } from './ui/CloseButton';
 import { Privacy, Pro } from './ui/glyphs';
-import { UserTier, TIER_CREDITS, CREDIT_COSTS, fetchUserTier, createCheckoutSession, createPackCheckout, openCustomerPortal, switchSubscription } from '../services/stripe';
-import { creditsForAction } from '../services/pricing';
-import { GenMode, getGenerationMode, setGenerationMode, resolveModel } from '../services/gemini';
+import { UserTier, TIER_CREDITS, fetchUserTier } from '../services/stripe';
+import { PLAN_CATALOG, formatUsd } from '../services/planCatalog';
+import { creditMeter, type PlanMessage } from '../services/notifications';
+import { ManagePlan } from './ManagePlan';
 import { CreditHistory } from './CreditHistory';
 import { StatusMessage } from './ui/StatusMessage';
+import { StatusBadge } from './ui/StatusBadge';
 import { InfoTooltip, InfoSection } from './ui/InfoTooltip';
 import {
   signIn, signUp, signInWithOAuth, signOut, resetPassword, deleteAccount,
@@ -15,8 +17,13 @@ import {
 import { getReferralCode, getShareUrl, shareOnTwitter, shareOnFacebook, shareOnLinkedIn, shareOnInstagram } from '../services/referral';
 import type { User } from '@supabase/supabase-js';
 import { trackAuth } from '../utils/analytics';
+import { AccountAvatar } from './AccountAvatar';
+
+export type AccountSection = 'overview' | 'upgrade' | 'packs';
 
 interface Props {
+  section: AccountSection;
+  key?: string;
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
@@ -24,36 +31,18 @@ interface Props {
   plusPriceId: string;
   proPriceId: string;
   proAnnualPriceId: string;
-  onModeChange?: (mode: GenMode) => void;
+  // Called after a plan change is applied / scheduled / undone so the app-wide tier refreshes.
+  onTierChanged?: () => void;
+  onPlanMessage: (message: PlanMessage | null) => void;
 }
 
-const TIER_DISPLAY: Record<string, { label: string; color: string; border: string; bg: string }> = {
-  free: { label: 'FREE', color: 'text-zinc-400', border: 'border-zinc-700', bg: 'bg-zinc-800/50' },
-  plus: { label: 'PLUS', color: 'text-neon-cyan', border: 'border-neon-cyan/30', bg: 'bg-neon-cyan/5' },
-  pro: { label: 'PRO', color: 'text-neon-cyan', border: 'border-neon-cyan/30', bg: 'bg-neon-cyan/5' },
-};
-
+// Signed-out "Plans" teaser rows. Names/prices come from the shared catalog (services/planCatalog.ts);
+// the plan cards themselves live in ManagePlan.
 const PLANS = [
-  { id: 'free' as const, name: 'Free', price: '$0', period: '', icon: Zap, color: 'zinc-400', accentBorder: 'border-zinc-700',
-    features: ['500 one-time credits', '200 MB cloud storage', 'Exports with watermark', 'No credit card required'] },
-  { id: 'plus' as const, name: 'Plus', price: '$9.99', period: '/month', icon: Crown, color: 'neon-cyan', accentBorder: 'border-neon-cyan/40',
-    features: ['1,000 credits/month', '1 GB cloud storage', 'Watermark-free exports', 'Buy Plus credit packs'] },
-  { id: 'pro' as const, name: 'Pro', price: '$29.99', period: '/month', icon: Pro, color: 'neon-cyan', accentBorder: 'border-neon-cyan/40',
-    features: ['5,000 credits/month', '5 GB cloud storage', 'Watermark-free exports', 'Buy Pro credit packs (better rate)'] },
+  { id: 'free' as const, name: PLAN_CATALOG.free.name, price: '$0', period: '', icon: Zap, color: 'zinc-400' },
+  { id: 'plus' as const, name: PLAN_CATALOG.plus.name, price: formatUsd(PLAN_CATALOG.plus.priceCents), period: '/month', icon: Crown, color: 'neon-cyan' },
+  { id: 'pro' as const, name: PLAN_CATALOG.pro.name, price: formatUsd(PLAN_CATALOG.pro.priceCents), period: '/month', icon: Pro, color: 'neon-cyan' },
 ];
-
-// Credit packs are TIER-GATED (worker enforces): a Plus subscriber buys Plus packs, a Pro subscriber Pro packs.
-const PLUS_PACKS = [
-  { type: 'S', credits: 1000, price: '$9.99', storageKey: 'stripe_pack_plus_s_price_id' },
-  { type: 'M', credits: 2500, price: '$19.99', storageKey: 'stripe_pack_plus_m_price_id' },
-  { type: 'L', credits: 4000, price: '$29.99', storageKey: 'stripe_pack_plus_l_price_id' },
-];
-const PRO_PACKS = [
-  { type: 'S', credits: 5000, price: '$29.99', storageKey: 'stripe_pack_pro_s_price_id' },
-  { type: 'M', credits: 12500, price: '$59.99', storageKey: 'stripe_pack_pro_m_price_id' },
-  { type: 'L', credits: 20000, price: '$89.99', storageKey: 'stripe_pack_pro_l_price_id' },
-];
-const packsForTier = (t: string) => (t === 'pro' ? PRO_PACKS : PLUS_PACKS);
 
 const GoogleIcon = (<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>);
 const XIcon = (<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>);
@@ -66,47 +55,18 @@ const PROVIDERS: { key: string; matches: string[]; label: string; icon: React.Re
   { key: 'discord', matches: ['discord'], label: 'Discord', icon: DiscordIcon },
 ];
 
-// A single line that NEVER wraps or truncates: if the text is wider than the container, shrink the
-// font (down to a floor) so it still fits on one line. Measured imperatively (no re-render loop).
-const FitOneLine: React.FC<{ text: string; className?: string; maxFontPx?: number; minFontPx?: number }> = ({ text, className = '', maxFontPx = 10, minFontPx = 4 }) => {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const spanRef = useRef<HTMLSpanElement>(null);
-  React.useLayoutEffect(() => {
-    const fit = () => {
-      const wrap = wrapRef.current, el = spanRef.current;
-      if (!wrap || !el) return;
-      el.style.fontSize = `${maxFontPx}px`;
-      const avail = wrap.clientWidth, natural = el.scrollWidth;
-      if (avail > 0 && natural > avail) el.style.fontSize = `${Math.max(minFontPx, (maxFontPx * avail) / natural)}px`;
-    };
-    fit();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null;
-    if (ro && wrapRef.current) ro.observe(wrapRef.current);
-    window.addEventListener('resize', fit);
-    return () => { ro?.disconnect(); window.removeEventListener('resize', fit); };
-  }, [text, maxFontPx, minFontPx]);
-  // Block span (not inline-block → no baseline gap) with default leading, so the row is the SAME height
-  // as the plain <p> it replaced and doesn't change the card's spacing / the Sign Out gap.
-  return (
-    <div ref={wrapRef} className={`overflow-hidden ${className}`} title={text}>
-      <span ref={spanRef} className="block whitespace-pre">{text}</span>
-    </div>
-  );
-};
-
-export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId, proPriceId, proAnnualPriceId, onModeChange }: Props) {
-  const [tierInfo, setTierInfo] = useState<UserTier | null>(null);
+export function AccountPanel({ isOpen, section, onClose, user, onAuthChange, plusPriceId, proPriceId, proAnnualPriceId, onTierChanged, onPlanMessage }: Props) {
+  const planSection = useRef<HTMLElement>(null);
+  const packSection = useRef<HTMLElement>(null);
+  const [snapshot, setSnapshot] = useState<{ owner: string; data: UserTier } | null>(null);
+  const tierInfo = snapshot && snapshot.owner === user?.id ? snapshot.data : null;
+  const [syncFailed, setSyncFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [upgrading, setUpgrading] = useState<string | null>(null);
-  const [upgradePlan, setUpgradePlan] = useState<'plus' | 'pro'>('plus'); // Free-user Plus/Pro toggle
-  const [showProUpgrade, setShowProUpgrade] = useState(false); // Plus→Pro: show the Pro card (price visible) before charging
-  const [portalLoading, setPortalLoading] = useState(false);
   const [expandedAnnual, setExpandedAnnual] = useState(false);
-  const [buyingPack, setBuyingPack] = useState<string | null>(null);
 
   const [refCode, setRefCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [genMode, setGenMode] = useState<GenMode>(getGenerationMode());
   const [identities, setIdentities] = useState<any[]>(user?.identities || []);
   const [linkingProvider, setLinkingProvider] = useState<string | null>(null);
   const [bindMsg, setBindMsg] = useState('');
@@ -119,87 +79,58 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
   const [authLoading, setAuthLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [billingError, setBillingError] = useState('');
+  const [nameOverride, setNameOverride] = useState<{ userId: string; name: string } | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-    if (user) {
-      setLoading(true);
-      fetchUserTier().then(t => { setTierInfo(t); setLoading(false); });
-      getReferralCode().then(setRefCode);
-    }
-  }, [isOpen, user]);
-
-  // Collapse the Plus→Pro upgrade card whenever the modal closes, so it doesn't persist on reopen.
-  useEffect(() => { if (!isOpen) setShowProUpgrade(false); }, [isOpen]);
-
-  // Stripe cancel/back navigation can restore this modal from the browser's
-  // back-forward cache, preserving the old spinner state. Clear transient
-  // checkout state when a cached page is restored so every Buy button works.
-  useEffect(() => {
-    const resetCheckoutState = (event?: PageTransitionEvent) => {
-      if (event && !event.persisted) return;
-      setBuyingPack(null);
-      setUpgrading(null);
-      setPortalLoading(false);
-    };
-    window.addEventListener('pageshow', resetCheckoutState);
-    return () => window.removeEventListener('pageshow', resetCheckoutState);
-  }, []);
+    if (!isOpen || !user?.id) return;
+    let active = true;
+    getReferralCode().then(code => { if (active) setRefCode(code); }).catch(() => {});
+    return () => { active = false; setRefCode(null); };
+  }, [isOpen, user?.id]);
 
   useEffect(() => {
-    if (!isOpen) {
-      setBuyingPack(null);
-      setUpgrading(null);
-      setPortalLoading(false);
-    }
-  }, [isOpen]);
-
-  const handleUpgrade = async (tierId: string) => {
-    const priceId = tierId === 'plus' ? plusPriceId : tierId === 'pro' ? proPriceId : '';
-    if (!priceId) { setBillingError(`The ${tierId === 'plus' ? 'Plus' : 'Pro'} price is not configured.`); return; }
-    setBillingError('');
-    setUpgrading(tierId);
-    try {
-      if ((tierInfo?.tier || 'free') === 'free') {
-        // No subscription yet → start Checkout (redirects to Stripe).
-        window.location.href = await createCheckoutSession(priceId);
-      } else {
-        // Already subscribed → switch the existing subscription in place (no second checkout / no
-        // double-billing). The webhook syncs the new tier; reload to pick it up everywhere.
-        await switchSubscription(priceId);
-        setSuccess(`Switched to ${tierId === 'pro' ? 'Pro' : 'Plus'} — updating your account…`);
-        setTimeout(() => window.location.reload(), 2500);
+    if (!isOpen || !user?.id) return;
+    const owner = user.id;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempt = 0;
+    let active = true;
+    let inFlight = false;
+    const reload = async () => {
+      if (!active || inFlight) return;
+      clearTimeout(timer);
+      inFlight = true;
+      try {
+        const data = await fetchUserTier();
+        if (!active) return;
+        setSnapshot({ owner, data });
+        setSyncFailed(false);
+        attempt = 0;
+        if (data.credits_held) timer = setTimeout(reload, 5000);
+      } catch {
+        if (!active) return;
+        setSyncFailed(true);
+        timer = setTimeout(reload, Math.min(30000, 2000 * 2 ** attempt++));
+      } finally {
+        inFlight = false;
+        if (active) setLoading(false);
       }
-    } catch (e) {
-      setBillingError(e instanceof Error ? e.message : 'Unable to change plan.');
-      setUpgrading(null);
-    }
-  };
+    };
+    setLoading(true);
+    reload();
+    window.addEventListener('online', reload);
+    window.addEventListener('focus', reload);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener('online', reload);
+      window.removeEventListener('focus', reload);
+    };
+  }, [isOpen, user?.id, refresh]);
 
-  const handleBuyPack = async (storageKey: string, packType: string) => {
-    const priceId = localStorage.getItem(storageKey);
-    if (!priceId) { setBillingError('This credit pack is not configured.'); return; }
-    setBillingError('');
-    setBuyingPack(packType);
-    try {
-      window.location.href = await createPackCheckout(priceId);
-    } catch (e) {
-      setBillingError(e instanceof Error ? e.message : 'Unable to start checkout.');
-      setBuyingPack(null);
-    }
-  };
-
-  const handleManage = async () => {
-    setBillingError('');
-    setPortalLoading(true);
-    try {
-      window.location.href = await openCustomerPortal();
-    } catch (e) {
-      setBillingError(e instanceof Error ? e.message : 'Unable to open the billing portal.');
-      setPortalLoading(false);
-    }
-  };
+  const handlePlanChanged = React.useCallback(() => {
+    setRefresh(value => value + 1);
+    onTierChanged?.();
+  }, [onTierChanged]);
 
   const handleAuth = async () => {
     if (!email || !password) { setError('Email and password required'); return; }
@@ -236,7 +167,23 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
 
   useEffect(() => { setIdentities(user?.identities || []); }, [user]);
 
-  // Measure Account_Info so the other panels match its height (uniform); Credits = 1.5x.
+  // RESET PASSWORD (signed-in): sends the same Supabase recovery email as "Forgot Password?" to
+  // the account's own address. Feedback replaces the link text in place (no layout shift).
+  const [resetState, setResetState] = useState<{ status: 'idle' | 'sending' | 'sent' | 'error'; msg: string }>({ status: 'idle', msg: '' });
+  useEffect(() => { if (!isOpen) setResetState({ status: 'idle', msg: '' }); }, [isOpen, user?.id]);
+  const handleSendPasswordReset = async () => {
+    if (resetState.status === 'sending' || resetState.status === 'sent') return;
+    const to = user?.email;
+    if (!to) { setResetState({ status: 'error', msg: 'No email on this account' }); return; }
+    setResetState({ status: 'sending', msg: '' });
+    try {
+      await resetPassword(to);
+      trackAuth('password_reset_requested');
+      setResetState({ status: 'sent', msg: `Reset link sent to ${to}` });
+    } catch (e: any) {
+      setResetState({ status: 'error', msg: e?.message || 'Failed to send reset email' });
+    }
+  };
 
   const handleToggleBind = async (p: { key: string; matches: string[]; label: string }) => {
     const identity = identities.find(i => p.matches.includes(i.provider));
@@ -261,7 +208,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
     trackAuth('sign_out');
     await signOut();
     onAuthChange(null);
-    setTierInfo(null);
+    setSnapshot(null);
     setSuccess('Signed out');
   };
 
@@ -273,7 +220,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
       await deleteAccount();
       trackAuth('account_deleted');
       onAuthChange(null);
-      setTierInfo(null);
+      setSnapshot(null);
       onClose();
       // Full reload clears in-memory + local caches for the now-deleted account.
       window.location.href = '/';
@@ -293,40 +240,49 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
     setSuccess('');
   };
 
+  const focusSection = (target: HTMLElement | null) => {
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+  };
+
+  useEffect(() => {
+    if (!isOpen || !tierInfo) return;
+    if (section === 'upgrade') focusSection(planSection.current);
+    if (section === 'packs') focusSection(packSection.current ?? planSection.current);
+  }, [isOpen, section, tierInfo?.tier]);
+
   if (!isOpen) return null;
 
   const currentTier = tierInfo?.tier || 'free';
-  const td = TIER_DISPLAY[currentTier] || TIER_DISPLAY.free;
-  const upPlan = PLANS.find(p => p.id === upgradePlan)!; // selected plan in the Free-user upgrade toggle
-  const proPlan = PLANS.find(p => p.id === 'pro')!;      // Plus→Pro upgrade card (locked to Pro)
   const meta: any = user?.user_metadata || {};
   const accountName = user ? (meta.full_name || meta.name || meta.user_name || meta.preferred_username || user.email?.split('@')[0] || 'User') : '';
-  // Inline display-name edit — same pattern as the chat-history rename (borderless in-place
-  // input, Enter/blur commits, Esc cancels). Saves to auth user_metadata.full_name; the
-  // USER_UPDATED auth event propagates the fresh user object app-wide.
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState('');
-  const [nameOverride, setNameOverride] = useState<string | null>(null);
-  const shownName = nameOverride ?? accountName;
-  const nameCommitGuard = useRef(false); // Enter triggers blur on unmount — commit exactly once
-  const commitName = async (cancel = false) => {
-    if (nameCommitGuard.current) return;
-    nameCommitGuard.current = true;
-    setEditingName(false);
-    const t = nameDraft.trim();
-    if (cancel || !t || t === shownName) return;
-    setNameOverride(t); // optimistic
+  // Display name — edited in the Edit Profile dialog (AccountAvatar). Saves to auth
+  // user_metadata.full_name; the USER_UPDATED auth event propagates the fresh user object app-wide.
+  // Resolves to an error message (shown inside the dialog) or null on success / no change.
+  const shownName = nameOverride && nameOverride.userId === user?.id ? nameOverride.name : accountName;
+  const saveName = async (raw: string): Promise<string | null> => {
+    const t = raw.trim().slice(0, 30);
+    if (!t) return 'Enter a name.';
+    if (t === shownName) return null;
     const client = getSupabase();
-    if (!client) { setNameOverride(null); setError('Name not saved: auth unavailable'); return; }
-    // supabase-js resolves with {error} instead of throwing — surface it (silent failure looked
-    // "saved" until reload). refreshSession persists the new metadata into the stored JWT claims.
-    const { error: e } = await client.auth.updateUser({ data: { full_name: t } });
-    console.log('[name-edit] updateUser error =', e?.message || null);
-    if (e) { setNameOverride(null); setError(`Name not saved: ${e.message}`); return; }
+    if (!client || !user) return 'Name not saved: auth unavailable';
+    try {
+      // supabase-js resolves with {error} instead of throwing — surface it (silent failure looked
+      // "saved" until reload). refreshSession persists the new metadata into the stored JWT claims.
+      const { error: e } = await client.auth.updateUser({ data: { full_name: t } });
+      console.log('[name-edit] updateUser error =', e?.message || null);
+      if (e) return `Name not saved: ${e.message}`;
+    } catch (e: any) {
+      return `Name not saved: ${e?.message || 'network error'}`;
+    }
+    setNameOverride({ userId: user.id, name: t });
     try { const { error: re } = await client.auth.refreshSession(); console.log('[name-edit] refreshSession error =', re?.message || null); } catch {}
+    return null;
   };
   const monthlyCredits = TIER_CREDITS[currentTier] || 100;
-  const creditPct = monthlyCredits === Infinity ? 0 : Math.min(((tierInfo?.credits_used || 0) / monthlyCredits) * 100, 100);
+  const meter = user && tierInfo ? creditMeter(user.id, tierInfo) : { used: 0, bonus: 0 };
+  const creditPct = monthlyCredits === Infinity ? 0 : Math.min(((meter.used ?? 0) / monthlyCredits) * 100, 100);
   // Theme-colored progress: red ≥95%, amber ≥60%, else cyan.
   const barText = (p: number) => p >= 95 ? 'text-neon-red' : p >= 60 ? 'text-neon-amber' : 'text-neon-cyan';
   const barBg = (p: number) => p >= 95 ? 'bg-neon-red' : p >= 60 ? 'bg-neon-amber' : 'bg-neon-cyan';
@@ -339,62 +295,25 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
   const packUsed = Math.max(0, packTotal - packRemaining);
   const packPct = packTotal > 0 ? Math.min((packUsed / packTotal) * 100, 100) : 0;
 
-  const handleToggleMode = () => {
-    const next: GenMode = genMode === 'premium' ? 'balanced' : 'premium';
-    setGenMode(next);
-    setGenerationMode(next);
-    try { localStorage.setItem('generation_mode', next); } catch {}
-    onModeChange?.(next);
-  };
-  // Complete, per-MODE credit RANGES for the main functions, from the same cost-derived math as billing
-  // (the mode swaps the model → the price). Text uses its token footprint, media its per-unit rate; TTS
-  // is identical in both modes. Ranges span a short vs long input — the real charge scales with length.
-  const IMG_MODEL = { balanced: 'gemini-3.1-flash-image', premium: 'gemini-3-pro-image' };  // Core = Nano Banana 2
-  const VID_MODEL = { balanced: 'dreamina-seedance-2-0-mini', premium: 'veo-3.1-fast' };
-  const TTS_MODEL = 'gemini-3.8-flash-tts';
-  const c = (action: string, model: string, u: any = {}) => creditsForAction(action, model, u);
-  const fmt = (lo: number, hi: number, unit: string) => `${lo === hi ? lo : `${lo}–${hi}`} ${unit}`;
-  // Translate is footprint-billed per batch (~10 sentences); a page is roughly 1–3 batches.
-  const trB = c('translate', resolveModel('translate', 'balanced'));
-  const trP = c('translate', resolveModel('translate', 'premium'));
-  // Figure translation differs by MODE: Balanced = Overlay (text-model label detection, ~1 credit, up
-  // to ~2 for a dense figure); Premium = Redraw HD (Nano Banana Pro, flat per image). Both cost-derived.
-  const figOvl = c('translateFigureText', resolveModel('translateFigureText', 'balanced'));
-  const figRdw = c('redrawFigureTranslated', 'gemini-3-pro-image', { images: 1 });
-  const modeRows = [
-    { module: 'VOICE_SYNTH', fn: 'Text Translation', b: fmt(trB, trB * 3, 'per page'), p: fmt(trP, trP * 3, 'per page') },
-    { module: 'VOICE_SYNTH', fn: 'Figure Translation', b: fmt(figOvl, figOvl + 1, 'per image'), p: fmt(figRdw, figRdw, 'per image') },
-    { module: 'VOICE_SYNTH', fn: 'Definition/HD Pronounce',  b: fmt(c('quickDefinition', resolveModel('quickDefinition', 'balanced')), c('quickDefinition', resolveModel('quickDefinition', 'balanced')), 'per lookup/HD'), p: fmt(c('quickDefinition', resolveModel('quickDefinition', 'premium')), c('quickDefinition', resolveModel('quickDefinition', 'premium')), 'per lookup/HD') },
-    { module: 'NET_CAST',    fn: 'Podcast Generation',     b: fmt(c('podcastScript', resolveModel('podcastScript', 'balanced'), { inTok: 4000, outTok: 4000 }) + c('podcastAudio', TTS_MODEL, { chars: 2500 }), c('podcastScript', resolveModel('podcastScript', 'balanced'), { inTok: 16000, outTok: 12000 }) + c('podcastAudio', TTS_MODEL, { chars: 6000 }), 'per episode'), p: fmt(c('podcastScript', resolveModel('podcastScript', 'premium'), { inTok: 4000, outTok: 4000 }) + c('podcastAudio', TTS_MODEL, { chars: 2500 }), c('podcastScript', resolveModel('podcastScript', 'premium'), { inTok: 16000, outTok: 12000 }) + c('podcastAudio', TTS_MODEL, { chars: 6000 }), 'per episode') },
-    { module: 'VISUAL_CORE', fn: 'Image Generation',       b: fmt(c('generateImage', IMG_MODEL.balanced, { images: 1 }), c('generateImage', IMG_MODEL.balanced, { images: 1 }), 'per image'), p: fmt(c('generateImage', IMG_MODEL.premium, { images: 1 }), c('generateImage', IMG_MODEL.premium, { images: 1 }), 'per image') },
-    { module: 'CINE_RENDER', fn: 'Video Generation',       b: fmt(c('videoSeedance', VID_MODEL.balanced, { seconds: 8 }), c('videoSeedance', VID_MODEL.balanced, { seconds: 8 }), 'per clip'), p: fmt(c('videoVeo', VID_MODEL.premium, { seconds: 8 }), c('videoVeo', VID_MODEL.premium, { seconds: 8 }), 'per clip') },
-    { module: 'ASSISTANT',   fn: 'Chatting',        b: fmt(c('chat', resolveModel('chat', 'balanced'), { inTok: 400, outTok: 200 }), c('chat', resolveModel('chat', 'balanced'), { inTok: 1600, outTok: 800 }), 'per message'), p: fmt(c('chat', resolveModel('chat', 'premium'), { inTok: 400, outTok: 200 }), c('chat', resolveModel('chat', 'premium'), { inTok: 1600, outTok: 800 }), 'per message') },
-  ];
-  // Short module names for the NARROW (mobile) table only — full names stay on desktop.
-  const MODULE_SHORT: Record<string, string> = { VOICE_SYNTH: 'VOICE', NET_CAST: 'CAST', VISUAL_CORE: 'VISUAL', CINE_RENDER: 'CINE', ASSISTANT: 'ASST' };
-  // Short function names for the NARROW (mobile) table only — full names stay on desktop.
-  const FUNCTION_SHORT: Record<string, string> = { 'Text Translation': 'Text', 'Figure Translation': 'Figure', 'Definition/HD Pronounce': 'Define/HD', 'Podcast Generation': 'Podcast', 'Image Generation': 'Image', 'Video Generation': 'Video', 'Chatting': 'Chat' };
-
   return (
-    <div role="dialog" aria-modal="true" aria-label="Upgrade" className="fixed inset-0 bg-void-0/90 backdrop-blur-md z-[200] flex items-center justify-center p-4 animate-fade-in font-sans" onClick={onClose}>
+    <div role="dialog" aria-modal="true" aria-label="My Account" className="fixed inset-0 bg-void-0/90 backdrop-blur-md z-[10000] flex items-center justify-center p-4 animate-fade-in font-sans" onClick={onClose}>
       <div className="bg-void-1 border-x border-b border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh] shadow-[0_0_50px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden animate-fade-in-up scale-in relative" onClick={e => e.stopPropagation()}>
         <div className="absolute top-0 left-0 w-full h-[2px] bg-gradient-to-r from-neon-cyan to-neon-red"></div>
 
-        <div className="px-5 md:px-6 py-[14px] md:py-[19px] border-b border-zinc-800 flex items-center justify-between shrink-0">
+        <div className="max-sm:relative px-5 md:px-6 py-[14px] md:py-[19px] border-b border-zinc-800 flex items-center justify-between shrink-0">
           <h2 className="text-xl font-black text-fg-hi uppercase tracking-widest font-mono">My_Account</h2>
-          <div className="flex items-center gap-3">
+          {/* Anchor the help panel to the full header on narrow screens so its left edge stays inside the dialog. */}
+          <div className="flex items-center gap-3 max-sm:[&>div]:static max-sm:[&_[role=tooltip]]:right-1">
             <InfoTooltip label="About My_Account">
               <InfoSection title="Account_Info">
-                <p>Your identity and linked sign-in accounts. You can add your own Gemini API key to run on your own quota.</p>
+                <p>View your account details and manage your linked sign-in accounts.</p>
               </InfoSection>
-              <InfoSection title="Active_Mode">
-                <p><span className="text-zinc-300">Core</span> uses cost-optimized models; <span className="text-zinc-300">Ultra</span> uses the most capable ones. The mode sets both quality and the credits each action costs.</p>
-              </InfoSection>
-              <InfoSection title={currentTier === 'free' ? 'Upgrade' : 'Credit_Packs'}>
-                <p>{currentTier === 'free' ? 'Upgrade your plan here.' : 'Buy credit packs here — Plus can also upgrade to Pro.'}</p>
+              <InfoSection title="MANAGE_PLAN">
+                <p>Compare Free, Plus and Pro under Update Subscription. Downgrades take effect at the end of the billing period.</p>
+                <p>Select Plus or Pro to preview its Credit Packs. You can only buy packs for your active paid plan.</p>
               </InfoSection>
               <InfoSection title="Credit_Balance">
-                <p>Shows your monthly, pack, and bonus credits. Actions are metered on real usage; the Mode column in history shows which model ran.</p>
+                <p>View your monthly, pack and bonus credits. For actions that support both modes, Credit History shows whether you used Core or Ultra.</p>
               </InfoSection>
               <InfoSection title="Earn_Free_Credits">
                 <p>Share your referral link: earn <span className="text-zinc-300">100 credits</span> when a new user you referred signs up and starts using their free credits (up to 1,000 credits).</p>
@@ -409,289 +328,165 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
 
         <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
           {user ? (
-            <div className="px-5 md:px-6 py-6 space-y-[1.6rem]">
+            <div key={user.id} className="px-5 md:px-6 py-6 space-y-[1.6rem]">
 
-              {/* ── Account Info ── */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-neon-cyan mb-2">
-                  <Privacy size={18} />
-                  <label className="text-xs font-bold uppercase tracking-widest font-mono">Account_Info</label>
-                </div>
-                <div className="content-panel rounded-sm p-4 space-y-1 h-[185px] sm:h-[175px] overflow-hidden flex flex-col">
-                  <div className="relative">
-                    {/* credits figure absolutely positioned so it doesn't inflate the name row.
-                        NOTE: keep spacing OFF this wrapper's `space-y-*` — an out-of-flow first
-                        child still counts for the `* + *` selector and would push the name down. */}
-                    <div className="absolute top-0 right-0 text-right whitespace-nowrap">
-                      <span className="text-lg font-bold text-fg-hi">{monthlyCredits === Infinity ? '∞' : monthlyCredits.toLocaleString()}</span>
-                      <span className="text-zinc-500 text-xs ml-0.5">{currentTier === 'free' ? 'Free credits' : 'credits'}</span>
-                    </div>
-                    {editingName ? (
-                      <input
-                        autoFocus
-                        maxLength={30}
-                        value={nameDraft}
-                        onChange={(e) => setNameDraft(e.target.value)}
-                        onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') commitName(); else if (e.key === 'Escape') commitName(true); }}
-                        onBlur={() => commitName()}
-                        className="block ios-nozoom w-full min-w-0 h-5 p-0 pr-28 bg-transparent border-0 outline-none focus:outline-none focus:ring-0 text-xs text-neon-cyan font-mono font-bold"
-                      />
-                    ) : (
-                      <p className="text-xs text-neon-cyan font-mono font-bold truncate pr-28 flex items-center gap-1.5 h-5">
-                        <span className="truncate">{shownName}</span>
-                        <button
-                          onClick={() => { nameCommitGuard.current = false; setNameDraft(shownName); setEditingName(true); }}
-                          title="Edit name"
-                          className="h-4 w-4 p-0 flex items-center justify-center !min-h-0 shrink-0 text-zinc-500 hover:text-neon-cyan transition-colors"
-                        ><Pencil size={11} /></button>
-                      </p>
-                    )}
-                    {error && <div className="py-1"><StatusMessage variant="error" title={error} inline /></div>}
-                    {/* Email + ID. Each line never wraps/truncates — the font shrinks to fit if needed.
-                        Mobile: two lines (Email, then ID). Desktop: both on ONE line. */}
-                    <div className="sm:hidden mt-2 text-zinc-500 font-mono space-y-0.5">
-                      <FitOneLine text={`Email: ${user.email ?? ''}`} />
-                      <FitOneLine text={`ID: ${user.id}`} />
-                    </div>
-                    <FitOneLine text={`Email: ${user.email ?? ''}    ID: ${user.id}`} className="hidden sm:block mt-2 text-zinc-500 font-mono" />
-                  </div>
-
-                  <div className="space-y-2 flex-1 flex flex-col min-h-0">
-                    <div className="space-y-1.5">
-                      {/* Label + status message share ONE row (message right-aligned, truncates) so a
-                          bind/unbind message never adds a line below and squeezes the button grid. */}
-                      <div className="flex items-center justify-between gap-2 min-w-0">
-                        <p className="text-[9px] text-zinc-600 font-mono shrink-0">Binded accounts:</p>
-                        {bindMsg && <p title={bindMsg} className="text-[9px] text-zinc-500 font-mono truncate text-right min-w-0">{bindMsg}</p>}
+              <ManagePlan
+                tierInfo={tierInfo}
+                balanceUnavailable={syncFailed || loading}
+                plusPriceId={plusPriceId}
+                proPriceId={proPriceId}
+                onChanged={handlePlanChanged}
+                onMessage={onPlanMessage}
+                planSectionRef={planSection}
+                packSectionRef={packSection}
+              >
+                {({ billingLink, planControls, downgradeNotice }) => (
+                  <>
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-neon-cyan mb-2">
+                        <Privacy size={18} />
+                        <label className="text-xs font-bold uppercase tracking-widest font-mono">Account_Info</label>
                       </div>
-                      <div className="grid grid-cols-4 gap-2">
-                        {PROVIDERS.map(p => {
-                          const linked = identities.some(i => p.matches.includes(i.provider));
-                          return (
-                            <button key={p.key} onClick={() => handleToggleBind(p)} disabled={linkingProvider === p.key}
-                              title={linked ? `Unbind ${p.label}` : `Bind ${p.label}`}
-                              className={`py-2 !min-h-0 rounded-sm border transition active:scale-[0.98] flex items-center justify-center ${linked ? 'border-neon-cyan/40 text-neon-cyan bg-neon-cyan/5 hover:bg-neon-cyan/10' : 'border-zinc-800 text-zinc-600 hover:text-zinc-400 hover:border-zinc-700'}`}>
-                              {linkingProvider === p.key ? <Loader2 size={12} className="animate-spin" /> : p.icon}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    <button onClick={handleSignOut} className="w-full !mt-auto py-2 !min-h-0 bg-zinc-900 hover:bg-neon-red/10 text-zinc-400 hover:text-neon-red border border-zinc-800 hover:border-neon-red/40 rounded-sm text-[10px] font-mono uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-1.5">
-                      <LogOut size={10} /> Sign Out
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* ── Plans / Packs (dynamic: FREE → Pro upgrade, PRO → Packs) — placed ABOVE Active_Mode ── */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-neon-cyan mb-2">
-                  {currentTier === 'free' ? <Pro size={18} /> : <Package size={18} />}
-                  <label className="text-xs font-bold uppercase tracking-widest font-mono">{currentTier === 'free' ? 'Upgrade' : 'Credit_Packs'}</label>
-                </div>
-                {currentTier === 'free' ? (
-                  <div className="content-panel !border-neon-cyan/30 rounded-sm p-4 h-[185px] sm:h-[175px] overflow-hidden flex flex-col">
-                    {/* Price (left) · Plus/Pro toggle (right), mirrors the Balanced/Premium switch */}
-                    <div className="flex items-center justify-between">
-                      <span><span className="text-lg font-bold text-neon-cyan">{upPlan.price}</span><span className="text-zinc-500 text-xs ml-0.5">/month</span></span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-neon-cyan font-mono font-bold">{upPlan.name}</span>
-                        <button
-                          role="switch" aria-checked={upgradePlan === 'pro'} aria-label="Toggle Plus / Pro"
-                          onClick={() => setUpgradePlan(p => p === 'pro' ? 'plus' : 'pro')}
-                          className={`relative w-8 h-4 !min-h-0 rounded-full transition-colors shrink-0 ${upgradePlan === 'pro' ? 'bg-neon-cyan/30' : 'bg-zinc-700'}`}
-                        >
-                          <span className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-neon-cyan transition-transform ${upgradePlan === 'pro' ? 'translate-x-4' : ''}`} />
-                        </button>
-                      </div>
-                    </div>
-                    {/* Three benefits on one row */}
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-zinc-500 font-mono">
-                      <span>· {upPlan.features[0]}</span>
-                      <span>· {upPlan.features[1]}</span>
-                      <span>· Buy Credit Packs any time</span>
-                    </div>
-                    {/* The three packs for the selected tier: $price/credits in zinc boxes */}
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      {packsForTier(upgradePlan).map(pk => (
-                        <div key={pk.type} className="content-panel rounded-sm px-1.5 py-2 flex items-center">
-                          <FitOneLine text={`${pk.price}/${pk.credits.toLocaleString()} credits`} maxFontPx={10} minFontPx={6} className="w-full text-center text-zinc-500 font-mono" />
-                        </div>
-                      ))}
-                    </div>
-                    <button onClick={() => handleUpgrade(upgradePlan)} disabled={!!upgrading} aria-busy={upgrading === upgradePlan} className="w-full !mt-auto py-2 !min-h-0 text-[10px] font-mono uppercase tracking-widest rounded-sm transition active:scale-[0.98] flex items-center justify-center gap-1.5 bg-neon-cyan/10 border border-neon-cyan/30 text-neon-cyan hover:bg-neon-cyan/20">
-                      {upgrading === upgradePlan ? <><Loader2 size={12} className="animate-spin" /> …</> : `Get ${upPlan.name}`}
-                    </button>
-                  </div>
-                ) : (currentTier === 'plus' && showProUpgrade) ? (
-                  // PLUS → PRO upgrade: same shell as the Free-user card (price + benefits visible before
-                  // charging), locked to Pro with no toggle. "Get Pro" does the in-place switch.
-                  <div className="content-panel !border-neon-cyan/30 rounded-sm p-4 h-[185px] sm:h-[175px] overflow-hidden flex flex-col">
-                    <div className="flex items-center justify-between">
-                      <span><span className="text-lg font-bold text-neon-cyan">{proPlan.price}</span><span className="text-zinc-500 text-xs ml-0.5">/month</span></span>
-                      <button onClick={() => setShowProUpgrade(false)} className="text-[9px] !min-h-0 font-mono uppercase tracking-widest text-zinc-500 hover:text-neon-cyan transition">Cancel</button>
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-zinc-500 font-mono">
-                      <span>· {proPlan.features[0]}</span>
-                      <span>· {proPlan.features[1]}</span>
-                      <span>· Buy Credit Packs any time</span>
-                    </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2">
-                      {PRO_PACKS.map(pk => (
-                        <div key={pk.type} className="content-panel rounded-sm px-1.5 py-2 flex items-center">
-                          <FitOneLine text={`${pk.price}/${pk.credits.toLocaleString()} credits`} maxFontPx={10} minFontPx={6} className="w-full text-center text-zinc-500 font-mono" />
-                        </div>
-                      ))}
-                    </div>
-                    <button onClick={() => handleUpgrade('pro')} disabled={!!upgrading} aria-busy={upgrading === 'pro'} className="w-full !mt-auto py-2 !min-h-0 text-[10px] font-mono uppercase tracking-widest rounded-sm transition active:scale-[0.98] flex items-center justify-center gap-1.5 bg-neon-cyan/10 border border-neon-cyan/30 text-neon-cyan hover:bg-neon-cyan/20">
-                      {upgrading === 'pro' ? <><Loader2 size={12} className="animate-spin" /> …</> : 'Get Pro'}
-                    </button>
-                  </div>
-                ) : (
-                  // PLUS / PRO: that tier's credit packs. A Plus subscriber also gets an Upgrade-to-Pro button.
-                  <div className="space-y-3 h-[185px] sm:h-[175px] overflow-hidden">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[10px] text-zinc-600 font-mono">Packs apply after your monthly credits run out, and never expire.</p>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {currentTier === 'plus' && (
-                          <button onClick={() => setShowProUpgrade(true)} className="text-[9px] !min-h-0 font-mono uppercase tracking-widest text-neon-cyan hover:brightness-110 transition flex items-center gap-1">
-                            <Crown size={9} /> Upgrade to Pro
-                          </button>
-                        )}
-                        <button onClick={handleManage} disabled={portalLoading} className="text-[9px] !min-h-0 font-mono uppercase tracking-widest text-zinc-500 hover:text-neon-cyan transition flex items-center gap-1">
-                          {portalLoading ? <Loader2 size={10} className="animate-spin" /> : <><ExternalLink size={9} /> Manage</>}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {packsForTier(currentTier).map(pack => (
-                        <div key={pack.type} className="content-panel rounded-sm p-3 text-center space-y-1.5 sm:space-y-2">
-                          <p className="text-lg font-bold text-fg-hi">{pack.credits.toLocaleString()}</p>
-                          <p className="text-[9px] text-zinc-500 font-mono uppercase">credits</p>
-                          <p className="text-sm font-bold text-neon-cyan">{pack.price}</p>
-                          <button onClick={() => handleBuyPack(pack.storageKey, pack.type)} disabled={!!buyingPack} aria-busy={buyingPack === pack.type} className="w-full py-2 !min-h-0 text-[10px] font-mono uppercase tracking-widest bg-neon-cyan/10 border border-neon-cyan/30 text-neon-cyan hover:bg-neon-cyan/20 rounded-sm transition active:scale-[0.98] flex items-center justify-center gap-1">
-                            {buyingPack === pack.type ? <><Loader2 size={10} className="animate-spin" /> Buying…</> : 'Buy'}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {billingError && (
-                  <div className="pt-1"><StatusMessage variant="error" title={billingError} inline /></div>
-                )}
-              </div>
-
-              {/* ── Active Mode (universal generation quality) ── */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-neon-cyan mb-2">
-                  <Zap size={18} />
-                  <label className="text-xs font-bold uppercase tracking-widest font-mono">Active_Mode</label>
-                </div>
-                <div className="content-panel rounded-sm p-4 h-[275px] sm:h-[262px] overflow-hidden flex flex-col">
-                  {/* Toggle row height = the text line (h-4 switch), so "Balanced" sits at the same
-                      top as the account name, and the mt-2 below matches the name→email gap. */}
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-neon-cyan font-mono font-bold">{genMode === 'premium' ? 'Ultra' : 'Core'}</span>
-                    <button
-                      role="switch" aria-checked={genMode === 'premium'} aria-label="Toggle generation mode"
-                      onClick={handleToggleMode}
-                      className={`relative w-8 h-4 !min-h-0 rounded-full transition-colors shrink-0 ${genMode === 'premium' ? 'bg-neon-cyan/30' : 'bg-zinc-700'}`}
-                    >
-                      <span className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-neon-cyan transition-transform ${genMode === 'premium' ? 'translate-x-4' : ''}`} />
-                    </button>
-                  </div>
-                  <div className="mt-2 text-zinc-600 font-mono flex flex-col flex-1 min-h-0">
-                    <p data-gap="am-desc" className="text-[10px] mb-[6.5px]">{genMode === 'premium'
-                      ? 'Top-tier models for every generation — maximum quality at a higher credit cost.'
-                      : 'Cost-optimized models — great quality at the lowest credit cost.'}</p>
-                    <div className="text-[9px] overflow-x-auto">
-                      <div className="min-w-[300px]">
-                      <div data-gap="am-hd" className="flex items-center gap-3 text-[8px] uppercase tracking-widest text-zinc-600 pb-1 border-b border-zinc-800/60">
-                        <span className="flex-[0.8]">Module</span>
-                        <span className="flex-[1.25]">Function</span>
-                        <span className={`flex-[1.5] text-right ${genMode === 'balanced' ? 'text-neon-cyan' : ''}`}>Core</span>
-                        <span className={`flex-[1.5] text-right ${genMode === 'premium' ? 'text-neon-cyan' : ''}`}>Ultra</span>
-                      </div>
-                      {modeRows.map(r => (
-                        <div key={r.fn} className="flex items-center gap-3 py-[2px] sm:py-[3px]">
-                          <span className="flex-[0.8] text-zinc-500 truncate"><span className="sm:hidden">{MODULE_SHORT[r.module] || r.module}</span><span className="hidden sm:inline">{r.module}</span></span>
-                          <span className="flex-[1.25] text-zinc-500 truncate"><span className="sm:hidden">{FUNCTION_SHORT[r.fn] || r.fn}</span><span className="hidden sm:inline">{r.fn}</span></span>
-                          <span className={`flex-[1.5] text-right whitespace-nowrap ${genMode === 'balanced' ? 'text-zinc-200 font-bold' : 'text-zinc-600'}`}><span className="sm:hidden">{r.b.replace(/ per /g, '/')}</span><span className="hidden sm:inline">{r.b}</span></span>
-                          <span className={`flex-[1.5] text-right whitespace-nowrap ${genMode === 'premium' ? 'text-zinc-200 font-bold' : 'text-zinc-600'}`}><span className="sm:hidden">{r.p.replace(/ per /g, '/')}</span><span className="hidden sm:inline">{r.p}</span></span>
-                        </div>
-                      ))}
-                      </div>
-                    </div>
-                    <p className="text-[9px] mt-auto">No charge for saved result re-open; Functions with same costs under both modes will be recorded in Credit history table; Actual cost scales with length.</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* ── Credits Dashboard ── */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-neon-cyan mb-2">
-                  <Wallet size={18} />
-                  <label className="text-xs font-bold uppercase tracking-widest font-mono">Credit_Balance</label>
-                </div>
-
-                {loading ? (
-                  <div className="flex items-center justify-center py-6">
-                    <Loader2 size={16} className="animate-spin text-zinc-500" />
-                  </div>
-                ) : tierInfo ? (
-                  <div className="content-panel rounded-sm p-4 flex flex-col gap-2 h-[275px] sm:h-[262px]">
-                    {(
-                      <>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5">
-                            <span className="text-neon-cyan font-mono font-bold">{currentTier === 'free' ? 'Free credits' : 'Monthly credits'}</span>
-                            {(tierInfo.bonus_credits || 0) > 0 && (
-                              <span className="text-[9px] text-neon-amber font-mono border border-neon-amber/30 rounded-sm px-1 py-px leading-none" title="Temporary bonus credits — used after your monthly credits, before packs">
-                                +{tierInfo.bonus_credits} bonus
-                              </span>
+                      <div className="content-panel flex h-[210px] flex-col justify-between gap-1 overflow-x-hidden overflow-y-auto rounded-sm p-4 custom-scrollbar">
+                        <div className="shrink-0">
+                          <AccountAvatar
+                            userId={user.id}
+                            name={shownName}
+                            onSaveName={saveName}
+                            badge={tierInfo && (
+                              <StatusBadge accent={currentTier !== 'free'} className="absolute -right-2 -top-1">
+                                <span className="sr-only">Current plan: </span>{PLAN_CATALOG[currentTier].name}
+                              </StatusBadge>
                             )}
-                          </span>
-                          <span className={`font-mono font-bold ${barText(creditPct)}`}>
-                            {tierInfo.credits_used} / {monthlyCredits} used
-                          </span>
-                        </div>
-                        <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${barBg(creditPct)}`}
-                            style={{ width: `${creditPct}%` }}
+                            details={(user.email || billingLink) && (
+                              <div className="flex min-w-0 items-center justify-between gap-2">
+                                {user.email && (
+                                  <span className="account-email select-all truncate font-mono text-[clamp(9px,4.1cqi,10px)] leading-3 text-zinc-500" title={user.email}>
+                                    {user.email}
+                                  </span>
+                                )}
+                                {billingLink}
+                              </div>
+                            )}
                           />
+                          {error && <div className="py-1"><StatusMessage variant="error" title={error} inline /></div>}
                         </div>
-                        {currentTier !== 'free' && tierInfo.cancel_at_period_end && tierInfo.period_end && (
-                          <p className="text-[9px] text-neon-amber/90 font-mono -mt-0.5">
-                            Pro cancels {new Date(tierInfo.period_end).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} — reverts to Free. Your credits stay until then.
-                          </p>
-                        )}
-                        {(currentTier !== 'free' || packTotal > 0) && (
-                          <>
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="text-neon-cyan font-mono font-bold">Credit pack</span>
-                              <span className={`font-mono font-bold ${packTotal > 0 ? barText(packPct) : 'text-zinc-500'}`}>
-                                {packTotal > 0 ? `${packUsed} / ${packTotal} used` : '0'}
-                              </span>
-                            </div>
-                            <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all ${barBg(packPct)}`}
-                                style={{ width: `${packPct}%` }}
-                              />
-                            </div>
-                          </>
-                        )}
-                      </>
-                    )}
 
-                    {/* Credit history (consume / earn / renewal) */}
-                    <CreditHistory userId={user?.id} account={tierInfo ? { tier: tierInfo.tier, periodStart: tierInfo.period_start, monthly: TIER_CREDITS[tierInfo.tier] || 0, used: tierInfo.credits_used || 0, pack: tierInfo.pack_credits || 0, bonus: tierInfo.bonus_credits || 0 } : undefined} />
-                  </div>
-                ) : null}
-              </div>
+                        <div className="flex shrink-0 flex-col">
+                          <div className="space-y-1.5">
+                            {/* Label + status message share ONE row (message right-aligned, truncates) so a
+                                bind/unbind message never adds a line below and squeezes the button grid. */}
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <p className="text-[10px] leading-[11px] text-zinc-500 font-mono shrink-0">Binded accounts:</p>
+                              {bindMsg && <p title={bindMsg} className="text-[10px] leading-[11px] text-zinc-500 font-mono truncate text-right min-w-0">{bindMsg}</p>}
+                            </div>
+                            <div className="grid grid-cols-4 gap-2">
+                              {PROVIDERS.map(p => {
+                                const linked = identities.some(i => p.matches.includes(i.provider));
+                                return (
+                                  <button key={p.key} onClick={() => handleToggleBind(p)} disabled={linkingProvider === p.key}
+                                    title={linked ? `Unbind ${p.label}` : `Bind ${p.label}`}
+                                    className={`h-8 !min-h-0 rounded-sm border transition active:scale-[0.98] flex items-center justify-center ${linked ? 'border-neon-cyan/40 text-neon-cyan bg-neon-cyan/5 hover:bg-neon-cyan/10' : 'border-zinc-800 text-zinc-600 hover:text-zinc-400 hover:border-zinc-700'}`}>
+                                    {linkingProvider === p.key ? <Loader2 size={12} className="animate-spin" /> : p.icon}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          <button onClick={handleSignOut} className="account-action mt-[2.5px] sm:mt-[9.5px] bg-zinc-900 hover:bg-neon-red/10 text-zinc-400 hover:text-neon-red border-zinc-800 hover:border-neon-red/40 transition-all gap-1.5">
+                            <LogOut size={10} /> Sign Out
+                          </button>
+                          {/* A single fixed-height control keeps the Sign Out row pinned while feedback changes. */}
+                          <div className="mt-2 flex h-4 shrink-0 items-center justify-center text-center" aria-live="polite">
+                            <button
+                              type="button"
+                              onClick={handleSendPasswordReset}
+                              disabled={resetState.status === 'sending' || resetState.status === 'sent'}
+                              title={resetState.msg || `Email a password reset link to ${user.email ?? 'your account'}`}
+                              className={`block h-full max-w-full truncate p-0 text-[9px] !min-h-0 font-mono uppercase leading-4 tracking-widest transition-colors ${resetState.status === 'error' ? 'text-neon-red hover:brightness-110' : resetState.status === 'sent' ? 'text-neon-cyan' : 'text-zinc-600 hover:text-neon-cyan'}`}
+                            >
+                              {resetState.status === 'sending' ? 'Sending…' : resetState.msg || 'Reset Password'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    {planControls}
+
+                    {/* ── Credits Dashboard ── */}
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-neon-cyan mb-2">
+                        <Wallet size={18} />
+                        <label className="text-xs font-bold uppercase tracking-widest font-mono">Credit_Balance</label>
+                      </div>
+
+                      {syncFailed && <p role="status" className="text-[10px] text-zinc-400">
+                        {tierInfo ? 'Showing your last confirmed balance. Retrying…' : 'Syncing your balance. Retrying…'}
+                      </p>}
+                      {loading && !tierInfo ? (
+                        <div className="flex items-center justify-center py-6">
+                          <Loader2 size={16} className="animate-spin text-zinc-500" />
+                        </div>
+                      ) : tierInfo ? (
+                        <div className="content-panel account-billing-panel flex flex-col gap-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="flex items-center gap-1.5">
+                              <span className="text-neon-cyan font-mono font-bold">{currentTier === 'free' ? 'Free credits' : 'Monthly credits'}</span>
+                              {meter.used !== null && meter.bonus > 0 && (
+                                <span className="text-[9px] text-neon-amber font-mono border border-neon-amber/30 rounded-sm px-1 py-px leading-none" title="Bonus credits are used after monthly credits and before packs">
+                                  +{meter.bonus} bonus
+                                </span>
+                              )}
+                            </span>
+                            <span className={`font-mono font-bold ${meter.used === null ? 'text-zinc-400' : barText(creditPct)}`}
+                              title={meter.used === null ? 'Includes bonus credits.' : meter.used !== tierInfo.credits_used ? 'Includes your unspent starter credits from before you upgraded.' : undefined}>
+                              {meter.used === null ? `${meter.bonus} remaining` : `${meter.used} / ${monthlyCredits} used`}
+                            </span>
+                          </div>
+                          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${barBg(creditPct)}`}
+                              style={{ width: `${creditPct}%` }}
+                            />
+                          </div>
+                          {downgradeNotice && (
+                            <p role="status" className="text-[9px] text-neon-amber/90 font-mono -mt-0.5">
+                              {downgradeNotice}
+                            </p>
+                          )}
+                          {currentTier !== 'free' && tierInfo.cancel_at_period_end && tierInfo.period_end && (
+                            <p className="text-[9px] text-neon-amber/90 font-mono -mt-0.5">
+                              {PLAN_CATALOG[currentTier].name} cancels {new Date(tierInfo.period_end).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} — reverts to Free. Your credits stay until then.
+                            </p>
+                          )}
+                          {(currentTier !== 'free' || packTotal > 0) && (
+                            <>
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-neon-cyan font-mono font-bold">Credit pack</span>
+                                <span className={`font-mono font-bold ${packTotal > 0 ? barText(packPct) : 'text-zinc-500'}`}>
+                                  {packTotal > 0 ? `${packUsed} / ${packTotal} used` : '0'}
+                                </span>
+                              </div>
+                              <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${barBg(packPct)}`}
+                                  style={{ width: `${packPct}%` }}
+                                />
+                              </div>
+                            </>
+                          )}
+
+                          {/* Credit history (consume / earn / renewal) */}
+                          {!!tierInfo.credits_held && <p role="status" className="text-[9px] font-mono text-zinc-400">
+                            {tierInfo.credits_held.toLocaleString('en-US')} credits reserved for work in progress
+                          </p>}
+                          <CreditHistory userId={user?.id} account={tierInfo ? { tier: tierInfo.tier, periodStart: tierInfo.period_start, monthly: TIER_CREDITS[tierInfo.tier] || 0, used: tierInfo.credits_used || 0, pack: tierInfo.pack_credits || 0, bonus: tierInfo.bonus_credits || 0 } : undefined} />
+                        </div>
+                      ) : null}
+                    </div>
+                  </>
+                )}
+              </ManagePlan>
 
               {/* ── Earn Free Credits ── */}
               {refCode && (
@@ -700,7 +495,7 @@ export function AccountPanel({ isOpen, onClose, user, onAuthChange, plusPriceId,
                     <Gift size={18} />
                     <label className="text-xs font-bold uppercase tracking-widest font-mono">Earn_Free_Credits</label>
                   </div>
-                  <div className="bg-void-2 border border-zinc-800 rounded-sm p-4 space-y-2 flex flex-col h-[275px] sm:h-[262px]">
+                  <div className="content-panel account-billing-panel space-y-2 flex flex-col">
                     {/* Share link */}
                     <div className="space-y-2">
                       <p className="text-xs text-neon-cyan font-mono font-bold">Limited Time Offer</p>
