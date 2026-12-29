@@ -2,6 +2,7 @@ import { translateBatch } from '../utils/translationBatch';
 import { deliveryChecksEnabled, notifyWalletChange } from '../utils/deliveryConfig';
 import { runBatches, shareBatch } from '../utils/paidBatches';
 import { safeJsonParse } from '../utils/structuredAnswer';
+import { BookUploadPausedError, isLegacyUploadPause } from '../utils/bookUploadPause';
 
 import { GoogleGenAI, Type, Content, Part } from "@google/genai";
 import { BookStructure, Chapter, Concept, DictionaryEntry, FileContext, MindMapNode, NotebookItem } from "../types";
@@ -333,6 +334,7 @@ const withRetry = async <T>(fn: () => Promise<T>, retries = 3, delay = 2000, sig
   } catch (error: any) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const code = error.status || error.response?.status || error.code || 500;
+    if (code === 503 && useProxy() && isLegacyUploadPause(error.message)) throw new BookUploadPausedError();
     const message = (error.message || JSON.stringify(error)).toLowerCase();
 
     // A credit rejection is terminal — retrying can't help and just stalls the UI (a 429 is

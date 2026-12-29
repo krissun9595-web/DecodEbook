@@ -10,6 +10,7 @@ import { bookProviderConfigured, createBookProvider } from './bookAnalysisProvid
 import { BOOK_TRIAL_POLICY } from './bookAnalysisBudget';
 import { createBookTasks } from './bookPreparation';
 import { handleBookTask } from './bookPreparationRoute';
+import { uploadPauseCode, uploadPauseMessage } from '../utils/bookUploadPause';
 import { positiveLimits, reportRetrieval, requireBudget, reserveRetrieval, type RetrievalEnv } from './retrievalBudget';
 import { retrievalCosts } from './retrievalCosts';
 export { RetrievalBudget } from './retrievalBudget';
@@ -1328,7 +1329,8 @@ async function withTextGate(
 ):Promise<Response> {
   // Older clients can still address analysis through either text endpoint.
   if (bookUploadsPaused(env) && (action==='analyzeBookStructure' || request.headers.get('X-Db-Action')==='analyzeBookStructure'))
-    return jsonError('New book uploads are paused. Please try again later.',503);
+    return Response.json({error:uploadPauseMessage,code:uploadPauseCode},
+      {status:503,headers:{'Cache-Control':'no-store'}});
   if (!guardDelivery(env)) {
     const check = await checkCreditBalance(userId,action,env,request);
     return check || dispatch();

@@ -41,6 +41,7 @@ import { LibrarySession } from './services/librarySession';
 import { useBookIndexRestore } from './components/useBookIndexRestore';
 import { indexProgress, type PrepareBook } from './services/bookPreparation';
 import { bookPreparationEnabled } from './utils/bookIndexConfig';
+import { BookUploadPausedError, uploadPauseTitle, uploadPauseDetail } from './utils/bookUploadPause';
 import { prepareAccountBook } from './services/accountBook';
 import { usesPersonalChatKey } from './services/gemini';
 import { saveFile, getFile, deleteFile, listFiles, buildCacheKey } from './services/fileCache';
@@ -478,7 +479,7 @@ const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
   const [isSidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
   const [isProcessing, setIsProcessing] = useState(false);
   const [preparationLabel, setPreparationLabel] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | BookUploadPausedError | null>(null);
   const [uploadCreditTier, setUploadCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
   const [showLibraryList, setShowLibraryList] = useState(false);
   const [pendingLanguagePromptBookId, setPendingLanguagePromptBookId] = useState<string | null>(null);
@@ -7767,6 +7768,11 @@ const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
             trackBookAction('upload', { title: structure.title, chapter_count: structure.chapters.length, file_size: file.size, format: file.name.split('.').pop() }, structure.id);
         } catch (err: any) {
             if (session.closed) return;
+            if (err instanceof BookUploadPausedError) {
+              trackEvent('error', 'upload_blocked', { ...uploadMeta, stage: uploadStage, reason: 'maintenance' });
+              setError(err);
+              return;
+            }
             console.error("Analysis Error:", err);
             if (isInsufficientCreditsError(err)) {
               const tier = getCachedTier()?.tier ?? 'free';
@@ -8125,6 +8131,15 @@ const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
               ) : uploadCreditTier ? (
                 /* Out of credits: the error takes over the frame (upload modules hidden). */
                 <div className="w-full px-2"><CreditNotice tier={uploadCreditTier} /></div>
+              ) : error instanceof BookUploadPausedError ? (
+                <div role="status" aria-live="polite" aria-atomic="true" className="w-full">
+                  <StatusMessage
+                    variant="hazard"
+                    title={uploadPauseTitle}
+                    sub={uploadPauseDetail}
+                    action={{ label: 'Got it', onClick: () => setError(null) }}
+                  />
+                </div>
               ) : error ? (
                 /* Upload failures replace the dropzone so the complete message stays in view. */
                 <StatusMessage

@@ -3,6 +3,7 @@
 import type { PrepareBook } from './bookPreparation';
 import type { PreparedSearchTransport } from './preparedBookSearch';
 import { checkSearchLimit } from './searchLimit';
+import { BookUploadPausedError } from '../utils/bookUploadPause';
 
 type Send=(owner:string,action:string,data:object,signal:AbortSignal)=>Promise<Response>;
 const unavailable=()=>new Error('Book preparation is temporarily unavailable. Please try again.');
@@ -13,7 +14,7 @@ async function result(response:Response,signal:AbortSignal,progress:(n:number,to
   if (!resume) await checkSearchLimit(response,'document');
   if (!resume && response.status===503 && response.headers.get('content-type')?.startsWith('application/json')) {
     const error=await response.json().catch(()=>null);
-    if (error?.state==='paused') throw new Error('New book uploads are paused. Please try again later.');
+    if (error?.state==='paused') throw new BookUploadPausedError();
   }
   if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('application/x-ndjson')) throw unavailable();
   const reader=response.body.getReader();

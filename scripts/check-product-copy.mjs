@@ -13,7 +13,7 @@ const files = (dir, pattern) => readdirSync(dir, {recursive: true})
 const sources = ['App.tsx', 'index.tsx', ...files('components', /\.tsx?$/),
   'services/notifications.ts', 'services/welcomeGuide.ts', 'services/chatBilling.ts', 'services/chatRetrieval.ts',
   'services/preparedBookSearch.ts', 'services/bookPreparation.ts', 'services/bookSearchCache.ts', 'services/librarySession.ts'];
-sources.push('services/accountBook.ts','services/preparedBookClient.ts','services/searchLimit.ts');
+sources.push('services/accountBook.ts','services/preparedBookClient.ts','services/searchLimit.ts','utils/bookUploadPause.ts');
 const dist=process.argv.includes('--book-staging') ? '.wrangler/book-053-dist' : 'dist';
 const pages = files(dist, /\.html$/);
 if (!pages.includes(join(dist, 'docs', 'core-vs-ultra.html'))) {

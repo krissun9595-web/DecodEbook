@@ -124,7 +124,13 @@ export async function verifyBookServer(run,books){
       await page.getByTitle('Upload New').click();
       await page.locator('#book-upload').setInputFiles({name:'Temporary.txt',mimeType:'text/plain',
         buffer:Buffer.from('A new file selected while uploads are paused. '.repeat(120))});
-      await page.getByText(/New book uploads are paused/).waitFor();
+      const notice=page.getByRole('status').filter({hasText:'New book uploads are paused for system maintenance.'});
+      await notice.getByText('This may take a few minutes. No credits were used. Please try again later.',{exact:true}).waitFor();
+      assert.doesNotMatch(await page.locator('body').innerText(),/Decoding failed|Try Another File/i);
+      const dismiss=notice.getByRole('button',{name:/^got it$/i});
+      await dismiss.click();
+      await page.locator('#book-upload').waitFor({state:'attached'});
+      assert.equal(await notice.count(),0);
       assert.deepEqual(stats,{...before,begins:before.begins+1});
       assert.equal(state.imports+state.writes.length,0);
       assert.equal(await history(),start);assert.equal(await pending(),0);

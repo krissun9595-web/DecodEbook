@@ -14,6 +14,7 @@ export async function verifyPause({worker,env,fixture,simulate,createPreparedBoo
     return response.json();
   };
   const admission={content:file.content,kind:'text'};
+  const notice='New book uploads are paused for system maintenance. This may take a few minutes. No credits were used. Please try again later.';
   const reader=await newOwner();
   const before={...counts},requests=fixture.requests.length;
   assert.equal((await config(paused)).bookPreparation,true);
@@ -25,8 +26,11 @@ export async function verifyPause({worker,env,fixture,simulate,createPreparedBoo
     assert.equal(blocked.headers.get('cache-control'),'no-store');
     assert.deepEqual(await blocked.json(),{state:'paused'});
     await assert.rejects(client(cfg).prepare(reader,file,signal,()=>assert.fail('no progress for new uploads')),
-      /New book uploads are paused/);
+      {name:'BookUploadPausedError',message:notice});
   }
+  const outage=createPreparedBookClient(async()=>Response.json({state:'unavailable'},{status:503}));
+  await assert.rejects(outage.prepare(reader,file,signal,()=>assert.fail()),{name:'Error',
+    message:'Book preparation is temporarily unavailable. Please try again.'});
   assert.equal(await get('select count(*)::int from book_preparations where user_id=$1',[reader]),0);
   await expect(reader,0);
   assert.equal(fixture.requests.length,requests);
@@ -43,7 +47,8 @@ export async function verifyPause({worker,env,fixture,simulate,createPreparedBoo
       method:'POST',headers:{...headers,Authorization:'Bearer '+reader,'Content-Type':'application/json'},
       body:JSON.stringify(body)}),paused,{waitUntil(){}});
     assert.equal(response.status,503);
-    assert.match((await response.json()).error,/New book uploads are paused/);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await response.json(),{error:notice,code:'BOOK_UPLOAD_PAUSED'});
   }
   for(const cfg of [{...paused,ENVIRONMENT:'production'},{...paused,ENVIRONMENT:undefined},
     {...paused,BOOK_PREPARATION_TRIAL:undefined}]) {

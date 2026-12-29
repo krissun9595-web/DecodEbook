@@ -91,6 +91,7 @@ async function run(label, fn) {
         if (path==='/api/ref/code') return json({code:'abc123'});
         if (path.startsWith('/api/gemini/')) {
           state.imports++;
+          if (state.pauseUploads) return json({code:'BOOK_UPLOAD_PAUSED',error:'Maintenance'},503);
           return json({candidates:[{content:{role:'model',parts:[{text:JSON.stringify({
             title:'Shared title',author:'QA',chapters:[{id:1,title:'Intro'}]})}]},finishReason:'STOP'}],
             usageMetadata:{promptTokenCount:1,candidatesTokenCount:1,totalTokenCount:2}});
@@ -255,7 +256,22 @@ try {
     await page.getByTitle('Upload New').click();
     await page.locator('#book-upload').setInputFiles({name:'blank.txt',mimeType:'text/plain',buffer:Buffer.from(' \n\t')});
     await page.getByText(/No readable text was found/).waitFor();
+    await page.getByRole('button',{name:/^try another file$/i}).waitFor();
+    assert.equal(await page.getByText(/system maintenance/i).count(),0);
     assert.equal(state.imports+state.writes.length,0);
+  });
+  await run('legacy analysis shows maintenance immediately without automatic retries',async({visit,state,page,active})=>{
+    state.pauseUploads=true;
+    await visit();await active(forA.title);
+    await page.getByTitle('Upload New').click();
+    await page.locator('#book-upload').setInputFiles({name:'paused.txt',mimeType:'text/plain',
+      buffer:Buffer.from('A new chapter waiting for maintenance to end. '.repeat(100))});
+    const notice=page.getByRole('status').filter({hasText:/system maintenance/});
+    await notice.getByText(/a few minutes. No credits were used. Please try again later/).waitFor({timeout:8000});
+    await notice.getByRole('button',{name:/^got it$/i}).click();
+    await page.locator('#book-upload').waitFor({state:'attached'});
+    assert.equal(state.imports,1);
+    assert.equal(state.writes.length,0);
   });
   await run('no balance prevents a new analysis, including before the first import',async({visit,state,page,active})=>{
     state.noBalance=true;
