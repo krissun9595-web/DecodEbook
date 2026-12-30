@@ -1,6 +1,6 @@
 // Offline DecodEbook billing checks. See docs/BILLING_PRODUCT_QA_2026-12-14.md.
 // Only in-memory data is used. All Worker network calls are intercepted locally.
-// Run npm run test:billing. Set QA_PLAYWRIGHT and QA_CHROME for UI checks.
+// Run npm run test:billing. For UI checks use --browser with QA_CHROME or QA_WEBKIT.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -3146,8 +3146,10 @@ if (process.argv.includes('--staging-cycle')) {
 
 // D04 and M04 check paid navigation. S15 checks duplicate notices saved on return.
 if (process.env.QA_PLAYWRIGHT) {
-  const { chromium } = createRequire(import.meta.url)(process.env.QA_PLAYWRIGHT);
-  const launchBrowser = () => chromium.launch({ executablePath: process.env.QA_CHROME, headless: true });
+  const { chromium, webkit } = createRequire(import.meta.url)(process.env.QA_PLAYWRIGHT);
+  const launchBrowser = () => process.env.QA_WEBKIT
+    ? webkit.launch({ executablePath: process.env.QA_WEBKIT, headless: true })
+    : chromium.launch({ executablePath: process.env.QA_CHROME, headless: true });
   let browser = await launchBrowser();
   const shots = process.argv.includes('--screenshots')
     ? (await import('node:fs')).mkdtempSync(join((await import('node:os')).tmpdir(), 'account-ui-')) : null;
@@ -3164,11 +3166,18 @@ if (process.env.QA_PLAYWRIGHT) {
     if(dialog) await Promise.allSettled(dialog.getAnimations()
       .filter(a=>a.animationName==='scaleIn'&&a.playState==='running').map(a=>a.finished));
   });
+  // Use the control's hit box and the inside of the card border at every width.
+  const panelBottomGap = control => control.evaluate(el=>{
+    const panel=el.closest('.content-panel');
+    const innerBottom=panel.getBoundingClientRect().bottom-parseFloat(getComputedStyle(panel).borderBottomWidth);
+    return innerBottom-el.getBoundingClientRect().bottom;
+  });
   async function checkPackPreview(packs, target, label) {
     await waitForDialogSize(packs);
     const status = packs.locator('.pack-preview-status');
     await status.waitFor();
     assert.equal(await status.innerText(),label);
+    assert.equal(await panelBottomGap(status),16);
     assert.equal(await packs.locator('button, a').count(),0);
     const cards=await packs.locator('.manage-pack-card').allTextContents();
     const expected=target==='free'?[]:client.CREDIT_PACKS[target].map(p=>
@@ -3370,6 +3379,205 @@ if (process.env.QA_PLAYWRIGHT) {
     await event('invoice.payment_failed',subscriptionInvoice());
   };
   try {
+    await tests('PF01','Account spacing matches across widths and the billing link follows the billing profile',async()=>{
+      for (const width of [320,440,639,640,1366]) await inBrowser(width,'free',async({page,acct,openAccount})=>{
+        await openAccount('?auth=login','overview');
+        const card=acct.locator('.content-panel').filter({has:page.getByLabel('Edit profile')});
+        await waitForDialogSize(card);
+        const billing=card.locator('.account-billing-link');
+        assert.equal(await billing.count(),0);
+        const measure=()=>card.evaluate(el=>{
+          const rect=e=>e.getBoundingClientRect();
+          const box=rect(el), profile=rect(el.firstElementChild);
+          const avatar=rect(el.firstElementChild.querySelector('.rounded-full'));
+          const buttons=el.querySelector('.grid'), linked=rect(buttons), label=rect(buttons.previousElementSibling);
+          const signOut=rect(el.querySelector('.account-action')), reset=rect(el.querySelector('[aria-live="polite"] button'));
+          return {
+            panel:box.height, avatar:[avatar.width,avatar.height], headingGap:label.top-profile.bottom,
+            linked:linked.height, signOutGap:signOut.top-linked.bottom, signOut:signOut.height,
+            resetGap:reset.top-signOut.bottom, reset:reset.height,
+            fits:el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth
+          };
+        });
+        const before=await measure();
+        assert.deepEqual(before,{
+          panel:210, avatar:[44,44], headingGap:16.5, linked:32, signOutGap:9.5, signOut:33,
+          resetGap:8, reset:16, fits:true
+        });
+        const reset=card.locator('[aria-live="polite"] button');
+        assert.equal(await panelBottomGap(reset),16);
+        // A former subscriber can still see invoices on Free, even at the narrowest width.
+        await q("insert into subscriptions(user_id,stripe_customer_id,tier,status) values($1,$2,'free','canceled')",[uid,sub.customer]);
+        await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+        await billing.waitFor();
+        assert.ok(await billing.evaluate(el=>{
+          const email=el.previousElementSibling.getBoundingClientRect(), link=el.getBoundingClientRect();
+          return email.right+8<=link.left && link.right<=el.parentElement.getBoundingClientRect().right &&
+            el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1;
+        }));
+        assert.deepEqual(await measure(),before);
+        await capture(card,'account-profile-'+width);
+        await page.route('**/auth/v1/recover*',route=>route.fulfill({json:{}}));
+        const sendReset=card.getByRole('button',{name:/^Reset password$/i});
+        if (width<600) await sendReset.tap();
+        else await sendReset.click();
+        await card.getByRole('button',{name:/Reset link sent to/i}).waitFor();
+        assert.deepEqual(await measure(),before);
+        assert.equal(await panelBottomGap(reset),16);
+      });
+    });
+    await tests('PF02','Profile saves close only the editor and partial failures retry only the unsaved change',async()=>{
+      for(const width of [440,1366]) await inBrowser(width,'free',async({page,acct,openAccount})=>{
+        await openAccount('?auth=login','overview');
+        const edit=acct.getByRole('button',{name:'Edit profile'});
+        const editor=page.locator('dialog[aria-labelledby="profile-dialog-title"]');
+        const save=editor.getByRole('button',{name:'Save',exact:true});
+        const press=button=>width===440?button.tap():button.click();
+        const uploads=[], removals=[];
+        const pending=Promise.withResolvers();
+        await page.route('**/storage/v1/object/**',async route=>{
+          const req=route.request(),path=new URL(req.url()).pathname;
+          if(req.method()==='POST') {
+            uploads.push(path);
+            await pending.promise;
+            return route.fulfill({json:{Key:'profile-avatars/'+uid+'/avatar'}});
+          }
+          if(req.method()==='DELETE'){
+            removals.push(path);
+            return route.fulfill({json:[]});
+          }
+          return route.fallback();
+        });
+        await press(edit);
+        const photo=await page.evaluate(()=>{
+          const c=document.createElement('canvas');
+          c.width=80; c.height=50;
+          c.getContext('2d').fillRect(0,0,80,50);
+          return c.toDataURL().split(',')[1];
+        });
+        const choosePhoto=()=>editor.locator('input[type=file]').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:Buffer.from(photo,'base64')});
+        await choosePhoto();
+        await editor.locator('canvas').waitFor();
+        const uploading=page.waitForRequest(req=>req.method()==='POST' && req.url().includes('/profile-avatars/'));
+        try {
+          await press(save);
+          await uploading;
+          assert.ok(await save.isDisabled());
+          await page.keyboard.press('Escape');
+          assert.ok(await editor.isVisible());
+        } finally { pending.resolve(); }
+        await editor.waitFor({state:'hidden'});
+        await edit.waitFor();
+        await acct.locator('img[src^="blob:"]:visible').waitFor();
+        assert.deepEqual(uploads,['/storage/v1/object/profile-avatars/'+uid+'/avatar']);
+        await press(edit);
+        // Succeed on the photo and reject the name once. The retry must skip the photo.
+        const session=await page.evaluate(()=>JSON.parse(localStorage.getItem('sb-fixture-auth-token')));
+        let nameAttempts=0;
+        await page.route('**/auth/v1/user*',route=>{
+          const req=route.request();
+          if(req.method()==='PUT'){
+            if(++nameAttempts===1) return route.fulfill({status:400,json:{message:'Try again'}});
+            session.user.user_metadata.full_name=req.postDataJSON().data.full_name;
+          }
+          return route.fulfill({json:session.user});
+        });
+        await page.route('**/auth/v1/token*',route=>route.fulfill({json:session}));
+        await choosePhoto();
+        await editor.locator('canvas').waitFor();
+        const name=editor.getByLabel('Name',{exact:true});
+        await name.fill('New reader');
+        await press(save);
+        await editor.getByRole('alert').filter({hasText:/Photo saved.*Name not saved/}).waitFor();
+        assert.equal(await name.inputValue(),'New reader');
+        assert.equal(uploads.length,2);
+        await name.press('Enter');
+        await editor.waitFor({state:'hidden'});
+        await acct.getByText('New reader',{exact:true}).waitFor();
+        assert.equal(nameAttempts,2);
+        assert.equal(uploads.length,2);
+        await press(edit);
+        await editor.getByRole('button',{name:'Remove photo'}).click();
+        await press(save);
+        await editor.waitFor({state:'hidden'});
+        await edit.waitFor();
+        assert.equal(await acct.locator('img[src^="blob:"]:visible').count(),0);
+        assert.equal(removals.filter(p=>p.endsWith('/profile-avatars')).length,1);
+
+        // A rejected upload leaves the chosen photo in the editor for a retry.
+        await press(edit);
+        await choosePhoto();
+        const preview=editor.locator('canvas');
+        await preview.waitFor();
+        await page.route('**/storage/v1/object/profile-avatars/*/avatar',
+          route=>route.fulfill({status:403,json:{message:'Upload refused'}}),{times:1});
+        await press(save);
+        await editor.getByRole('alert').filter({hasText:/Photo not saved/}).waitFor();
+        assert.ok(await preview.isVisible());
+        await press(save);
+        await editor.waitFor({state:'hidden'});
+        await acct.locator('img[src^="blob:"]:visible').waitFor();
+        assert.equal(uploads.length,3);
+      });
+    });
+    await tests('IN01','Inbox timestamps stay at the right of the first line for receipts and warnings',()=>
+      inBrowser(440,'free',async({page})=>{
+        const warnings=['pro','free'].map((tier,i)=>client.syncDerivedNotifs({
+          tier,credits_used:client.TIER_CREDITS[tier]-1,period_start:iso(start-i*86400)
+        },uid)[0]);
+        const receipt={id:'acct-'+uid+'-1',type:'billing',title:'Switched to Pro',
+          preview:'Switched to Pro — plan updated',ts:Date.now()-86400000};
+        await page.addInitScript(({uid,warnings,receipt})=>{
+          localStorage.setItem('db_notif_ledger_v1_'+uid,JSON.stringify([receipt]));
+          localStorage.setItem('db_notif_warnings_v2_'+uid,JSON.stringify(warnings));
+          localStorage.setItem('db_notif_read_v1',JSON.stringify([warnings[1].id,receipt.id]));
+        },{uid,warnings,receipt});
+        await page.goto('https://decodebook.test/?auth=login',{waitUntil:'domcontentloaded'});
+        await page.locator('aside button').filter({hasText:'MY_INBOX'}).evaluate(el=>el.click());
+        const panel=page.getByRole('dialog',{name:'My Inbox'});
+        const warning=panel.getByText(warnings[0].title,{exact:true});
+        await warning.waitFor();
+        await waitForDialogSize(warning);
+        await page.evaluate(()=>document.fonts.ready);
+        assert.equal(await panel.getByLabel('Unread').count(),1);
+        const check=async(width)=>{
+          for(const {title} of [...warnings,receipt]){
+            const row=panel.locator('li').filter({hasText:title});
+            const {lines,...layout}=await row.getByText(title,{exact:true}).evaluate(el=>{
+              const head=el.parentElement, time=head.querySelector('.font-mono');
+              const range=document.createRange();
+              range.selectNodeContents(el);
+              const lines=[...range.getClientRects()], stamp=time.getBoundingClientRect();
+              const clear=el.closest('li').querySelector('[aria-label="Clear notification"]').getBoundingClientRect();
+              const centered=stamp.height===16 && Math.abs(clear.top+clear.height/2-stamp.top-stamp.height/2)<1;
+              return {title:getComputedStyle(el).fontSize,time:getComputedStyle(time).fontSize,
+                full:/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/.test(time.textContent),
+                inline:Math.abs(lines[0].top-stamp.top)<5 && lines[0].right<=stamp.left && stamp.right<=clear.left,
+                aligned:matchMedia('(min-width: 640px)').matches || centered,
+                fits:head.scrollWidth<=head.clientWidth+1 && head.scrollHeight<=head.clientHeight+1 &&
+                  Math.abs(stamp.right-head.getBoundingClientRect().right)<1 && stamp.height<=16,
+                lines:lines.length};
+            });
+            assert.ok(lines<=(width>=440?1:2),width+'px '+title);
+            assert.deepEqual(layout,{title:'12px',time:'9px',full:true,inline:true,aligned:true,fits:true},width+'px '+title);
+          }
+        };
+        for(const width of [440,390,375,320,639,640,1366]){
+          await page.setViewportSize({width,height:844});
+          await check(width);
+        }
+        await page.setViewportSize({width:320,height:844});
+        await warning.tap();
+        await panel.locator('button[aria-expanded=true]').waitFor();
+        assert.equal(await panel.getByLabel('Unread').count(),0);
+        await check(320);
+        await warning.tap();
+        await panel.locator('button[aria-expanded=true]').waitFor({state:'hidden'});
+        await check(320);
+        await panel.locator('li').filter({hasText:warnings[0].title}).getByRole('button',{name:'Clear notification'}).tap();
+        await warning.waitFor({state:'detached'});
+        assert.ok(await panel.getByText(warnings[1].title,{exact:true}).isVisible());
+      }));
     await tests('SB01','Sidebar centers the generation mode, unread dot and active plan in one column',async()=>{
       for (const [width,tier] of [[320,'free'],[390,'plus'],[1366,'pro']]) await inBrowser(width,tier,async({page,acct})=>{
         await page.addInitScript(() => {
@@ -4475,6 +4683,7 @@ if (process.env.QA_PLAYWRIGHT) {
               const buy=packs.locator('button:enabled');
               assert.equal(await buy.count(),3);
               assert.equal(await packs.locator('.pack-preview-status').count(),0);
+              assert.equal(await panelBottomGap(buy.nth(index)),16);
               const layout=await buy.nth(index).evaluate(el=>{
                 const c=document.getElementById(el.getAttribute('aria-describedby'));
                 const b=el.getBoundingClientRect(),r=c.getBoundingClientRect();

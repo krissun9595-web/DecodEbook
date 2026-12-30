@@ -107,11 +107,19 @@ The signed-in panel uses the following dimensions in CSS pixels. Panel heights i
 | Plan cards, pack cards and the Free availability message | 68 | 68 |
 | Sign Out, plan action, Buy and pack status | 33 | 33 |
 | Linked account buttons | 32 | 32 |
-| Linked account buttons to Sign Out | 2.5 | 9.5 |
+| Account_Info avatar diameter | 44 | 44 |
+| Profile row to the linked accounts heading | 16.5 | 16.5 |
+| Linked account buttons to Sign Out | 9.5 | 9.5 |
+| Sign Out to Reset Password | 8 | 8 |
+| Reset Password control height | 16 | 16 |
+| Reset Password hit area to the inside of the bottom border | 16 | 16 |
+| Buy or pack status to the inside of the bottom border | 16 | 16 |
 | Plan or pack card to its action button | 9.5 | 9.5 |
 
-- Leave 12 px between each title and its panel. Use 16 px padding inside framed panels and 8 px between columns.
+- Leave 12 px between each title and its panel, 16 px inside framed panels and 8 px between columns.
+- Measure the 16 px bottom gap from the lower edge of each control to the inside of the card border on all screens. Center the Reset Password label in its 16 px button.
 - Account_Info shows the active tier at the top right of the avatar. Use a theme-blue avatar border and an 11 px tall badge with 7 px type. Place the email below the display name and Billing & invoices at the right of that line for users with a billing profile.
+- After all profile changes are saved, close Edit Profile and keep My Account open. If any change fails, show the error in the editor and retry only the unsaved changes.
 - In the sidebar, center the SYS_CONFIG mode badge, the MY_INBOX unread dot and the MY_ACCOUNT plan badge in the same 28 px column inside the 16 px right padding. Use the avatar's `StatusBadge` for both badges. Core and Free use neutral gray. Ultra, Plus and Pro use the theme accent. Leave the tier blank until the current account's plan loads.
 - Update Subscription and Credit Packs stay visible for all accounts. They share a 315 px panel equally, with a 12 px gap and three aligned columns. Each heading is 16 px tall with an 8 px gap before the cards.
 - Place Compare Plans to the right of Update Subscription and open `/docs/compare-plans` in a new tab. At inner widths up to 244 px, use an 8 px link. Hide the link icon at 224 px or less.
@@ -166,6 +174,7 @@ panel:     bg-void-1 border border-zinc-800 rounded-lg w-full max-w-2xl h-[90dvh
 
 ### 5.10 Toasts / notifications
 - Transient toast on a fresh event; one accent color per type (update→cyan, bonus→amber, danger→red). Persistent inbox uses the same color coding.
+- Below 640 px, inbox rows keep 12 px titles, 9 px timestamps and 10 px previews. Keep the full timestamp at the right of the first line. A long title can use the full second line and expands on tap. Reserve the same space for the unread dot in every row.
 
 ### 5.11 Message catalog — by type, with scenario
 Every user-facing message: **when & where** it appears, its icon, and its layout. (The components are §5.5–5.10; this is the consolidated map.)
@@ -388,11 +397,19 @@ These are hard-won and must be carried into any touch web app:
 | 档位卡、积分包卡和 Free 的购买条件说明框 | 68 | 68 |
 | Sign Out、套餐操作、Buy 和积分包状态栏 | 33 | 33 |
 | 第三方账号绑定按钮 | 32 | 32 |
-| 绑定按钮到 Sign Out | 2.5 | 9.5 |
+| Account_Info 头像直径 | 44 | 44 |
+| 头像区域到绑定账号标题 | 16.5 | 16.5 |
+| 绑定按钮到 Sign Out | 9.5 | 9.5 |
+| Sign Out 到 Reset Password | 8 | 8 |
+| Reset Password 按钮高度 | 16 | 16 |
+| Reset Password 点击区下沿到卡片底边内侧 | 16 | 16 |
+| Buy 或积分包状态栏下沿到卡片底边内侧 | 16 | 16 |
 | 档位卡或积分包卡到下方操作按钮 | 9.5 | 9.5 |
 
-- 区块标题与面板间隔 12 px。有外框的面板保留 16 px 内边距。三列之间相距 8 px。
+- 区块标题与面板间隔 12 px。有外框的面板默认保留 16 px 内边距。三列之间相距 8 px。
+- 手机端和桌面端都从控件下沿量到卡片底边内侧，间距为 16 px。Reset Password 文字在 16 px 高的按钮内居中。
 - Account_Info 头像使用主题蓝边框。右上角显示当前生效的档位，角标高 11 px，字号 7 px。用户名下方直接显示主邮箱，有账单资料时在同一行右侧显示 Billing & invoices。
+- 资料全部保存成功后，自动关闭 Edit Profile，保留 My Account。任一项保存失败时，在编辑弹窗内显示错误，重试时只提交未保存的改动。
 - 侧栏右侧保留 16 px 内边距。SYS_CONFIG 的模式徽标、MY_INBOX 的未读圆点和 MY_ACCOUNT 的套餐徽标在同一列居中对齐，列宽 28 px。两处徽标与头像共用 `StatusBadge`。Core 和 Free 用灰色，Ultra、Plus 和 Pro 用主题强调色。当前账号的套餐信息加载完成前留空。
 - 所有档位始终显示 Update Subscription 和 Credit Packs。两个区域等分 315 px 面板内的可用空间，上下间距 12 px，三列对齐。两个小标题行各高 16 px，与下方卡片相距 8 px。
 - Compare Plans 位于 Update Subscription 行右侧，在新标签页打开 `/docs/compare-plans` 权益表。面板内部宽度不超过 244 px 时，链接字号为 8 px。不超过 224 px 时隐藏链接图标。
@@ -447,6 +464,7 @@ These are hard-won and must be carried into any touch web app:
 
 ### 5.10 Toast / 通知
 - 新事件出现瞬时 toast；每种类型一个强调色（update→cyan、bonus→amber、danger→red）。持久收件箱使用同一配色。
+- 屏宽小于 640 px 时，收件箱保留 12 px 标题、9 px 时间和 10 px 正文。完整时间固定在首行右侧，长标题可利用第二行的全部宽度，点击后展开全文。已读和未读消息为圆点预留相同空间。
 
 ### 5.11 消息目录——按类型，含场景
 每条面向用户的消息：**何时 & 何处**出现、图标、布局。（组件见 §5.5–5.10；本节是统一汇总。）

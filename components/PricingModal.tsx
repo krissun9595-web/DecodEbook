@@ -393,10 +393,9 @@ export function AccountPanel({ isOpen, section, onClose, user, onAuthChange, plu
                               })}
                             </div>
                           </div>
-                          <button onClick={handleSignOut} className="account-action mt-[2.5px] sm:mt-[9.5px] bg-zinc-900 hover:bg-neon-red/10 text-zinc-400 hover:text-neon-red border-zinc-800 hover:border-neon-red/40 transition-all gap-1.5">
+                          <button onClick={handleSignOut} className="account-action mt-[9.5px] bg-zinc-900 hover:bg-neon-red/10 text-zinc-400 hover:text-neon-red border-zinc-800 hover:border-neon-red/40 transition-all gap-1.5">
                             <LogOut size={10} /> Sign Out
                           </button>
-                          {/* A single fixed-height control keeps the Sign Out row pinned while feedback changes. */}
                           <div className="mt-2 flex h-4 shrink-0 items-center justify-center text-center" aria-live="polite">
                             <button
                               type="button"

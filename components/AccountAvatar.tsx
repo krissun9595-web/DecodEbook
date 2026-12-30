@@ -24,9 +24,8 @@ const errText = (e: any, fallback: string) => (e?.message ? String(e.message) : 
  * fully covered. The preview and the uploaded file are painted by the same routine from the same
  * crop, so what is saved is what was shown. Removing the photo is staged and applied by Save too.
  *
- * Save runs each changed half independently. A half that succeeded is no longer "changed", so a
- * retry after a partial failure only re-sends the half that failed; "Profile saved." is shown only
- * when everything that was changed has been persisted.
+ * Save closes the editor once all changes have been persisted. After a partial failure, keep
+ * the editor open with the error and retry only the changes that have yet to be saved.
  *
  * The image is normalised client-side to a small square before upload and stored as one fixed
  * object per user in the private profile-avatars bucket (sql/044). Reading it is best-effort:
@@ -46,7 +45,6 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
   const [removeStaged, setRemoveStaged] = useState(false);
   const [busy, setBusy] = useState<Busy>('');
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [savedName, setSavedName] = useState<string | null>(null); // last name persisted from this dialog
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -81,7 +79,7 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
   const resetDraft = () => {
     dragRef.current = null;
     setPending(null); setCrop(AVATAR_CROP_CENTER); setRemoveStaged(false);
-    setError(''); setSaved(false); setSavedName(null);
+    setError(''); setSavedName(null);
   };
   const open = () => {
     const d = dialogRef.current;
@@ -104,7 +102,7 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
     const file = e.target.files?.[0];
     e.target.value = ''; // let the same file be re-picked after an error
     if (!file || busyRef.current) return;
-    setError(''); setSaved(false);
+    setError('');
     const invalid = validateAvatarFile(file);
     if (invalid) { setError(invalid); return; }
     setBusyBoth('reading');
@@ -123,13 +121,13 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
     if (busyRef.current) return;
     dragRef.current = null;
     setPending(null); setCrop(AVATAR_CROP_CENTER); setRemoveStaged(true);
-    setError(''); setSaved(false);
+    setError('');
   };
 
   const save = async () => {
     if (busyRef.current || !dirty) return;
     if (!trimmedName) { setError('Enter a name.'); return; }
-    setBusyBoth('saving'); setError(''); setSaved(false);
+    setBusyBoth('saving'); setError('');
     dragRef.current = null;
     const done: string[] = [];
     const failed: string[] = [];
@@ -161,11 +159,10 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
       } catch (err) { failed.push(`Name not saved: ${errText(err, 'network error')}`); }
     }
 
-    if (aliveRef.current) {
-      if (failed.length) setError([...done, ...failed].join(' '));
-      else setSaved(true);
-    }
+    if (!aliveRef.current) return;
     setBusyBoth('');
+    if (failed.length) setError([...done, ...failed].join(' '));
+    else close();
   };
 
   // --- Pan: pointer (mouse / touch / pen) with capture, plus arrow keys on the focused preview ---
@@ -180,7 +177,6 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
     if (!d || d.id !== e.pointerId || !pending || !pannable) return;
     const edge = e.currentTarget.clientWidth || 1;
     setCrop(panAvatarCrop(pending, d.crop, (e.clientX - d.x) / edge, (e.clientY - d.y) / edge));
-    setSaved(false);
   };
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.id === e.pointerId) dragRef.current = null;
@@ -195,7 +191,6 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
     if (!m) return;
     e.preventDefault();
     setCrop(c => panAvatarCrop(pending, c, m[0], m[1]));
-    setSaved(false);
   };
 
   const initial = (name.trim()[0] || '?').toUpperCase();
@@ -208,12 +203,11 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
   );
   const btn = 'py-2 !min-h-0 rounded-sm border text-[10px] font-mono uppercase tracking-widest transition active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-1.5';
   const hasPhoto = !!pending || (!!url && !removeStaged);
-  const message = error || (saved ? 'Profile saved.' : '');
 
   return (
     <div className="flex min-w-0 items-center gap-4">
       <span className="relative shrink-0">
-        {face(url, 'h-12 w-12 sm:h-11 sm:w-11', 'text-base')}
+        {face(url, 'h-11 w-11', 'text-base')}
         {badge}
       </span>
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 [container-type:inline-size]">
@@ -288,7 +282,7 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
               aria-label="Name"
               maxLength={NAME_MAX}
               value={nameDraft}
-              onChange={e => { setNameDraft(e.target.value); setError(''); setSaved(false); }}
+              onChange={e => { setNameDraft(e.target.value); setError(''); }}
               disabled={!!busy}
               aria-invalid={!trimmedName}
               aria-describedby="profile-status"
@@ -296,14 +290,14 @@ export function AccountAvatar({ userId, name, badge, details, onSaveName }: {
             />
           </div>
 
-          <div className="min-h-5 flex items-center justify-center text-center">
-            <p id="profile-status" role={error ? 'alert' : 'status'}
-              className={`text-[10px] font-mono leading-snug ${error ? 'text-neon-red' : 'text-neon-cyan'} ${message ? '' : 'hidden'}`}>
-              {message}
-            </p>
-            <p className={`text-[9px] text-zinc-600 font-mono leading-snug ${message ? 'hidden' : ''}`}>
-              {pannable ? 'Drag the photo to reposition it.' : 'PNG, JPG, WebP or GIF, up to 10 MB.'}
-            </p>
+          <div id="profile-status" className="min-h-5 flex items-center justify-center text-center font-mono leading-snug">
+            {error ? (
+              <p role="alert" className="text-[10px] text-neon-red">{error}</p>
+            ) : (
+              <p className="text-[9px] text-zinc-600">
+                {pannable ? 'Drag the photo to reposition it.' : 'PNG, JPG, WebP or GIF, up to 10 MB.'}
+              </p>
+            )}
           </div>
 
           <input ref={fileRef} type="file" accept={AVATAR_ACCEPT} onChange={onPick} className="hidden" tabIndex={-1} aria-hidden="true" />
