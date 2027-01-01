@@ -33,8 +33,12 @@ async function bodyOf(request:Request,limit:number) {
 // Keep the initial and follow-up requests under the 50-subrequest limit,
 // reserving space for auth, the wallet, the analysis and status recovery.
 // Only an acknowledged write permits an automatic continuation.
-export function batchesPerBookRequest(total:number,begin:boolean,observed:boolean) {
-  if (!observed) return begin ? Math.min(9,Math.floor((38-total)/3)) : 9;
+export function batchesPerBookRequest(total:number,begin:boolean,observed:boolean,storeRecoveries=0) {
+  // Without receipts, reserve 11 calls up front (including structure recovery)
+  // and one status read for the next store. Each previous recovery used one
+  // more call than the usual claim, generation and store. Resumes need at most
+  // 4 + 9 * 4 calls even if every write needs a status read.
+  if (!observed) return begin ? Math.min(9,Math.floor((38-total-storeRecoveries)/3)) : 9;
   // Each block has a claim, generation, store, possible status read, and
   // up to two receipt writes. At most 31 count calls plus one structure
   // count can precede the first block (BOOK_TRIAL_POLICY). Even at 31
@@ -52,16 +56,17 @@ function stream(first:any,tasks:Tasks,signal:AbortSignal,begin:boolean) {
     async start(out) {
       const emit=(data:unknown)=>out.enqueue(encoder.encode(JSON.stringify(data)+'\n'));
       try {
-        let r=first,remaining=batchesPerBookRequest(first.total,begin,tasks.observeCosts);
+        let r=first,sent=0;
         while (r.state==='indexing' && !r.busy) {
           const {job,completed,total}=r;
           if (!Number.isSafeInteger(total) || total<1 || total>4096 ||
               !Number.isSafeInteger(completed) || completed<0 || completed>=total) throw Error();
           controller.signal.throwIfAborted();
-          if (remaining--<=0) {
+          if (sent>=batchesPerBookRequest(total,begin,tasks.observeCosts,tasks.storeRecoveries)) {
             emit({state:'continue',job,completed,total});
             return;
           }
+          sent++;
           emit({state:'indexing',job,completed,total});
           r=await tasks.batch(job,completed+1,controller.signal);
           if (r.job!==job || r.total!==total) throw Error();
@@ -83,7 +88,8 @@ function stream(first:any,tasks:Tasks,signal:AbortSignal,begin:boolean) {
   }),{headers:{'Content-Type':'application/x-ndjson','Cache-Control':'no-store'}});
 }
 
-export async function handleBookTask(request:Request,action:string,tasks:Tasks) {
+export async function handleBookTask(request:Request,action:string,tasks:Tasks,
+  onBegin?:(first?:{job?:string;state?:string})=>void) {
   if (request.method!=='POST') return reply({state:'invalid'},405);
   const data=await bodyOf(request,action==='begin'?22*1024*1024:action==='commit'?4*1024*1024:24576);
   if (!data) return bad();
@@ -93,7 +99,9 @@ export async function handleBookTask(request:Request,action:string,tasks:Tasks) 
       case 'begin': {
         if (!only(data,['content','kind','extractor']) || typeof data.content!=='string' ||
             !['text','pdf','epub'].includes(data.kind)) return bad();
-        const first=await tasks.begin(data.content,data.kind,data.extractor,signal);
+        let first;
+        try { first=await tasks.begin(data.content,data.kind,data.extractor,signal); }
+        finally { try { onBegin?.(first); } catch { /* Optional observation only. */ } }
         if (first.state==='paused') return reply({state:'paused'},503);
         return stream(first,tasks,signal,true);
       }

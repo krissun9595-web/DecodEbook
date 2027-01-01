@@ -1,5 +1,6 @@
 // No network or live user state. Exercise the real sync code with controlled storage and request timing.
 import {build} from 'esbuild';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
 const code = await build({
@@ -71,6 +72,18 @@ test('restoring 202 rows pages through owned books and preserves editions',async
   assert.equal(s.library.length,203);
   assert.equal(s.library.at(-1).book.id,guide);
   assert.equal(f.actions.filter(a=>a.table==='user_books').length,3);
+  assert.equal(f.writes().length,0);
+});
+test('the built-in guide explains the clip and both charges without a sync or a debit',async()=>{
+  const f=fixture();
+  const s=f.open();await s.initial;
+  const [item]=s.library.filter(i=>i.book.id===guide);
+  const {content,sourceFileName}=item.fileContext;
+  assert.doesNotMatch(sourceFileName,/^welcome-guide-v[1-4]\.txt$/);
+  const copy=readFileSync('docs/welcome-guide.md','utf8').trim().replace(/^# Welcome to DecodEbook\s+/,'').replace(/^## /gm,'');
+  assert.equal(content.trim(),copy);
+  assert.match(content,/5-second clip at 720p with ambient sound\. Rendering costs 195 credits\. A new scene description uses extra credits/);
+  assert.match(content,/If video rendering fails, a completed scene description still costs credits/);
   assert.equal(f.writes().length,0);
 });
 test('same filename and title do not prove identity, exact normalized text does',async()=>{

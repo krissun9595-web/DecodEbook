@@ -17,6 +17,7 @@ const ACTION_LABELS: Record<string, string> = {
   redrawFigureTranslated: 'Figure redraw',
   videoPrompt: 'Video prompt',
   videoVeo: 'Video generation',
+  videoUltra: 'Video generation',
   videoSeedance: 'Video generation',
   videoSeedanceFast: 'Video generation',
 };
@@ -77,6 +78,7 @@ function modeForRow(action = '', model = ''): string {
     if (m.startsWith('gemini-3.6-flash')) return 'Ultra';
     return '';
   }
+  if (key === 'videoUltra') return 'Ultra';
   if (!['translate','chat','podcastScript','generateImage','videoVeo','videoSeedance','videoSeedanceFast'].includes(key)) return '';
   if (/^(?:gemini-[\d.]+-pro|veo-)/.test(m)) return 'Ultra';
   if (/^(?:gemini-[\d.]+-flash|deepseek-flash|dreamina-|fal-ai\/nano-banana-2)/.test(m)) return 'Core';

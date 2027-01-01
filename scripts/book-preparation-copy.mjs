@@ -19,9 +19,7 @@ const faq={
   'Why is book search paused when I still have credits?':
     daily+' Book indexing has separate daily limits of 5,000 passages per account and 20,000 across the service. These reset at the same time. You can still read saved books. If a limit stops your question before a reply starts, you pay no credits.',
   'What does Book Analysis cost?':
-    'You pay once per edition in your account. The charge covers book structure and the first search index, even if you never ask a question. It varies with the amount of text processed. Credit History shows one Book Analysis charge. Reopening the same edition on another device and repairing the index are free. Answers are billed separately.',
-  'A generation failed — was I charged?':
-    'A failed generation costs no credits. If your book is ready to read but its search index is incomplete, you pay only for the book structure. We can finish the index when you open the book at no extra charge.',
+    'You pay once per edition in your account. The charge covers book structure and the first search index, even if you never ask a question. It varies with the amount of text processed. Credit History shows one Book Analysis charge. If the book is ready but its search index is incomplete, you pay only for the book structure. Reopening the same edition on another device and repairing the index are free. Answers are billed separately.',
 };
 const compare=[
   'When you import a searchable book with account credits, Book Analysis checks your balance and reserves credits for the book structure and a private search index. The final charge depends on how much text we process. We release unused credits.',

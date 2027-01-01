@@ -207,6 +207,8 @@ export async function handleChat(request:Request,route:string,user:string,key:st
   const id=quoting ? crypto.randomUUID() : b.id;
   const args={p_user:user,p_quote:id};
   let measured:QuoteDecision|undefined;
+  let quotedLimit:number|undefined;
+  let counting:ReturnType<NonNullable<CostObserver['quoteCount']>>|undefined;
   try {
     if (route==='status' || route==='cancel') {
       const r=await rpc('billing_chat_status',{...args,p_cancel:route==='cancel'});
@@ -225,9 +227,12 @@ export async function handleChat(request:Request,route:string,user:string,key:st
     const digest=await fingerprint(user,id,b,body,prefix);
     if (quoting) {
       measured='failed';
+      counting=observe?.quoteCount?.(b.model);
       const {ok,data,status}=await provider(key,b.model,'countTokens',{
         generateContentRequest:{model:'models/'+b.model,...body},
       });
+      counting?.(data?.totalTokens,!ok);
+      counting=undefined;
       if (!ok || !positive(data?.totalTokens)) {
         if (status===400 || status===413) {
           measured='unsupported';
@@ -241,6 +246,7 @@ export async function handleChat(request:Request,route:string,user:string,key:st
       }
       const output=body.generationConfig.maxOutputTokens;
       const maximum=creditsForAction('chat',b.model,{inTok:data.totalTokens,outTok:output,cachedTok:0});
+      quotedLimit=maximum;
       const r=await rpc('billing_chat_quote',{...args,p_fingerprint:digest,p_model:b.model,
         p_version:PRICE_VERSION,p_input:data.totalTokens,p_output:output,p_max:maximum});
       if (r?.maximum!==maximum || (r.state==='quoted' && r.id!==id)) return unavailable();
@@ -263,6 +269,9 @@ export async function handleChat(request:Request,route:string,user:string,key:st
   } finally {
     // An insufficient quote has no billing_chat_requests row. Only a validated
     // server outcome can mark it insufficient. No quote is not a cancellation.
+    if (measured) {
+      try { counting?.(); observe?.quoteResult?.(id,measured,quotedLimit); } catch { /* Optional telemetry only. */ }
+    }
     if (measured && decision) {
       try { decision(id,measured); } catch { /* Optional telemetry only. */ }
     }

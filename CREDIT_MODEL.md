@@ -19,11 +19,71 @@ Cost calculation by modality, before credit rounding
 | Text LLM | ¢ / 1M tokens `{in,out}` | `((inTok − cachedTok)·in + cachedTok·in·0.1 + outTok·out)/1e6` |
 | TTS | ¢ / 1M chars | `chars/1e6 · rate` |
 | Image | ¢ / image | `n · rate` |
-| Video | ¢ / second | `seconds · rate` |
+| Core video | credits per completed 5-second render | 195 |
+| Ultra video for verified Production accounts | credits per completed 8-second render | 285 |
+| Legacy Ultra settlement only | credits per completed render | 340 |
+| Legacy video estimates and other video tariffs | ¢ / second | `seconds · rate` |
 
 Measured text actions use reported token counts. Non-chat actions can fall back
 to `ACTION_TOKENS` where permitted. Actions in `ROUND5_ACTIONS` round up to a
 multiple of five.
+
+### Checking video charges
+
+Both environments request a 5-second Core clip at 720p (16∶9) with ambient sound.
+The render price includes native audio. Saved silent clips remain unchanged.
+The sound request excludes dialogue, narration, singing and music. Listen to a
+real sample before drawing conclusions about the soundtrack or upstream cost.
+The fixed 195 credits cover a completed render, including when the subsequent
+download fails. Preparing or regenerating a scene description is a separate
+text charge. A completed description stays charged if rendering fails.
+Resuming with a saved description skips the text charge. Playback is free.
+
+Following the [legacy endpoint shutdown](https://ai.google.dev/gemini-api/docs/deprecations#veo-models),
+verified accounts on the [Production release](docs/DecodEbook-生产成本审计上线与单账号验收-2027-01-01.md) can request a new Ultra clip with ambient sound.
+The Staging preview remains limited to one verified test account.
+The Worker fixes the format at 8 seconds, 720p and 16∶9. It checks the MP4
+duration, dimensions and audio track before settling `videoUltra` at 285 credits.
+The scene is billed separately as `videoPrompt` under the same rules as Core.
+If the first render fails after preparation, a saved description can be reused.
+The first clip costs 285 plus the actual description fee. A completed render
+stays charged if the connection drops during download. Check History before
+resubmitting. A pending debit is never resolved by resubmitting the render.
+
+At [5,792 video tokens per second](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash), the expected eight seconds of video output alone cost
+US$0.556032. The 56 in `cost_cents` is a rounded estimate. Input and other
+billable output require separate reconciliation. See the
+[Staging test plan](docs/DecodEbook-Ultra视频替代方案与计费验证-2026-12-31.md).
+Existing `videoVeo` completions retain their previous 340-credit price.
+Saved files retain their own duration. Refresh old tabs before starting a scene.
+
+`LEGACY_VIDEO_COST_SECONDS` is an eight-second reference still used in the
+legacy `cost_cents` estimate, including for current completion polls.
+It determines neither Core's request duration nor the fixed credit charge.
+The reference cannot establish the delivered duration or supplier invoice.
+Measure playback from the file metadata and reconcile costs with the
+provider's task receipts and billing lines.
+
+The [December billing excerpt](docs/DecodEbook-Core视频计费修正与供应商对账-2026-12-31.md#dec-bill)
+reports 871,200 video tokens, US$3.04 before tax and US$3.29 including tax
+across seven billing lines. Count distinct supplier tasks and compare their
+reported completion tokens with the same billing scope before attributing
+amounts to clips. Keep an unmatched bill separate from individual wallet entries.
+
+### Cost observation in release 056
+
+The Production Worker checks a private, operator-selected account window.
+The first window lasts 168 hours. Audit writes use a distinct identifier for
+each attempt and repeat that identifier if the database acknowledgment is
+lost. The wallet, reservations and credit prices are independent of receipt
+delivery. A manual stop prevents more writes even with a cached selection.
+Each record is eligible for hourly deletion after 29 days. Deleting the
+account also deletes its audit records. This policy applies only to 056.
+
+Count one debit per settled usage entry. Match the scene and the render
+separately. An inline Ultra output has no task polling step. Full estimates,
+partial scenarios, missing measurements and verified bills remain distinct.
+Never charge a second time to fill an observation gap.
 
 ### Book Analysis in release 053
 

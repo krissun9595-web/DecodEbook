@@ -1,6 +1,7 @@
 import { digestChatInput } from '../utils/chatDocument';
 import { isRetrievalToken, RETRIEVAL_HEADER } from '../utils/retrievalOperation';
 import { costUUID } from './aiCost';
+import { stagingCostReceiptsEnabled } from './aiCostObserver';
 
 export type QuoteDecision = 'quoted'|'insufficient'|'unsupported'|'failed';
 type Kind = QuoteDecision|'attempt';
@@ -13,7 +14,7 @@ type Write = (row:{p_user:string;p_operation:string;p_event:string;p_kind:Kind})
 // Old tabs, absent headers and missing observations cannot block the request.
 export function retrievalCosts(env:Config,ctx:Context|undefined,user:string,request:Request,
   route:'query'|'legacy'|'quote',write:Write) {
-  if (env.ENVIRONMENT!=='staging' || env.AI_COST_RECEIPTS!=='054' || env.AI_RETRIEVAL_LINKS!=='055' ||
+  if (!stagingCostReceiptsEnabled(env) || env.AI_RETRIEVAL_LINKS!=='055' ||
       !ctx || !costUUID(user) || request.method!=='POST') return;
   const hint=request.headers.get(RETRIEVAL_HEADER);
   if (route==='quote' && !isRetrievalToken(hint)) return;

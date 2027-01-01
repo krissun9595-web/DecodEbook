@@ -4,7 +4,7 @@
 import { creditsForAction } from '../services/pricing';
 
 export type CostSource = 'sdk' | 'compatible' | 'chat' | 'structure' | 'index' | 'repair' |
-  'query' | 'legacy_index' | 'legacy_query' | 'speech' | 'image' | 'fal' | 'video_start' | 'video_end';
+  'query' | 'legacy_index' | 'legacy_query' | 'speech' | 'image' | 'fal' | 'video_start' | 'video_end' | 'video_inline';
 export type Outcome = 'output' | 'empty' | 'invalid' | 'failed' | 'unknown' | 'accepted' | 'truncated';
 export type CostTag = {
   source: CostSource;
@@ -21,6 +21,11 @@ export type CostTag = {
   characters?: number;
   cjkCharacters?: number;
   purpose?: string;
+  // Issued by the text reservation. Never inferred from client counters.
+  textHold?: {limit:number;mediumFull:boolean;fixed:boolean};
+  session?: string;
+  // Video termination is observed after the status request has finished.
+  pollStarted?: number;
 };
 export type Observation = {
   data?: any;
@@ -28,7 +33,15 @@ export type Observation = {
   indexTokens?: number | null;
   task?: string;
 };
-export type CostObserver = (tag: CostTag) => (observation: Observation) => void;
+export type CostObserver = ((tag: CostTag) => (observation: Observation) => void) & {
+  videoCount?:(model:string,usageId:string)=> (result:number|undefined,state:'dispatched'|'insufficient'|'failed'|'invalid')=>void;
+  bookCount?:(model:string)=> (result?:number,failed?:boolean)=>void;
+  bookResult?:(first?:{job?:string;state?:string})=>void;
+  quoteCount?:(model:string)=> (result?:number,failed?:boolean)=>void;
+  quoteResult?:(quote:string,state:import('./retrievalCosts').QuoteDecision,ceiling?:number)=>void;
+  response?:(r:Response)=>Response;
+  poll?:(action:'videoVeo'|'videoSeedance',started:number,task:unknown,outcome:'start'|'accepted'|'failed'|'unknown')=>void;
+};
 
 // Only these codes can appear in the private receipt, never an arbitrary path,
 // model string, payload, error, header, title, task URI or prompt.
@@ -39,7 +52,7 @@ const models = [
   'gemini-3.8-flash-tts', 'gemini-embedding-2', 'gemini-embedding-001',
   'dreamina-seedance-2-0-mini-260615', 'dreamina-seedance-2-0-mini', 'dreamina-seedance-2-0-fast',
   'veo-3.1-fast-generate-preview', 'veo-3.1-fast', 'fal-ai/nano-banana-2',
-  'gpt-4o-mini', 'gpt-4o', 'claude-haiku', 'claude-sonnet',
+  'gpt-4o-mini', 'gpt-4o', 'claude-haiku', 'claude-sonnet','gemini-omni-1.2-flash',
 ] as const;
 export function costModel(value: unknown): string {
   if (typeof value !== 'string') return 'unknown';
@@ -49,7 +62,7 @@ export function costModel(value: unknown): string {
 const actions = new Set(['translate', 'podcastScript', 'quickDefinition', 'translateFigureText',
   'analyzeBookStructure', 'extractChapterText', 'extractConcepts', 'videoPrompt', 'chat', 'bookIndex', 'bookQuery',
   'tts', 'podcastAudio', 'generateImage', 'redrawFigureTranslated',
-  'videoVeo', 'videoSeedance', 'videoSeedanceFast']);
+  'videoVeo', 'videoSeedance', 'videoSeedanceFast','videoUltra']);
 const reasons = new Set(['page', 'prefetch', 'fallback', 'fragment', 'direct']);
 const textActions = new Set(['translate', 'podcastScript', 'chat', 'analyzeBookStructure', 'extractChapterText', 'extractConcepts', 'videoPrompt']);
 const vectors = new Set<CostSource>(['index','repair','query','legacy_query','legacy_index']);
@@ -61,7 +74,7 @@ const count = (v:unknown): N => typeof v === 'number' && Number.isSafeInteger(v)
 const size = (v:unknown) => typeof v==='string' && ['512','0.5K','1K','2K','4K','720p','1080p','480p'].includes(v) ? v : null;
 type Counts = {
   input:N; output:N; cached:N; miss:N; thought:N; tools:N; total:N;
-  image:N; audio:N; basis:Basis; conflict:boolean;
+  image:N; audio:N; video?:N; text?:N; basis:Basis; conflict:boolean;
 };
 
 function readCounts(tag:CostTag, observation:Observation, model:string): Counts {
@@ -82,6 +95,12 @@ function readCounts(tag:CostTag, observation:Observation, model:string): Counts 
   if (source==='video_start' || source==='video_end' || source==='fal') {
     result.basis = 'na';
     result.total = read(body?.usage?.total_tokens);
+    if (source==='video_end' && tag.action==='videoSeedance') {
+      // Billable video units come from completion_tokens. Never use the
+      // render duration, text tokens or an absent counter as a substitute.
+      result.output = read(body?.usage?.completion_tokens);
+      if (result.output!=null && result.total!=null && result.total!==result.output) result.conflict=true;
+    }
     return result;
   }
   const u = body?.usage;
@@ -96,10 +115,10 @@ function readCounts(tag:CostTag, observation:Observation, model:string): Counts 
     result.miss = read(u?.prompt_cache_miss_tokens);
     if (cached!=null && cached!==result.cached) result.conflict = true;
     if (result.thought!=null && result.output!=null && result.thought>result.output) result.conflict = true;
-  } else if (source==='speech' && u) {
-    // Interactions API has separate output and thought counters. It is only
-    // used by the audio route. Do not mistake total_tokens for audio output.
+  } else if (source==='video_inline' || (source==='speech' && u)) {
+    // Preserve reported modalities separately. Do not add total output to its parts.
     result.basis = 'split';
+    if (!u) return result;
     result.input = read(u.total_input_tokens);
     result.output = read(u.total_output_tokens);
     result.thought = read(u.total_thought_tokens);
@@ -116,15 +135,17 @@ function readCounts(tag:CostTag, observation:Observation, model:string): Counts 
       else for (const d of details) {
         const n=read(d?.tokens);
         const kind=typeof d?.modality==='string' ? d.modality.toLowerCase():'';
-        if (n===null || !['text','audio'].includes(kind) || seen.has(kind)) {
+        if (n===null || !(['text','audio'].includes(kind) || (source==='video_inline' && kind==='video')) || seen.has(kind)) {
           result.conflict=true;
           continue;
         }
         seen.add(kind);
         if (kind==='audio') result.audio=n;
+        if (kind==='video') result.video=n;
+        if (kind==='text' && source==='video_inline') result.text=n;
         sum+=n;
       }
-      if (seen.size && sum!==result.output) result.conflict=true;
+      if (seen.size && sum!==result.output && (source!=='video_inline' || result.output!==null)) result.conflict=true;
     }
   } else {
     const g = body?.usageMetadata;
@@ -234,6 +255,22 @@ function estimate(model:string, c:Counts, at:number, invalid:boolean) {
     supplier_nano:fresh+cached*(cachedPrice??0)+output+(c.basis==='split' ? thought??0 : 0)};
 }
 
+// Frozen standard list prices in nanodollars. Video already includes native
+// audio. A separate audio/tool/cache rate isn't documented for this path.
+// Missing modality breakdowns cannot be replaced by 8 * tokens-per-second.
+function inlineVideoEstimate(c:Counts, invalid:boolean) {
+  const rate={band:'standard',input_rate:1500,output_rate:9000,media_rate:12000,cached_rate:null};
+  const unknown={...rate,estimate:'unknown',supplier_nano:null,thought_nano:null};
+  if (invalid || !c.input || !c.video || !c.output || c.tools || c.audio || c.cached ||
+      c.video+(c.text??0)!==c.output) return unknown;
+  const thought=c.thought==null ? null : c.thought*rate.output_rate;
+  const subtotal=c.input*rate.input_rate+c.video*rate.media_rate+(c.text??0)*rate.output_rate;
+  // Only a reconciled split establishes whether thoughts are additional.
+  const verified=c.total!==null && c.thought!==null && c.input+c.output+c.thought===c.total;
+  return {...rate,estimate:verified?'standard':'partial',supplier_nano:subtotal+(verified ? thought! : 0),
+    thought_nano:verified ? thought:null};
+}
+
 // Internal replay only. Baseline is the original 054 tariff even while the
 // Staging reader trial settles full_fee. Retain per-call rounding, including
 // script rounding and the actual existing cache policy. A reported cache hit on
@@ -257,6 +294,7 @@ function modeOf(action:string, model:string) {
   if (model==='unknown' || action==='other') return 'unknown';
   if (action==='quickDefinition') return model==='gemini-2.5-flash-lite' ? 'core' :
     model==='gemini-3.6-flash' ? 'ultra' : 'unknown';
+  if (action==='videoUltra') return model==='gemini-omni-1.2-flash' ? 'ultra':'unknown';
   if (['chat','translate','podcastScript','generateImage','videoVeo','videoSeedance','videoSeedanceFast'].includes(action)) {
     if (/^(gemini-3(\.1)?-pro|veo-)/.test(model)) return 'ultra';
     if (/^(gemini-3(\.1|\.6)-flash|deepseek-flash|dreamina-)/.test(model)) return 'core';
@@ -332,7 +370,7 @@ function protocol(tag:CostTag,model:string) {
 }
 
 function requestedThinking(tag:CostTag) {
-  if (vectors.has(tag.source) || ['video_start','video_end','fal','speech'].includes(tag.source)) return 'na';
+  if (vectors.has(tag.source) || ['video_start','video_end','video_inline','fal','speech'].includes(tag.source)) return 'na';
   if (tag.thinkingLevel!=null) {
     if (tag.budget!=null || typeof tag.thinkingLevel!=='string') return 'unknown';
     const level=tag.thinkingLevel.toLowerCase();
@@ -344,7 +382,8 @@ function requestedThinking(tag:CostTag) {
   return count(tag.budget)!=null ? 'budget':'unknown';
 }
 
-export function makeCostReceipt(tag:CostTag, observation:Observation, at:number, attempt:string) {
+// Shared upstream measurements. Production never runs the sandbox tariff comparison.
+function measureCost(tag:CostTag, observation:Observation, at:number, attempt:string) {
   const action=actions.has(tag.action) ? tag.action : 'other';
   const model=costModel(tag.model);
   const source=tag.source;
@@ -355,32 +394,44 @@ export function makeCostReceipt(tag:CostTag, observation:Observation, at:number,
   const unexpected = (budget===0 && (c.thought??0)>0) || !!c.tools || thinking==='unknown';
   const unknown = model==='unknown' || reported==='unknown' || action==='other';
   const invalid = c.conflict || unknown;
-  const usable = observation.outcome==='output';
   const seconds=count(observation.data?.duration ?? observation.data?.durationSeconds);
   const media=mediaFacts(source,observation.data);
   const multiple=(Array.isArray(observation.data?.candidates) && observation.data.candidates.length>1) ||
     (Array.isArray(observation.data?.choices) && observation.data.choices.length>1);
-  const excluded = tag.purpose==='prefetch' || tag.purpose==='fallback' || multiple;
-  const cost=estimate(model,c,at,invalid);
-  return {
+  const inline=source==='video_inline';
+  const cost=inline ? inlineVideoEstimate(c,invalid || reported!==model || action!=='videoUltra' ||
+    model!=='gemini-omni-1.2-flash') : estimate(model,c,at,invalid);
+  const facts={
     attempt_id:attempt, started_at:new Date(at).toISOString(), source, action, model,
     reported_model:reported, mode:modeOf(action,model), reference_id:costUUID(tag.reference),
     api_version:protocol(tag,model), thinking_setting:thinking,
     ordinal:count(tag.ordinal), budget, requested_seconds:count(tag.requestedSeconds),
-    returned_seconds:source==='video_end' ? seconds : null, requested_size:size(tag.requestedSize),
+    returned_seconds:source==='video_end' || inline ? seconds : null, requested_size:size(tag.requestedSize),
     purpose:tag.purpose && reasons.has(tag.purpose) ? tag.purpose : 'direct',
     outcome:observation.outcome, output_basis:c.basis, conflict:c.conflict, unexpected:unexpected || multiple,
     characters:source==='speech'?count(tag.characters):null, cjk_characters:source==='speech'?count(tag.cjkCharacters):null,
     ...media,
     input_tokens:c.input, output_tokens:c.output, cached_tokens:c.cached, cache_miss_tokens:c.miss,
     thought_tokens:c.thought, tool_tokens:c.tools, total_tokens:c.total,
-    image_tokens:c.image, audio_tokens:c.audio, supplier_version:'standard-20261227',
-    tariff_version:'current-054-v1',
+    image_tokens:c.image, audio_tokens:c.audio, supplier_version:inline?'omni-20261231':'standard-20261227',
+    ...(inline ? {video_tokens:c.video??null, text_tokens:c.text??null} : {}),
     ...cost,
     cache_saved_nano:cost.supplier_nano!=null && c.cached!=null && cost.cached_rate!=null && cost.input_rate!=null
       ? (cost.input_rate-cost.cached_rate)*c.cached : null,
-    ...compare(action,source,model,c,usable && !invalid && !unexpected && !excluded),
   };
+  return {facts,counts:c};
+}
+
+export function costFacts(tag:CostTag, observation:Observation, at:number, attempt:string) {
+  return measureCost(tag,observation,at,attempt).facts;
+}
+
+export function makeCostReceipt(tag:CostTag, observation:Observation, at:number, attempt:string) {
+  const {facts,counts}=measureCost(tag,observation,at,attempt);
+  const valid=observation.outcome==='output' && !facts.conflict && facts.reported_model!=='unknown' &&
+    !facts.unexpected && facts.purpose!=='prefetch' && facts.purpose!=='fallback';
+  return {...facts,tariff_version:'current-054-v1',
+    ...compare(facts.action,facts.source,facts.model,counts,valid)};
 }
 
 export type CostReceipt = ReturnType<typeof makeCostReceipt>;

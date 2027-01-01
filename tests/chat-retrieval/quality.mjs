@@ -88,5 +88,14 @@ async function dry(scenario){
     console.log(JSON.stringify({offline:true,scenario,answered,vectorCalls,stop:last.stopped===true,externalRequests:0}));
   }finally{globalThis.fetch=original;}
 }
-for(const scenario of ['ok','limit','missing'])await dry(scenario);
-if(mode==='--staging-once-usd-0.12')await runStagingPreview({bundle,id,headers});
+// Replay the offline fixtures inside their original preview period. Keep the
+// real, time-limited staging endpoint expired, including on future test runs.
+const now=Date.now;
+try {
+  Date.now=()=>Date.UTC(2026,11,24,12);
+  for(const scenario of ['ok','limit','missing'])await dry(scenario);
+} finally { Date.now=now; }
+if(mode==='--staging-once-usd-0.12'){
+  assert.ok(Date.now()<Date.UTC(2027,0,1)-600000,'Staging preview expired');
+  await runStagingPreview({bundle,id,headers});
+}

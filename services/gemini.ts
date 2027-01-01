@@ -7,7 +7,7 @@ import { BookUploadPausedError, isLegacyUploadPause } from '../utils/bookUploadP
 import { GoogleGenAI, Type, Content, Part } from "@google/genai";
 import { BookStructure, Chapter, Concept, DictionaryEntry, FileContext, MindMapNode, NotebookItem } from "../types";
 import { getSession, getUser, logUsage } from "./supabase";
-import { creditsForAction, costCentsForAction, VIDEO_SECONDS_DEFAULT } from "./pricing";
+import { creditsForAction, costCentsForAction, CORE_VIDEO_MODEL, CORE_VIDEO_SECONDS, ULTRA_VIDEO_MODEL, ULTRA_VIDEO_FORMAT, videoStartIssue } from "./pricing";
 import { INSUFFICIENT_CREDITS, VIDEO_BLOCKED, applyLocalCharge, isInsufficientCreditsError } from "./credits";
 import { extractChapterFromSource } from "../utils/sourceIndex";
 import { buildLocalTextStructure, buildStructureAnalysisText, isReadableChapterTitle } from "../utils/structureAnalysis";
@@ -29,7 +29,7 @@ let _imageModel: string = 'gemini-3-pro-image-preview';
 const pref = (k: string, v: Record<string, any> = {}) => '@@DBP@@' + JSON.stringify({ k, v });
 
 export const FIGURE_REDRAW_MODEL = 'gemini-3-pro-image';
-let _videoModel: string = 'veo-3.1-fast-generate-preview';
+let _videoModel: string = ULTRA_VIDEO_MODEL;
 let _currentBook = ''; // active book title, for usage attribution in credit history
 export const setCurrentBook = (title: string) => { _currentBook = title || ''; };
 export const setGeminiApiKey = (key: string) => { _userApiKey = key; };
@@ -63,11 +63,10 @@ const MODEL_POLICY: Record<string, { balanced: string; premium: string }> = {
 export const resolveModel = (fn?: string, mode: GenMode = _genMode): string =>
   (fn && MODEL_POLICY[fn]?.[mode]) || (fn ? FUNCTION_MODELS[fn] : '') || _selectedModel;
 
-// MEDIA models by mode — image + video switch (video path is chosen from _videoModel:
-// dreamina-* → Seedance path, veo-* → Veo path). TTS stays on Gemini flash both modes.
+// Media changes with the selected mode. Video eligibility is enforced by the Worker.
 const applyMediaMode = (mode: GenMode) => {
   _imageModel = mode === 'premium' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image';  // Core = Nano Banana 2 (was NB1; +0.5¢, generation jump)
-  _videoModel = mode === 'premium' ? 'veo-3.1-fast-generate-preview' : 'dreamina-seedance-2-0-mini-260615';
+  _videoModel = mode === 'premium' ? ULTRA_VIDEO_MODEL : CORE_VIDEO_MODEL;
   _ttsModel   = 'gemini-3.8-flash-tts'; // Interactions API (generateContent TTS retired; 2.5/3.1 preview shut down 2026-11-17)
 };
 applyMediaMode(_genMode); // apply the persisted mode's media models on load
@@ -146,7 +145,7 @@ const trackUsage = (action: string, tokens: TokenInfo | number = 0, model?: stri
     ? { total: tokens, input: 0, output: 0 }
     : tokens;
   const m = model || _selectedModel;
-  const units = { inTok: t.input, outTok: t.output, cachedTok: t.cached ?? 0, chars: t.input, images: 1, seconds: VIDEO_SECONDS_DEFAULT, ...(extraUnits || {}) };
+  const units = { inTok: t.input, outTok: t.output, cachedTok: t.cached ?? 0, chars: t.input, images: 1, ...(extraUnits || {}) };
   const creditsCost = creditsForAction(action, m, units);
   const costCents = costCentsForAction(action, m, units);
   // Optimistically decrement the cached balance so the NEXT credit pre-check reflects this
@@ -1313,20 +1312,6 @@ export const batchGetDefinitions = async (items: { id: string, text: string }[],
   });
 };
 
-export const hasValidKeyForVeo = async (): Promise<boolean> => {
-  if (useProxy()) return true;
-  if (typeof (window as any).aistudio !== 'undefined') {
-    return await (window as any).aistudio.hasSelectedApiKey();
-  }
-  return !!getDirectKey();
-};
-
-export const requestVeoKey = async (): Promise<void> => {
-  if (typeof (window as any).aistudio !== 'undefined') {
-    await (window as any).aistudio.openSelectKey();
-  }
-};
-
 // Rejects with AbortError the instant `signal` aborts — so a long video poll stops WAITING
 // immediately AND, crucially, stops polling BEFORE the provider reports done/succeeded, so the
 // worker never sees completion and never records the charge. STOP therefore means "cancel, don't charge".
@@ -1336,91 +1321,63 @@ const abortableDelay = (ms: number, signal?: AbortSignal): Promise<void> => new 
   signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
 });
 
+// This preview never uses a personal key or the general TTS proxy. One
+// submission per render. The server owns both prices and both wallet writes.
 export const generateSummaryVideo = async (
-  file: FileContext,
-  chapter: Chapter,
-  onStatus: (status: string) => void,
-  style: string = 'Cinematic',
-  language: string = 'English',
-  resolution: '720p' | '1080p' = '720p',
-  signal?: AbortSignal,
-  cachedPrompt?: string,          // RESUME: reuse an already-paid prompt (skip the videoPrompt charge)
-  onPrompt?: (prompt: string) => void // emit the fresh prompt so the caller can cache it before the render
-): Promise<Blob> => {
-    const run = beginUsageSession('Video generation');
-    const promptSession = preparation(run, 'Video prompt');
-    let videoPrompt: string;
-    if (cachedPrompt) {
-      videoPrompt = cachedPrompt; // RESUME: reuse the already-paid prompt → no videoPrompt charge
-    } else {
-    onStatus("Crafting visual narrative...");
-    // Dedicated client for the prompt call ONLY, so the worker meters videoPrompt (a text
-    // generateContent — safe to buffer) without tagging the generateVideos/poll requests.
-    const vpUsageId = newUsageId();
-    const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: run.book, session: promptSession });
-    const promptResponse = await withRetry(() => promptAi.models.generateContent({
-      model: "gemini-3.6-flash",
-      contents: {
-        parts: [
-          getChapterPart(file, chapter),
-          { text: pref('videoScene', { title: chapter.title, style, videoModel: run.video }) }
-        ]
-      },
-      config: {
-        thinkingConfig: { thinkingBudget: 0 }
-      }
-    }), 3, 2000, signal);
-    trackUsage('videoPrompt', extractTokens(promptResponse), 'gemini-3.6-flash', undefined, promptSession, vpUsageId);
-    videoPrompt = promptResponse.text || `Visual summary of ${chapter.title} in style of ${style}`;
-    onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
-    }
-
-    onStatus("Transmitting to Cine Core...");
-    // Meter Veo at COMPLETION: poll the operation on a metered client so the worker records the
-    // charge when the operation reports done. The worker reads `done` from a CLONE and streams the
-    // original body untouched (safe — unlike the earlier buffer-and-return that broke playback).
-    const usageId = newUsageId();
-    const pollAi = await getAi({ usageId, action: 'videoVeo', model: run.video, book: run.book, session: run.session, seconds: VIDEO_SECONDS_DEFAULT });
-    // A transport failure while polling must never start a second render.
-    let operation = await pollAi.models.generateVideos({
-      model: run.video,
-      prompt: videoPrompt,
-      config: {
-        numberOfVideos: 1,
-        resolution: resolution,
-        aspectRatio: '16:9'
-      }
+  file:FileContext, chapter:Chapter, onStatus:(status:string)=>void, style:string,
+  resolution:'720p'|'1080p', owner:string|undefined, signal:AbortSignal,
+  cachedPrompt:string|undefined, onPrompt:(prompt:string)=>Promise<void>, onSubmit:()=>void
+):Promise<Blob> => {
+  const run=beginUsageSession('Video generation');
+  if (!owner || !guardResults() || run.video!==ULTRA_VIDEO_MODEL ||
+      videoStartIssue(run.video,resolution,undefined,true)) throw Error('Video unavailable.');
+  let scene=cachedPrompt;
+  if (!scene) {
+    onStatus('Preparing scene description...');
+    const promptAi=await getAi({owner,usageId:newUsageId(),action:'videoPrompt',model:'gemini-3.6-flash',
+      book:run.book,session:preparation(run,'Video prompt')});
+    if (signal.aborted) throw new DOMException('Aborted','AbortError');
+    // Do not automatically retry a separately billed description.
+    try {
+      const reply=await promptAi.models.generateContent({
+        model:'gemini-3.6-flash',
+        contents:{parts:[getChapterPart(file,chapter),
+          {text:pref('videoScene',{title:chapter.title,style,videoModel:run.video,resolution,format:ULTRA_VIDEO_FORMAT})}]},
+        config:{thinkingConfig:{thinkingBudget:0},maxOutputTokens:512},
+      });
+      scene=reply.text?.trim();
+      if (!scene) throw Error('Scene unavailable.');
+    } catch (err) {
+      if (isInsufficientCreditsError(err)) throw Error(INSUFFICIENT_CREDITS);
+      throw Error('Scene unavailable.');
+    } finally { notifyWalletChange(); }
+    await getAuthHeaders(owner);
+    await onPrompt(scene);
+  }
+  const headers=await getAuthHeaders(owner);
+  if (signal.aborted || !guardResults() || getVideoModel()!==run.video)
+    throw new DOMException('Aborted','AbortError');
+  // Once submitted, finish receiving the clip even if the reader navigates
+  // away. Aborting the browser would not cancel an upstream render.
+  onSubmit();
+  onStatus('Rendering with ambient sound...');
+  try {
+    const response=await fetch('/api/video/ultra',{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(270000),
+      headers:{...headers,'Content-Type':'application/json',
+        ...usageHeaders({usageId:run.id,action:'videoUltra',book:run.book,session:run.session})},
+      body:JSON.stringify({format:ULTRA_VIDEO_FORMAT,scene}),
     });
-
-    while (!operation.done) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError'); // STOP → stop polling before `done` → worker never charges
-      onStatus("Synthesizing temporal data...");
-      await abortableDelay(5000, signal);
-      operation = await withRetry(() => pollAi.operations.getVideosOperation({operation}), 3, 2000, signal);
+    if (!response.ok) {
+      if (response.status===429 && /insufficient credits/i.test(await response.text()))
+        throw Error(INSUFFICIENT_CREDITS);
+      throw Error('Video unavailable.');
     }
-
-    onStatus("Finalizing transmission...");
-    const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-    if (!downloadLink) {
-      // Operation finished but produced no video = blocked by the model's safety filter (Veo refuses
-      // real, identifiable people) or otherwise filtered. Not transient — surface it as such.
-      const gv: any = (operation as any).response?.generateVideoResponse;
-      const reasons = Array.isArray(gv?.raiMediaFilteredReasons) ? gv.raiMediaFilteredReasons : [];
-      if (reasons.length) console.warn('[veo] content filtered:', reasons[0]);
-      throw new Error(VIDEO_BLOCKED);
-    }
-    trackUsage('videoVeo', { total: 0, input: videoPrompt.length, output: 0 }, run.video, undefined, run.session, usageId);
-    const authHeaders = await getAuthHeaders();
-    const response = useProxy()
-      ? await fetch('/api/gemini/video-download', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify({ uri: downloadLink }),
-        })
-      : await fetch(downloadLink, {
-          headers: { 'x-goog-api-key': getDirectKey() },
-        });
-    return await assertVideoBlob(response);
+    if (!/^video\/mp4\b/i.test(response.headers.get('content-type') || '')) throw Error('Video unavailable.');
+    const blob=await assertVideoBlob(response);
+    await getAuthHeaders(owner);
+    return blob;
+  } finally { notifyWalletChange(); }
 };
 
 export const generateSeedanceVideo = async (
@@ -1435,12 +1392,14 @@ export const generateSeedanceVideo = async (
   onPrompt?: (prompt: string) => void // emit the fresh prompt so the caller can cache it before the render
 ): Promise<Blob> => {
   const run = beginUsageSession('Video generation');
+  const issue = videoStartIssue(run.video, resolution);
+  if (issue) throw new Error(issue);
   const promptSession = preparation(run, 'Video prompt');
   let videoPrompt: string;
   if (cachedPrompt) {
     videoPrompt = cachedPrompt; // RESUME: reuse the already-paid prompt → no videoPrompt charge
   } else {
-  onStatus("Crafting visual narrative...");
+  onStatus("Preparing scene description...");
   const vpUsageId = newUsageId();
   const promptAi = await getAi({ usageId: vpUsageId, action: 'videoPrompt', model: 'gemini-3.6-flash', book: run.book, session: promptSession });
   const promptResponse = await promptAi.models.generateContent({
@@ -1448,7 +1407,7 @@ export const generateSeedanceVideo = async (
     contents: {
       parts: [
         getChapterPart(file, chapter),
-        { text: pref('videoScene', { title: chapter.title, style, videoModel: run.video }) }
+        { text: pref('videoScene', { title: chapter.title, style, videoModel: run.video, resolution }) }
       ]
     },
     config: { thinkingConfig: { thinkingBudget: 0 } }
@@ -1458,11 +1417,12 @@ export const generateSeedanceVideo = async (
   onPrompt?.(videoPrompt); // cache it so a STOP leaves a resumable (already-paid) prompt
   }
 
-  onStatus("Transmitting to Cine Core...");
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  onStatus("Starting video render...");
   const authHeaders = await getAuthHeaders();
   const seedanceAction = run.video.includes('fast') ? 'videoSeedanceFast' : 'videoSeedance';
   const usageId = newUsageId();
-  const dbHeaders = usageHeaders({ usageId, action: seedanceAction, model: run.video, book: run.book, session: run.session, seconds: VIDEO_SECONDS_DEFAULT });
+  const dbHeaders = usageHeaders({ usageId, action: seedanceAction, model: run.video, book: run.book, session: run.session, seconds: CORE_VIDEO_SECONDS });
   const createRes = await fetch('/api/seedance/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders, ...dbHeaders },
@@ -1471,7 +1431,7 @@ export const generateSeedanceVideo = async (
       prompt: videoPrompt,
       resolution,
       ratio: '16:9',
-      duration: 5,
+      duration: CORE_VIDEO_SECONDS,
     }),
     signal,
   });
@@ -1488,7 +1448,7 @@ export const generateSeedanceVideo = async (
   let tokensUsed = 0;
   while (status !== 'succeeded' && status !== 'failed') {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError'); // STOP → stop polling before 'succeeded' → worker never charges
-    onStatus("Synthesizing temporal data...");
+    onStatus("Rendering video...");
     await abortableDelay(5000, signal);
     const pollRes = await fetch('/api/seedance/poll', {
       method: 'POST',
@@ -1507,7 +1467,7 @@ export const generateSeedanceVideo = async (
   if (status === 'failed' || !videoUrl) throw new Error('Video generation failed');
   trackUsage(seedanceAction, { total: tokensUsed, input: videoPrompt.length, output: 0 }, run.video, undefined, run.session, usageId);
 
-  onStatus("Finalizing transmission...");
+  onStatus("Downloading video...");
   const dlRes = await fetch('/api/seedance/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders },

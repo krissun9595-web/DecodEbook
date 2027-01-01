@@ -9,7 +9,7 @@
 - **Ask the AI**: idioms, grammar, and concepts explained from the book itself.
 - **Read-aloud**: AI narration with per-sentence highlighting.
 - **Podcast mode**: any chapter becomes a two-host discussion episode; multiple debate styles and languages.
-- **Video summaries**: short AI-generated video recaps per chapter.
+- **Video summaries**: Only Core creates new clips. Each 5-second clip at 720p with ambient sound costs 195 credits to render. New scene descriptions use extra credits. Saved clips replay for free.
 - **Mind maps**: your highlights and notes become a structured mind map.
 - **Generate once, replay forever**: generated audio, podcasts, and videos are never re-billed and cache to your device for offline replay.
 

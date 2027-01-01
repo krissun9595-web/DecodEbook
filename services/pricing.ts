@@ -1,7 +1,6 @@
 // ============================================================================
-// Cost-derived credit model — single source of truth for what a call costs and
-// how many credits to charge. Credits are DERIVED from each model's real unit
-// cost, so adding a new model = adding one registry row; it prices itself.
+// Clip tariffs also cover completion of previously submitted renders.
+// Other actions derive credits from the internal tables below.
 //
 //   credits = max(1, ceil(realCostCents * MARGIN / CENTS_PER_CREDIT))
 //
@@ -10,7 +9,45 @@
 
 export const CENTS_PER_CREDIT = 1; // 1 credit ~= $0.01 revenue (Pro $9.99 / 1000 credits)
 export const MARGIN = 3;           // charge ~3x real API cost (gross-margin target)
-export const VIDEO_SECONDS_DEFAULT = 8;
+// Historical tariff reference for cost_cents and older models. Neither an
+// observed duration nor evidence of what the provider invoiced.
+export const LEGACY_VIDEO_COST_SECONDS = 8;
+export const CORE_VIDEO_MODEL = 'dreamina-seedance-2-0-mini-260615';
+export const LEGACY_ULTRA_VIDEO_MODEL = 'veo-3.1-fast-generate-preview';
+export const LEGACY_ULTRA_VIDEO_CREDITS = 340;
+export const ULTRA_VIDEO_MODEL = 'gemini-omni-1.2-flash';
+export const ULTRA_VIDEO_SECONDS = 8;
+export const ULTRA_VIDEO_FORMAT = 'ambient-8s-720p-v1';
+export const ULTRA_VIDEO_TOKENS_PER_SECOND = 5792;
+export const CORE_VIDEO_SECONDS = 5;
+export const CORE_VIDEO_SIZE = '720p';
+export const VIDEO_CLIP_CREDITS = { core: 195, ultra: 285 } as const;
+
+// The poll fallback names represent the very same two products. Unknown
+// models keep their existing independent rate instead of inheriting a price.
+export function videoTier(model: string): 'core' | 'ultra' | undefined {
+  if (model === CORE_VIDEO_MODEL || model === 'dreamina-seedance-2-0-mini') return 'core';
+  if (model === ULTRA_VIDEO_MODEL || model === LEGACY_ULTRA_VIDEO_MODEL || model === 'veo-3.1-fast') return 'ultra';
+}
+
+// Check before the separately charged description AND before a new render.
+// The old Ultra preview endpoint was retired. Playback and settlement of
+// outstanding jobs must remain independent of the current creation options.
+export function videoStartIssue(model: string, size: unknown = CORE_VIDEO_SIZE,
+  seconds: unknown = model === ULTRA_VIDEO_MODEL ? ULTRA_VIDEO_SECONDS : CORE_VIDEO_SECONDS,
+  preview = false): string | undefined {
+  const tier = videoTier(model);
+  if (model === ULTRA_VIDEO_MODEL && preview) {
+    if (size !== CORE_VIDEO_SIZE || seconds !== ULTRA_VIDEO_SECONDS)
+      return `Ultra creates ${ULTRA_VIDEO_SECONDS}-second clips at ${CORE_VIDEO_SIZE}. Choose ${CORE_VIDEO_SIZE} to render. Saved clips are still playable.`;
+    return;
+  }
+  if (tier === 'ultra') return `Ultra video is unavailable for new clips. Select Core in SYS_CONFIG and choose ${CORE_VIDEO_SIZE}.`;
+  if (tier !== 'core') return;
+  if (size === '1080p') return `1080p is for saved clips only. Select ${CORE_VIDEO_SIZE} to create a ${CORE_VIDEO_SECONDS}-second clip.`;
+  if (size !== CORE_VIDEO_SIZE || seconds !== CORE_VIDEO_SECONDS)
+    return `Core supports ${CORE_VIDEO_SECONDS}-second clips at ${CORE_VIDEO_SIZE}. Refresh the app and try again.`;
+}
 
 // ---- Registries: REAL unit cost by model ----------------------------------
 
@@ -67,15 +104,14 @@ export const IMAGE_PRICING: Record<string, number> = {
 };
 const IMAGE_FALLBACK = 20;
 
-// Video — USD cents per second
+// Legacy video references in USD cents per second. Not invoice amounts.
 export const VIDEO_PRICING: Record<string, number> = {
   'veo-3.1-fast': 14,  // Google invoice Aug'26: 720p + audio ~$0.14/s
   'veo-3.1-lite': 5,
   'kling':        12,
   'runway':       20,
-  // BytePlus Seedance — verified per-second @720p 16:9, input WITHOUT video. Higher
-  // resolutions cost more (2.0: 1080p ~37¢/s, 4K ~78¢/s) — resolution-aware pricing is
-  // a follow-up before pushing 1080p; these keep us safe at the 720p default.
+  // Historical estimates only. Reconcile completion tokens and the bill
+  // separately. Changing a supplier price must never reprice these clips.
   'dreamina-seedance-2-5':      23,  // Seedance 2.5 720p ~$0.231/s
   'dreamina-seedance-2-0-fast': 12,  // 2.0 Fast 720p ~$0.12/s
   'dreamina-seedance-2-0-mini': 8,   // 2.0 Mini 720p ~$0.08/s
@@ -106,7 +142,7 @@ const ACTION_TOKENS_FALLBACK = { in: 500, out: 500 };
 
 const TTS_ACTIONS = new Set(['tts', 'podcastAudio']);
 const IMAGE_ACTIONS = new Set(['generateImage', 'redrawFigureTranslated']);
-const VIDEO_ACTIONS = new Set(['videoVeo', 'videoSeedance', 'videoSeedanceFast']);
+const VIDEO_ACTIONS = new Set(['videoVeo', 'videoUltra', 'videoSeedance', 'videoSeedanceFast']);
 // Text actions whose input scales with the whole file/chapter (a fixed footprint can't
 // approximate them), so they're charged on ACTUAL measured tokens instead.
 // Measured (actual-token) billing: file-scaled actions AND reasoning-model actions whose
@@ -167,9 +203,12 @@ function ttsCostCents(model: string, u: Units): number {
 }
 
 function modalityCostCents(action: string, model: string, u: Units): number {
+  // Estimate video output only. The fixed charge never depends on token reporting.
+  if (action === 'videoUltra' && model === ULTRA_VIDEO_MODEL)
+    return ULTRA_VIDEO_SECONDS * ULTRA_VIDEO_TOKENS_PER_SECOND * 1200 / 1_000_000;
   if (TTS_ACTIONS.has(action))   return ttsCostCents(model, u);
   if (IMAGE_ACTIONS.has(action)) return (u.images ?? 1) * rateFor(IMAGE_PRICING, model, IMAGE_FALLBACK);
-  if (VIDEO_ACTIONS.has(action)) return (u.seconds ?? VIDEO_SECONDS_DEFAULT) * rateFor(VIDEO_PRICING, model, VIDEO_FALLBACK);
+  if (VIDEO_ACTIONS.has(action)) return (u.seconds ?? LEGACY_VIDEO_COST_SECONDS) * rateFor(VIDEO_PRICING, model, VIDEO_FALLBACK);
   return textCostCents(model, u.inTok ?? 0, u.outTok ?? 0, u.cachedTok ?? 0);
 }
 
@@ -179,7 +218,7 @@ function modalityCostCents(action: string, model: string, u: Units): number {
 // per-sentence action isn't inflated 5x.
 const ROUND5_ACTIONS = new Set([
   'generateImage', 'redrawFigureTranslated',
-  'videoVeo', 'videoSeedance', 'videoSeedanceFast',
+  'videoVeo', 'videoUltra', 'videoSeedance', 'videoSeedanceFast',
   'podcastScript', 'podcastAudio',
 ]);
 
@@ -187,6 +226,9 @@ const ROUND5_ACTIONS = new Set([
 // text uses the typical-token footprint; media uses the measured/estimated unit.
 export function creditsForAction(action: string, model: string, u: Units = {}): number {
   const key = action.startsWith('text:') ? 'translate' : action;
+  const clip = VIDEO_ACTIONS.has(action) && videoTier(model);
+  if (clip === 'ultra' && model !== ULTRA_VIDEO_MODEL) return LEGACY_ULTRA_VIDEO_CREDITS;
+  if (clip) return VIDEO_CLIP_CREDITS[clip];
   let credits: number;
   if (TTS_ACTIONS.has(action) || IMAGE_ACTIONS.has(action) || VIDEO_ACTIONS.has(action)) {
     credits = creditsFromCents(modalityCostCents(action, model, u));
@@ -234,8 +276,9 @@ export const GATE_COSTS: Record<string, number> = {
   redrawFigureTranslated: 40,
   podcastAudio: 100,           //  max 81
   videoSeedanceFast: 200,      //  cheaper seedance path
-  videoSeedance: 360,          //  max 360
-  videoVeo: 350,               //  max 340
+  videoSeedance: VIDEO_CLIP_CREDITS.core,
+  videoVeo: LEGACY_ULTRA_VIDEO_CREDITS,
+  videoUltra: VIDEO_CLIP_CREDITS.ultra,
 };
 const GATE_FALLBACK = 5;
 export function gateCost(action: string): number {
@@ -244,7 +287,7 @@ export function gateCost(action: string): number {
   return GATE_COSTS[key] ?? GATE_FALLBACK;
 }
 
-// Real cost in cents for LOGGING (uses measured units where the caller has them).
+// Legacy internal cost estimate for usage_logs. Never use as a settled invoice.
 export function costCentsForAction(action: string, model: string, u: Units = {}): number {
   return Math.round(modalityCostCents(action, model, u));
 }

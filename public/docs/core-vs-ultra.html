@@ -64,7 +64,7 @@
   <p>AI Assistant searches your book first. It then checks your balance, reserves credits for the reply and releases any unused credits when the answer finishes. If search pauses at a daily limit, the question uses no credits.</p>
   <p>Stopping the wait can still result in a charge if the reply completes. Check the status in chat or see the final charge in <strong>My Account → Credit Balance → Credit History</strong>.</p>
   <p><a href="/privacy#book-search">How book search works</a> · <a href="/faq#chat-history">Why are some older chats missing?</a></p>
-  <h2 id="credit-costs">Estimates for other features</h2>
+  <h2 id="credit-costs">Credit costs for other features</h2>
   <div class="table-wrap" role="region" aria-labelledby="credit-costs" tabindex="0">
     <table>
       <thead>
@@ -76,11 +76,16 @@
         <tr><td>VOICE_SYNTH</td><th scope="row">Definition/HD Pronounce</th><td>1 per lookup/HD</td><td>1 per lookup/HD</td></tr>
         <tr><td>NET_CAST</td><th scope="row">Podcast Generation</th><td>55–125 per episode</td><td>60–145 per episode</td></tr>
         <tr><td>VISUAL_CORE</td><th scope="row">Image Generation</th><td>15 per image</td><td>40 per image</td></tr>
-        <tr><td>CINE_RENDER</td><th scope="row">Video Generation</th><td>195 per clip</td><td>340 per clip</td></tr>
+        <tr><td>CINE_RENDER</td><th scope="row">Video rendering</th><td>195 per 5-second clip</td><td>Unavailable</td></tr>
       </tbody>
     </table>
   </div>
-  <p>Estimates vary with input and output length. Some actions cost the same in both modes. Reopening saved results is free.</p>
+  <p>Estimates vary with input and output length. Reopening saved results is free.</p>
+  <h2 id="video-credits">How video credits work</h2>
+  <p>Core turns one scene into a <strong>5-second clip at 720p</strong> with ambient sound. Rendering can take longer than 5 seconds. New clips are available in Core only. You can still play saved clips in either mode. Clips created without sound stay silent.</p>
+  <p>Credit History lists two steps. <strong>Video prompt</strong> prepares the scene description. Its cost depends on the chapter and the description. <strong>Video generation</strong> costs <strong>195 credits</strong> when the render completes.</p>
+  <p>Starting or regenerating a clip uses credits for both steps. If rendering fails, you still pay for a completed description. A completed render is charged even if the download fails.</p>
+  <p><strong>Resume</strong> reuses a saved description for free. You pay 195 credits when the new render completes. Replaying a saved clip is free.</p>
 </main>
 </body>
 </html>

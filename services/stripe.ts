@@ -1,7 +1,8 @@
 import { getSession } from './supabase';
-import { creditsForAction, gateCost } from './pricing';
+import { creditsForAction, gateCost, ULTRA_VIDEO_MODEL } from './pricing';
 
 export interface UserTier {
+  ultraVideoPreview?: string;
   tier: 'free' | 'plus' | 'pro';
   period_start: string;
   period_end: string | null;
@@ -36,6 +37,7 @@ export const CREDIT_COSTS: Record<string, number> = {
   videoSeedanceFast:    creditsForAction('videoSeedanceFast', 'seedance'),
   videoSeedance:        creditsForAction('videoSeedance', 'dreamina-seedance-2-0-mini'),
   videoVeo:             creditsForAction('videoVeo', 'veo-3.1-fast'),
+  videoUltra:           creditsForAction('videoUltra', ULTRA_VIDEO_MODEL),
 };
 
 export function getAvailableCredits(tier: UserTier): number {

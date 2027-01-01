@@ -9,7 +9,7 @@
     "run_worker_first": true
   },
   "build": {
-    "command": "npm run build:book-staging"
+    "command": "npm run build:production"
   },
   "observability": {
     "enabled": true,
@@ -57,7 +57,9 @@
         }
       }
     },
-    "AI_TRANSLATION_RELEASE": "medium-full-v1"
+    "AI_TRANSLATION_RELEASE": "medium-full-v1",
+    "AI_COST_AUDIT_RELEASE": "056",
+    "ULTRA_VIDEO_RELEASE": "ambient-8s-720p-v1"
   },
   "secrets": {
     "required": [

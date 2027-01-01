@@ -34,6 +34,7 @@ export function createBookTasks(owner:string,rpc:Rpc,provider:ReturnType<typeof 
   // accounts, requests or isolates. A new request revalidates the stored source once.
   type Compiled=Pick<Awaited<ReturnType<typeof compileIndex>>,'plan'|'batchRequest'>;
   let local:{job:string;source:string;compiled:Compiled}|undefined;
+  let storeRecoveries=0;
   const call=(method:string,args:Record<string,unknown>)=>rpc('book_prepare_'+method,{...args,p_user:owner});
   const op=(job:string)=>{
     if (!uuid.test(job)) throw fail();
@@ -64,12 +65,16 @@ export function createBookTasks(owner:string,rpc:Rpc,provider:ReturnType<typeof 
       throw fail();
     }
   }
-  async function acknowledge(job:string,method:string,args:Record<string,unknown>) {
+  async function acknowledge(job:string,method:'structure'|'store'|'commit',args:Record<string,unknown>) {
     try { return status(await call(method,{...op(job),...args})); }
-    catch { return status(await call('status',op(job))); }
+    catch {
+      if (method==='store') storeRecoveries++;
+      return status(await call('status',op(job)));
+    }
   }
   return {
     observeCosts:provider?.observeCosts===true,
+    get storeRecoveries() { return storeRecoveries; },
     async begin(content:string,kind:'text'|'pdf'|'epub',extractor:string|undefined,signal:AbortSignal) {
       signal.throwIfAborted();
       if (!clean(content,20*1024*1024) || !['text','pdf','epub'].includes(kind) ||

@@ -461,10 +461,10 @@ function VersionA({ onEnterApp, onSignIn }: { onEnterApp: () => void; onSignIn: 
                   A chapter, in<br /><span className="text-neon-red">moving pictures</span>.
                 </h3>
                 <p className="text-[11px] sm:text-sm text-zinc-400 leading-relaxed">
-                  Each chapter becomes a short summary video — visual context that turns abstract scenes into something you'll actually remember. The kind of memory that holds vocabulary in place long after the page is closed.
+                  Turn a scene from your chapter into a clip with ambient sound. Replay it as you recall the words that describe it.
                 </p>
                 <ul className="space-y-1.5 pt-2">
-                  {['60–90 second summary per chapter', '720p / 1080p export', 'Narration in your target language', 'Save to library or download as MP4'].map(l => (
+                  {['5-second clips in Core', '720p video', 'Choose a visual style', 'Save to library or download as MP4'].map(l => (
                     <li key={l} className="text-[10px] sm:text-[11px] text-zinc-500 font-mono flex items-center gap-2">
                       <span className="text-neon-red">+</span>{l}
                     </li>
@@ -475,7 +475,7 @@ function VersionA({ onEnterApp, onSignIn }: { onEnterApp: () => void; onSignIn: 
                 <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-neon-red/40 to-transparent" />
                 <div className="flex items-center justify-between">
                   <p className="text-[8px] uppercase tracking-widest text-zinc-600 font-mono">Ch. 21 · The Fox</p>
-                  <span className="text-[8px] text-zinc-600 font-mono">1080p · 1:24</span>
+                  <span className="text-[8px] text-zinc-600 font-mono">720p · 0:05</span>
                 </div>
                 <div className="aspect-video rounded-sm relative overflow-hidden" style={{ background: 'radial-gradient(circle at 30% 60%, #fbbf24 0%, #f97316 30%, #1f0f3a 70%, #020202 100%)' }}>
                   <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
@@ -1297,7 +1297,7 @@ function GenFilesDemo() {
     { kind: 'Podcast', name: 'ch21_discussion_EN.mp3', size: '8.7 MB', color: '#fbbf24' },
     { kind: 'Script', name: 'ch21_podcast_transcript.txt', size: '12 KB', color: '#fbbf24' },
     { kind: 'Image', name: 'ch21_cinematic_3x.png', size: '4.1 MB', color: '#a78bfa' },
-    { kind: 'Video', name: 'ch21_summary_1080p.mp4', size: '24.3 MB', color: '#ff003c' },
+    { kind: 'Video', name: 'ch21_summary_720p_5s.mp4', size: '24.3 MB', color: '#ff003c' },
     { kind: 'Notebook', name: 'sparks_4_chapters.pdf', size: '88 KB', color: '#34d399' },
   ];
   return (
@@ -1354,10 +1354,10 @@ const FEATURES_E: FeatureE[] = [
   },
   {
     id: 'cine_render',
-    bullets: ['Auto-Generated Chapter Summaries', 'Customizable Animation Styles', 'Flexible Resolutions'], num: '04', codename: 'CINE_RENDER', label: 'Summarize With Scenes', side: 'right', color: LANDING_E_PALETTE.rose,
+    bullets: ['5-Second Clips in Core', 'Choose a Visual Style', '720p with Ambient Sound'], num: '04', codename: 'CINE_RENDER', label: 'Visualize a Scene', side: 'right', color: LANDING_E_PALETTE.rose,
     before: 'Some chapters stay with you.',
     beforeHighlights: ['chapters'],
-    after: 'Now more of them can: short summary videos give each chapter a memorable shape.',
+    after: 'Turn a scene into a memorable 5-second clip in Core.',
     afterHighlight: 'memorable',
     cta: 'Make a video',
     demo: <PartFilmDemo src="/part04" color={LANDING_E_PALETTE.rose} />,
@@ -3312,7 +3312,7 @@ function FeatureWheelF({ features, index, visible, onSelect, onNext, onTry, imag
 const F_SECONDARY = [
   { icon: BookOpen, title: 'True to the Original', body: 'Chapters, figures, footnotes, indexes, even two-column layouts — reproduced faithfully, not flattened to text.' },
   { icon: Sparkles, title: 'Every Mode, Your Way', body: 'Pick the language, narration voice, podcast debate style, art style, and video look — every mode to your taste.' },
-  { icon: Play, title: 'Generate Once, Replay Forever', body: 'Audio, podcasts, and videos are never re-billed, and cache to your device to replay offline anytime.' },
+  { icon: Play, title: 'Replay Saved Files for Free', body: 'Replay saved audio, podcasts and videos offline for free. Generating a new version uses credits.' },
   { icon: Privacy, title: 'Private by Default', body: 'We don’t train our AI on your books. Providers set their own terms.' },
   { icon: Cloud, title: 'Yours on Every Device', body: 'Your library follows you across devices — you decide, file by file, exactly what syncs.' },
   { icon: Download, title: 'Download, Export, Share', body: 'Every artifact — audio, scripts, images, videos — downloads, exports, and shares in a tap, no lock-in.' },
@@ -3324,7 +3324,7 @@ const F_FAQ = [
   { q: 'Do my free credits reset?', a: 'No — the 500 free credits are a one-time starter grant. Paid plans (Plus and Pro) get a fresh monthly allowance that resets each cycle, and purchased credit packs never expire.' },
   { q: 'What happens when I run out of credits?', a: 'Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro, or buy a one-time credit pack.' },
   { q: 'Can I use DecodEbook on my phone?', a: 'Yes — the full app works in any modern mobile browser, and your library syncs across devices through the cloud.' },
-  { q: 'A generation failed — was I charged?', a: 'No. Failed generations are not charged; your credits stay safe.' },
+  { q: 'A generation failed — was I charged?', a: 'You pay for completed steps. If video rendering fails, a completed scene description still costs credits. If the render finishes but the download fails, the render is still charged. Check Credit History for details.' },
 ];
 
 // 3rd screen card (React-Bits GenAI secondary style): tall dark card, soft top-edge glow + hairline,

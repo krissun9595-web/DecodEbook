@@ -41,7 +41,7 @@ async function source(){
     }}]})).outputFiles[0].contents;
 }
 
-export async function exerciseBrowser({owner,bookId,prepared,model,call,fillBudget}){
+export async function exerciseBrowser({owner,bookId,prepared,model,call,fillBudget,observed=true}){
   const script=await source();
   const browser=await chromium.launch({headless:true,executablePath:process.env.QA_CHROME});
   try {
@@ -88,7 +88,11 @@ export async function exerciseBrowser({owner,bookId,prepared,model,call,fillBudg
       else assert.equal(legacy.length,0);
       assert.equal(search.length,legacy.length+1);assert.equal(search[0].sent,undefined);
       const token=search[0].hint;
-      assert.ok(token && !tokens.includes(token));tokens.push(token);
+      if(observed){
+        assert.ok(token && !tokens.includes(token));tokens.push(token);
+      }else{
+        assert.ok(current.every(x=>x.hint===undefined && x.sent===undefined));
+      }
       assert.ok(search.every((x,i)=>x.hint===token && (!i||x.sent===token)));
       assert.deepEqual(current.filter(x=>x.path==='chat/quote').map(x=>x.sent),[token]);
       assert.deepEqual(current.filter(x=>x.path==='chat/send').map(x=>x.sent),[undefined]);

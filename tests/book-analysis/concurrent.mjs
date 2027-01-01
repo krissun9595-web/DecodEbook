@@ -9,7 +9,8 @@ const bin=realpathSync(process.argv[2]);
 assert.equal(bin,resolve(process.argv[2]));
 const candidate=process.argv[3]==='--production-package';
 const retrieval=process.argv[3]==='--retrieval-links';
-assert.equal(process.argv.length,candidate||retrieval?4:3);
+const audit=process.argv[3]==='--cost-audit';
+assert.equal(process.argv.length,candidate||retrieval||audit?4:3);
 const root=process.getuid()===0;
 const asUser=root?{uid:65534,gid:65534}:{};
 for(const name of ['postgres','pg_ctl','initdb']){
@@ -31,9 +32,9 @@ try {
   pg('pg_ctl',['-D',data,'-w','-t','15','-l',join(data,'test.log'),'-o',
     "-p 55472 -k "+data+" -h '' -c qa.book_sandbox=offline -c jit=off -c unix_socket_permissions=0700",'start']);
   ready=true;
-  const suite=retrieval?'tests/chat-retrieval/cost-concurrent.mjs':
+  const suite=audit?'tests/production-cost-load.mjs':retrieval?'tests/chat-retrieval/cost-concurrent.mjs':
     candidate?'tests/book-analysis/production.mjs':'tests/book-analysis/verify.mjs';
-  const child=spawnSync(process.execPath,[suite,data],{env,timeout:110000,stdio:'inherit'});
+  const child=spawnSync(process.execPath,[suite,data],{env,timeout:audit?900000:110000,stdio:'inherit'});
   if(child.error)throw child.error;
   assert.equal(child.status,0);
 }finally{

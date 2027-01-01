@@ -32,6 +32,11 @@ assert.equal(production.keep_vars,true);
 assert.equal(production.vars.BOOK_PREPARATION_PAUSED,'false');
 assert.equal(production.vars.BILLING_PLAN_CHANGES_ENABLED,'true');
 assert.equal(production.vars.AI_TRANSLATION_RELEASE,'medium-full-v1');
+assert.equal(production.vars.AI_COST_AUDIT_RELEASE,'056');
+assert.equal(production.vars.ULTRA_VIDEO_RELEASE,'ambient-8s-720p-v1');
+assert.equal(production.build.command,'npm run build:production');
+assert.ok(!stage.vars.ULTRA_VIDEO_RELEASE && !stage.vars.AI_COST_AUDIT_RELEASE);
+assert.ok(!('AI_COST_AUDIT_USERS' in production.vars));
 assert.ok(!production.env && !production.vars.AI_TRANSLATION_TRIAL && !production.vars.RETRIEVAL_ALERT_TEST);
 assert.throws(()=>bookProductionCandidate(config));
 assert.throws(()=>bookProductionCandidate({...config,kv_namespaces:stage.kv_namespaces},options));
@@ -41,7 +46,11 @@ for(const change of [{AI_TRANSLATION_RELEASE:'medium-full-v1'},
 assert.deepEqual(config,snapshot);
 assert.ok(!candidate.env && !config.vars.BOOK_PREPARATION_RELEASE);
 assert.equal(candidate.assets.directory,stage.assets.directory);
-assert.deepEqual(candidate.build,stage.build);
+assert.deepEqual(candidate.build,{command:'npm run build:book-staging'});
+assert.deepEqual(stage.build,{command:'npm run build:ultra-staging'});
+assert.match(stage.vars.ULTRA_VIDEO_TRIAL_ACCOUNT,/^[a-f0-9]{64}$/);
+assert.ok(!('ULTRA_VIDEO_TRIAL_ACCOUNT' in production.vars));
+assert.throws(()=>bookReleaseCandidate({...config,vars:{...config.vars,ULTRA_VIDEO_TRIAL_ACCOUNT:stage.vars.ULTRA_VIDEO_TRIAL_ACCOUNT}}));
 assert.deepEqual(candidate.kv_namespaces,config.kv_namespaces);
 assert.notEqual(candidate.kv_namespaces[0].id,stage.kv_namespaces[0].id);
 assert.deepEqual([...candidate.secrets.required].sort(),[...stage.secrets.required].sort());
@@ -51,7 +60,15 @@ assert.equal(candidate.vars.BOOK_PREPARATION_PAUSED,'true');
 assert.equal(candidate.vars.AI_DELIVERY_RELEASE,'v1');
 assert.equal(candidate.vars.BILLING_PLAN_CHANGES_ENABLED,'false');
 assert.deepEqual(candidate.vars.RETRIEVAL_DAILY_LIMITS,{account:{document:0,query:0},site:{document:0,query:0}});
-assert.equal(stage.vars.AI_RETRIEVAL_LINKS,'055');
+// Removing either or both sandbox observers must not disable the delivery
+// guard, change the reader tariff, or affect the public configuration.
+assert.equal(stage.vars.AI_DELIVERY_GUARD,'054');
+assert.equal(stage.vars.AI_TRANSLATION_TRIAL,'medium-full-v1');
+assert.equal(stage.vars.AI_COST_RECEIPTS,'off');
+assert.equal(stage.vars.AI_RETRIEVAL_LINKS,'off');
+const stageUnobserved={...stage.vars};
+delete stageUnobserved.AI_COST_RECEIPTS;
+delete stageUnobserved.AI_RETRIEVAL_LINKS;
 for(const k of ['AI_RETRIEVAL_LINKS','AI_TRANSLATION_TRIAL','AI_COST_RECEIPTS','AI_DELIVERY_GUARD','BOOK_PREPARATION_TRIAL','BOOK_INDEX_SYNC'])
   assert.ok(!(k in candidate.vars));
 for(const [k,v] of Object.entries(config.vars))assert.equal(candidate.vars[k],v);
@@ -64,9 +81,13 @@ const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(c
 const original=globalThis.fetch;
 try{
   globalThis.fetch=async()=>{throw new Error('Unexpected external request');};
+  let stagePublic;
   for(const [vars,prepared,delivery] of [[config.vars,false,false],[config.env.preview.vars,false,false],
-    [stage.vars,true,true],[candidate.vars,true,true],
-    [production.vars,true,true],[paused.vars,true,true],
+    [stage.vars,true,true],[stageUnobserved,true,true],
+    [{...stage.vars,AI_COST_RECEIPTS:'054',AI_RETRIEVAL_LINKS:'055'},true,true],
+    [{...stageUnobserved,AI_RETRIEVAL_LINKS:'055'},true,true],
+    [{...stageUnobserved,AI_COST_RECEIPTS:'054'},true,true],
+    [candidate.vars,true,true],[production.vars,true,true],[paused.vars,true,true],
     [{...stage.vars,ENVIRONMENT:'production'},false,false],
     [{...candidate.vars,ENVIRONMENT:'staging'},false,false]]) {
     const response=await worker.fetch(new Request('https://fixture.invalid/api/config'),vars,{});
@@ -74,6 +95,8 @@ try{
     assert.equal(result.bookPreparation,prepared);
     assert.equal(result.deliveryChecks,delivery);
     assert.equal(result.bookIndexSync,false);
+    if(vars===stage.vars)stagePublic=result;
+    if(vars.ENVIRONMENT==='staging' && prepared)assert.deepEqual(result,stagePublic);
     if(vars.ENVIRONMENT==='production' && prepared) {
       assert.equal(result.stripePlusPriceId,config.vars.STRIPE_PLUS_PRICE_ID);
       assert.equal(result.stripeProPriceId,config.vars.STRIPE_PRO_PRICE_ID);
@@ -88,4 +111,4 @@ try{
     }
   }
 }finally{globalThis.fetch=original;}
-console.log('PASS 053 production deployment matches the approved profile, 8 local profiles, 64 missing-auth-config and 64 anonymous cases, 9 live prices, trial flags isolated');
+console.log('PASS 053 production deployment matches the approved profile, 12 local profiles, 96 missing-auth-config and 96 anonymous cases, 9 live prices, trial flags isolated');

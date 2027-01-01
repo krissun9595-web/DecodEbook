@@ -11,6 +11,9 @@ type Quote=Awaited<ReturnType<typeof prepareBookBudget>>;
 type Config={GEMINI_API_KEY:string;GEMINI_EMBEDDING_API_KEY?:string};
 const structure='models/'+STRUCTURE_MODEL;
 const failure=()=>new Error('Book processing unavailable');
+// Preserve a definite HTTP rejection separately from an indeterminate timeout.
+// The caller receives the same generic failure and never sees an upstream body.
+class RejectedCall extends Error {}
 const cleanText=(v:unknown,limit:number):v is string=>typeof v==='string' && !!v.trim() &&
   v.length<=limit && !v.includes('\0') && !/[\uD800-\uDFFF]/u.test(v);
 const page=(n:unknown):n is number=>typeof n==='number' && Number.isSafeInteger(n) && n>0 && n<=10_000_000;
@@ -69,20 +72,26 @@ export function createBookProvider(config:Config,send:typeof fetch=fetch,observe
     const cancel=()=>controller.abort();
     const timer=setTimeout(cancel,action==='generateContent'?100000:action==='countTokens'?15000:30000);
     signal.addEventListener('abort',cancel,{once:true});
+    const preflight=action==='countTokens' ? observe?.bookCount?.(model) : undefined;
+    let rejected=false;
     try {
       const res=await send('https://generativelanguage.googleapis.com/v1beta/'+model+':'+action,{
         method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',
           'x-goog-api-key':model===structure?analysisKey:indexKey},body,signal:controller.signal,
       });
       if (!res.ok) {
+        rejected=true;
         await res.body?.cancel().catch(()=>{});
         throw failure();
       }
       const result=await res.json() as any;
       controller.signal.throwIfAborted();
+      preflight?.(result?.totalTokens);
       return result;
     } catch {
+      preflight?.(undefined,rejected);
       signal.throwIfAborted();
+      if (rejected) throw new RejectedCall('Book processing unavailable');
       throw failure();
     } finally {
       clearTimeout(timer);
@@ -104,7 +113,7 @@ export function createBookProvider(config:Config,send:typeof fetch=fetch,observe
         record?.({outcome:'output',data});
         return result;
       } catch (e) {
-        record?.({outcome:e instanceof IncompleteStructure?'truncated':data?'invalid':'unknown',data});
+        record?.({outcome:e instanceof IncompleteStructure?'truncated':e instanceof RejectedCall?'failed':data?'invalid':'unknown',data});
         throw e;
       }
     },
@@ -112,14 +121,16 @@ export function createBookProvider(config:Config,send:typeof fetch=fetch,observe
       const body=compiled.batchRequest(ordinal);
       signal.throwIfAborted();
       const record=observe?.({source:repair?'repair':'index',action:'bookIndex',model:INDEX_MODEL,reference:job,ordinal});
-      let tokens:number|null=null;
+      let received=false;
       try {
         const data=await invoke(INDEX_MODEL,'batchEmbedContents',body,signal);
+        received=true;
         const result=await verifiedIndexBlock(compiled.plan,ordinal,data);
-        tokens=result.receipt.tokens;
+        record?.({outcome:'output',indexTokens:result.receipt.tokens});
         return result;
-      } finally {
-        record?.({outcome:tokens?'output':'unknown',indexTokens:tokens});
+      } catch (e) {
+        record?.({outcome:e instanceof RejectedCall?'failed':received?'invalid':'unknown'});
+        throw e;
       }
     },
     async query(question:string,signal:AbortSignal) {
@@ -127,15 +138,17 @@ export function createBookProvider(config:Config,send:typeof fetch=fetch,observe
       const body=JSON.stringify(textInput(question,'query'));
       signal.throwIfAborted();
       const record=observe?.({source:'query',action:'bookQuery',model:INDEX_MODEL});
-      let tokens:number|null=null;
+      let received=false;
       try {
         const reply=await invoke(INDEX_MODEL,'embedContent',body,signal);
+        received=true;
         const {vectors,meter}=inspectIndexResponse(reply,1,false);
         if (meter.conflict || !meter.tokens) throw failure();
-        tokens=meter.tokens;
+        record?.({outcome:'output',indexTokens:meter.tokens});
         return vectors[0];
-      } finally {
-        record?.({outcome:tokens?'output':'unknown',indexTokens:tokens});
+      } catch (e) {
+        record?.({outcome:e instanceof RejectedCall?'failed':received?'invalid':'unknown'});
+        throw e;
       }
     },
   };

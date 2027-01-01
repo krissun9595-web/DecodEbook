@@ -14,7 +14,7 @@ import { LibraryItem, Chapter } from '../types';
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const GUIDE_BOOK_ID = 'builtin-welcome-guide';
-export const GUIDE_VERSION = 3;
+export const GUIDE_VERSION = 5;
 
 const T = (s: TemplateStringsArray) => s[0].trim() + '\n';
 
@@ -49,7 +49,7 @@ NET_CAST turns the current chapter into a two-host podcast. Choose the tone (ser
 const CH5 = T`
 5. Seeing the Ideas — Visuals and Video
 
-VISUAL_CORE creates reference images for the chapter's key concepts in the art style and aspect ratio you choose. CINE_RENDER goes further and produces a short video summary that gives the chapter a memorable visual shape. Both are generated from the actual chapter content, not generic stock imagery.
+VISUAL_CORE creates reference images for the chapter's key concepts in the art style and aspect ratio you choose. In Core, CINE_RENDER turns a scene from the chapter into a 5-second clip at 720p with ambient sound. Rendering costs 195 credits. A new scene description uses extra credits. Resume reuses the saved description and charges only for a completed render. Replaying a saved clip is free.
 `;
 
 const CH6 = T`
@@ -91,10 +91,10 @@ Reading, replaying cached audio, and your saved files keep working. New AI gener
 Yes — the full app works in any modern mobile browser. Your library and generated files sync across devices through the cloud.
 
 **A generation failed — was I charged?**
-Failed generations are not charged. If a step keeps failing, try again later or switch chapters; your credits stay safe.
+You pay for completed steps. If video rendering fails, a completed scene description still costs credits. If the render finishes but the download fails, the render is still charged. Check Credit History for details.
 
 **Can I delete this guide?**
-This guide stays in your library as a quick reference — it does not count against your storage or credits.
+This guide stays in your library. Reading it is free and takes no cloud storage. Generating new content from it uses credits.
 
 Now upload a book of your own — and read it the way you have always wanted to.
 `;

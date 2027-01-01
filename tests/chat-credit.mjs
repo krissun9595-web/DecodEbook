@@ -458,17 +458,23 @@ try {
     model.pause=new Promise(r=>{resume=r;});
     const job=send(u,t);
     await waitFor(()=>model.calls===1);
+    const missingPrompt=await route(u,'seedance/generate',{model:'dreamina-seedance-2-0-mini-260615'});
+    assert.equal(missingPrompt.code,400);
+    assert.equal(await balance(u),8);
     for (const [path,payload,h={}] of [
       ['gemini/v1beta/models/'+core+':generateContent',{contents:[body.contents[0]]},{'X-Db-Action':'extractConcepts'}],
       ['fal/image',{model:'fal-ai/nano-banana-2',prompt:'fixture'}],
-      ['seedance/generate',{model:'dreamina-seedance-2-0-mini-260615'}],
-      ['gemini/v1beta/models/veo-3.1-fast:predictLongRunning',{}],
+      ['seedance/generate',{model:'dreamina-seedance-2-0-mini-260615',prompt:'Synthetic scene',duration:5,resolution:'720p'}],
       ['gemini/v1beta/interactions',{model:'gemini-3.8-flash-tts',input:[{content:[{text:'a'.repeat(5000)}]}]}],
     ]) {
       const x=await route(u,path,payload,h);
       assert.equal(x.code,429,path+' '+JSON.stringify(x.data));
       assert.equal(x.data.credits_available,8);
     }
+    // Retired video cannot be offered even with a valid wallet.
+    const retired=await route(u,'gemini/v1beta/models/veo-3.1-fast:predictLongRunning',{});
+    assert.equal(retired.code,410);
+    assert.equal(await balance(u),8);
     model.pause=null;
     const translate=await route(u,'llm/generate',{model:'deepseek-flash',contents:[body.contents[0]],creditAction:'translate'});
     assert.equal(translate.code,200);

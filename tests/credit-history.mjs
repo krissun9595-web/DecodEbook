@@ -28,6 +28,18 @@ for (const source of [events,[...events].reverse()]) {
   assert.deepEqual(visible.map(x=>x.mode),['Core','Ultra']);
 }
 console.log('PASS interleaved postings and microseconds: 998, 992, 991');
+{
+  const group=randomUUID();
+  const visible=display([
+    entry(1,340,'Video generation#'+randomUUID(),'videoVeo','veo-3.1-fast-generate-preview'),
+    entry(2,2,'Video prompt#'+group,'videoPrompt','gemini-3.6-flash'),
+    entry(3,285,'Video generation#'+group,'videoUltra','gemini-omni-1.2-flash'),
+  ],acct(373));
+  assert.deepEqual(visible.map(r=>[r.label,r.mode,r.delta,r.balance]),[
+    ['Video generation','Ultra',-285,373],['Video prompt','',-2,658],['Video generation','Ultra',-340,660],
+  ]);
+}
+console.log('PASS separate scene and Ultra render rows, older charges unchanged');
 // Close-by but distinct operations must never be merged by time. A resumed
 // page has one explicit operation ID and preserves both posted balances.
 for(const resume of [false,true]){

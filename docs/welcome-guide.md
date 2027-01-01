@@ -22,7 +22,7 @@ NET_CAST turns the current chapter into a two-host podcast. Choose the tone (ser
 
 ## 5. Seeing the Ideas — Visuals and Video
 
-VISUAL_CORE creates reference images for the chapter's key concepts in the art style and aspect ratio you choose. CINE_RENDER goes further and produces a short video summary that gives the chapter a memorable visual shape. Both are generated from the actual chapter content, not generic stock imagery.
+VISUAL_CORE creates reference images for the chapter's key concepts in the art style and aspect ratio you choose. In Core, CINE_RENDER turns a scene from the chapter into a 5-second clip at 720p with ambient sound. Rendering costs 195 credits. A new scene description uses extra credits. Resume reuses the saved description and charges only for a completed render. Replaying a saved clip is free.
 
 ## 6. Your Notebook and Mind Maps
 
@@ -36,7 +36,7 @@ The chat bubble in the corner opens your AI tutor. It reads the same chapter you
 
 Everything you generate — audio, scripts, images, videos, mind maps — is yours. GEN_FILES lists them all, filterable by book and type, with one-click download, cloud sync across devices, and batch export.
 
-New accounts start with 100 free credits every month, enough to decode your first chapters with full AI support. Translation and definitions are light on credits; podcasts, images, and videos cost more. Your balance and history live in MY_ACCOUNT, and Pro unlocks 1,000 monthly credits plus premium model quality.
+New accounts start with 500 free credits — a one-time grant, enough to decode your first chapters with full AI support. Translation and definitions are light on credits; podcasts, images, and videos cost more. Your balance and history live in MY_ACCOUNT. Plus adds 1,000 credits every month, and Pro 5,000 — with more cloud space and one-time credit packs you can buy anytime. Core and Ultra quality modes are available to everyone — credits are the only meter.
 
 ## 9. FAQ
 
@@ -47,18 +47,18 @@ PDF, EPUB, TXT, MD, and HTML, up to 50 MB. Chapters, figures, footnotes, and ind
 Your files are processed for you alone and stored in your own library and cloud space. Nobody else can see them.
 
 **Do my free credits reset?**
-Yes — every account receives 100 credits each month. Translations and definitions cost little; podcasts, images, and videos cost more. Check MY_ACCOUNT for your balance and history.
+No — the 500 free credits are a one-time starter grant that does not renew. Paid plans (Plus and Pro) receive a fresh monthly allowance that resets each cycle, while credit packs you buy never expire. Check MY_ACCOUNT for your balance and history.
 
 **What happens when I run out of credits?**
-Reading, replaying cached audio, and your saved files keep working. New AI generations pause until your credits refresh or you upgrade to Pro.
+Reading, replaying cached audio, and your saved files keep working. New AI generations pause until you upgrade to Plus or Pro for a monthly allowance, or buy a one-time credit pack.
 
 **Can I use DecodEbook on my phone?**
 Yes — the full app works in any modern mobile browser. Your library and generated files sync across devices through the cloud.
 
 **A generation failed — was I charged?**
-Failed generations are not charged. If a step keeps failing, try again later or switch chapters; your credits stay safe.
+You pay for completed steps. If video rendering fails, a completed scene description still costs credits. If the render finishes but the download fails, the render is still charged. Check Credit History for details.
 
 **Can I delete this guide?**
-This guide stays in your library as a quick reference — it does not count against your storage or credits.
+This guide stays in your library. Reading it is free and takes no cloud storage. Generating new content from it uses credits.
 
 Now upload a book of your own — and read it the way you have always wanted to.

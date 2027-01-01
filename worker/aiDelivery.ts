@@ -2,13 +2,13 @@ import { outputState, type Outcome } from './aiCost';
 import { safeJsonParse } from '../utils/structuredAnswer';
 import { INVALID_BATCH, parseAlignedBatch } from '../utils/translationBatch';
 
-// A production rollout opts into delivery checks independently of Staging's
-// receipt collector. Neither policy comes from a request or a price preview.
+// Both environments opt into delivery checks independently of receipt writes.
+// '054' is the existing Staging guard version, not a database prerequisite.
 export function guardDelivery(env:{
-  ENVIRONMENT?:string;AI_COST_RECEIPTS?:string;AI_DELIVERY_GUARD?:string;AI_DELIVERY_RELEASE?:string;
+  ENVIRONMENT?:string;AI_DELIVERY_GUARD?:string;AI_DELIVERY_RELEASE?:string;
 }) {
   if (env.ENVIRONMENT==='production') return env.AI_DELIVERY_RELEASE==='v1';
-  return env.ENVIRONMENT==='staging' && env.AI_COST_RECEIPTS==='054' && env.AI_DELIVERY_GUARD==='054';
+  return env.ENVIRONMENT==='staging' && env.AI_DELIVERY_GUARD==='054';
 }
 
 type Format = 'script'|'concepts'|'labels'|'book'|'definition'|'definitions'|'dictionary';

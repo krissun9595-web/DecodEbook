@@ -11,9 +11,10 @@ import { gateCost } from '../../services/pricing';
 export const CreditNotice: React.FC<{
   tier: 'free' | 'plus' | 'pro'; action?: string; className?: string;
   quote?: {available:number; maximum:number};
-}> = ({ tier, action, className, quote }) => {
+  video?: {render:number; prepare:boolean; available?:number};
+}> = ({ tier, action, className, quote, video }) => {
   const cached = getCachedTier();
-  const available = quote?.available ?? (cached ? getAvailableCredits(cached) : 0);
+  const available = video?.available ?? quote?.available ?? (cached ? getAvailableCredits(cached) : 0);
   const hasSome = available > 0 && available !== Infinity;
   const needed = action ? gateCost(action) : 0;
 
@@ -25,12 +26,17 @@ export const CreditNotice: React.FC<{
   const cta = tier === 'free'
     ? 'Upgrade your plan to keep generating.'
     : 'Buy a credit pack to keep generating.';
+  const description = video
+    ? `Rendering requires ${video.render} credits. ` +
+      (video.prepare ? 'A new scene description also uses credits. ' : '') +
+      (video.available === undefined ? '' : `You have ${video.available} available.`)
+    : detail + cta;
 
   return (
     <StatusMessage
       variant="hazard"
-      title={hasSome ? 'Not enough credits' : 'Out of credits'}
-      sub={quote ? `This reply needs up to ${quote.maximum} credits. You have ${available} available. No credits used.` : detail + cta}
+      title={hasSome || (video && video.available === undefined) ? 'Not enough credits' : 'Out of credits'}
+      sub={quote ? `This reply needs up to ${quote.maximum} credits. You have ${available} available. No credits used.` : description}
       action={{
         label: tier === 'free' ? 'Upgrade' : 'Buy Extra Credits',
         onClick: () => openAccount(tier === 'free' ? 'upgrade' : 'packs'),

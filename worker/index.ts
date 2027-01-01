@@ -1,9 +1,13 @@
-import { createCostObserver, readMediaProof } from './aiCostObserver';
+import { createCostObserver, readMediaProof, stagingCostReceiptsEnabled } from './aiCostObserver';
+import { productionCostObserver, auditRelease, costWindow, resolveCostWindow, type CostScope } from './productionCostAudit';
 import { outputState, measuredTextUnits, type CostObserver } from './aiCost';
 import { textPlan } from './textBudget';
+import { fitVideoPrompt } from './videoBudget';
+import { renderUltra, ultraPreview } from './ultraVideo';
 import { deliveryFailure, guardDelivery, mediaOutcome, textContract, textOutcome, type TextContract } from './aiDelivery';
-import { gateCost, creditsForAction, costCentsForAction, VIDEO_SECONDS_DEFAULT } from '../services/pricing';
-import { maybeExpandRequestPrompts } from './prompts';
+import { gateCost, creditsForAction, costCentsForAction, LEGACY_VIDEO_COST_SECONDS, videoTier, videoStartIssue,
+  CORE_VIDEO_MODEL, CORE_VIDEO_SECONDS, CORE_VIDEO_SIZE, ULTRA_VIDEO_MODEL, ULTRA_VIDEO_FORMAT } from '../services/pricing';
+import { coreRenderPrompt, maybeExpandRequestPrompts, type SceneOptions } from './prompts';
 import { handleChat } from './chat';
 import { handleChatEmbeddings } from './chatEmbeddings';
 import { bookProviderConfigured, createBookProvider } from './bookAnalysisProvider';
@@ -23,6 +27,11 @@ import { chargeProof, refundProof, resolveReversalSource, type ReversalProof } f
 
 export interface Env extends RetrievalEnv {
   ENVIRONMENT?: string;
+  ULTRA_VIDEO_TRIAL_ACCOUNT?: string;
+  ULTRA_VIDEO_RELEASE?: string;
+  // Audit is inactive until an operator selects a verified account in the private database.
+  AI_COST_AUDIT_RELEASE?: string;
+  [costWindow]?: CostScope;
   // Private observation only. Disabled by default and never active in production.
   AI_COST_RECEIPTS?: string;
   // Staging association only. Never used to authorize or price a request.
@@ -279,7 +288,7 @@ export default {
     if (url.pathname === '/api/user/tier') {
       const auth = await getUserIdFromAuth(request, env);
       if (auth instanceof Response) return auth;
-      return handleGetTier(auth.userId, env);
+      return handleGetTier(auth.userId, env, await ultraPreview(env,auth));
     }
     if (url.pathname === '/api/account/delete' && request.method === 'POST') {
       return handleDeleteAccount(request, env);
@@ -304,14 +313,26 @@ export default {
     }
 
     // --- AI routes (auth + credit check) ---
-    const observe = (owner:string,link?:ReturnType<typeof retrievalCosts>) => costObserver(env,owner,ctx,link);
+    const aiUser=async()=>{
+      const auth=await getUserIdFromAuth(request,env);
+      if (auth instanceof Response || !auditRelease(env) ||
+          !/^\/api\/(?:book-preparation\/(?:begin|resume|manifest|query)$|chat\/(?:quote|send|embeddings)$|llm\/generate$|fal\/image$|video\/ultra$|seedance\/(?:generate|poll)$|gemini\/(?!video-download))/.test(url.pathname)) return auth;
+      // Only verified sessions can cause this bounded read. Never mutate
+      // bindings shared by concurrent requests on the same isolate.
+      const original=env;
+      const scope=await resolveCostWindow(original,()=>billingRpc(original,'billing_cost_window_056',{},AbortSignal.timeout(750)));
+      env={...original,[costWindow]:scope?.owner===auth.userId ? scope:undefined};
+      return auth;
+    };
+    const observe = (owner:string,link?:ReturnType<typeof retrievalCosts>,route?:'query'|'legacy'|'quote') =>
+      costObserver(env,owner,ctx,link,request,route);
     const links = (owner:string,route:'query'|'legacy'|'quote') =>
       retrievalCosts(env,ctx,owner,request,route,args=>
         billingRpc(env,'billing_record_retrieval_event',args,AbortSignal.timeout(3000)));
     const preparation=url.pathname.match(/^\/api\/book-preparation\/(begin|resume|status|cancel|commit|manifest|block|query)$/)?.[1];
     if (preparation) {
       if (!bookPreparationEnabled(env)) return new Response(null,{status:404});
-      const auth=await getUserIdFromAuth(request,env);
+      const auth=await aiUser();
       if (auth instanceof Response) return auth;
       if (!auth.userId || !env.SUPABASE_SERVICE_ROLE_KEY) return unavailableBilling();
       if (preparation==='begin'||preparation==='resume'||preparation==='query') {
@@ -325,32 +346,34 @@ export default {
         const needsProvider=preparation==='begin' || preparation==='resume' || preparation==='query' ||
           (preparation==='manifest' && !pause);
         const link=preparation==='query' ? links(auth.userId,'query') : undefined;
+        const audit=needsProvider ? observe(auth.userId,link,preparation==='query'?'query':undefined) : undefined;
         const provider=needsProvider && env.RETRIEVAL_BUDGET && bookProviderConfigured(env)
-          ? createBookProvider(env,fetch,observe(auth.userId,link)) : null;
+          ? createBookProvider(env,fetch,audit) : null;
         const tasks=createBookTasks(auth.userId,(name,args)=>billingRpc(env,name,args),provider,
           // The full book was counted once, before the first paid call. The
           // private ordinal lease prevents a second debit or batch dispatch.
           async(kind,units)=>kind==='prepare'||requireBudget(await reserveRetrieval(env,auth.userId,
             kind==='structure'?'prepare':'query',units)),BOOK_TRIAL_POLICY,pause);
-        const result=await handleBookTask(request,preparation,tasks);
+        const result=await handleBookTask(request,preparation,tasks,audit?.bookResult);
         if (preparation==='manifest' && result.ok) reportRetrieval(env,ctx,auth.userId,'test');
-        return link ? link.response(result) : result;
+        return link ? link.response(result) : audit?.response?.(result) ?? result;
       } catch { return unavailableBilling(); }
     }
     if (url.pathname === '/api/chat/embeddings') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       if (!auth.userId) return new Response(JSON.stringify({ state: 'signed_out' }), { status: 401 });
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
       const link=links(auth.userId,'legacy');
+      const audit=observe(auth.userId,link,'legacy');
       const result=await handleChatEmbeddings(request, auth.userId, env.GEMINI_EMBEDDING_API_KEY || '',
-        (task, count) => reserveRetrieval(env, auth.userId, task, count), observe(auth.userId,link));
-      return link ? link.response(result) : result;
+        (task, count) => reserveRetrieval(env, auth.userId, task, count), audit);
+      return link ? link.response(result) : audit?.response?.(result) ?? result;
     }
     const chatRoute = url.pathname.match(/^\/api\/chat\/(quote|send|status|cancel)$/)?.[1];
     if (chatRoute) {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       if (!auth.userId || !env.SUPABASE_SERVICE_ROLE_KEY) return unavailableBilling();
       if (chatRoute === 'quote' || chatRoute === 'send') {
@@ -359,11 +382,11 @@ export default {
       }
       const link=chatRoute==='quote' ? links(auth.userId,'quote') : undefined;
       return handleChat(request, chatRoute, auth.userId, env.GEMINI_API_KEY,
-        (name, args) => billingRpc(env, name, args), ctx, observe(auth.userId), link?.decision,
+        (name, args) => billingRpc(env, name, args), ctx, observe(auth.userId,undefined,chatRoute==='quote'?'quote':undefined), link?.decision,
         ()=>reportRetrieval(env,ctx,auth.userId,'settled'));
     }
     if (url.pathname === '/api/llm/generate') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
@@ -377,16 +400,23 @@ export default {
       if (typeof model!=='string' || typeof creditAction!=='string') return jsonError('Invalid text request.',400);
       return withTextGate(env,auth.userId,request,body,creditAction,model,async hold => {
         const usageId = hold?.usageId || lm.usageId || crypto.randomUUID();
-        const proof = observe(auth.userId)?.({source:'compatible',model,action:creditAction,
-          reference:usageId,purpose:lm.purpose,
-          thinkingLevel:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingLevel : undefined,
-          budget:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingBudget : undefined});
+        let proof:ReturnType<CostObserver>|undefined;
+        // Start the attempt at dispatch. A locally rejected request (for
+        // example a missing key) made no upstream call. A rejected response
+        // may still contain measured usage, but never return its raw data.
+        const post:TextRequest = async (url,init) => {
+          proof=observe(auth.userId)?.({source:'compatible',model,action:creditAction,
+            reference:usageId,purpose:lm.purpose,textHold:hold,session:hold?.session,
+            thinkingLevel:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingLevel : undefined,
+            budget:getProvider(model)==='gemini' ? body.generationConfig?.thinkingConfig?.thinkingBudget : undefined});
+          const res=await fetch(url,init);
+          const data=await res.json() as any;
+          if (!res.ok || data?.error) proof?.({outcome:'failed',data});
+          return {res,data};
+        };
         try {
-          const result = await handleUnifiedLLM(body, env);
-          if (result instanceof Response) {
-            proof?.({outcome:'failed'});
-            return result;
-          }
+          const result = await handleUnifiedLLM(body, env, post);
+          if (result instanceof Response) return result;
           const {raw,text}=result;
           const u = raw?.usage || {};
           const g = raw?.usageMetadata;
@@ -415,7 +445,7 @@ export default {
     }
 
     if (url.pathname === '/api/fal/image') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
@@ -425,35 +455,60 @@ export default {
       return runHeldMedia(env, request, auth.userId, ctx, () => handleFalImage(request, env, auth.userId, ctx));
     }
 
+    if (url.pathname === '/api/video/ultra') {
+      if (request.method !== 'POST') return jsonError('Unsupported video request.',405);
+      const auth = await aiUser();
+      if (auth instanceof Response) return auth;
+      const rl = await checkRateLimit(auth.userId,env);
+      if (rl) return rl;
+      const operation = renderUltra(request,env,auth,{
+        reserve:(id,cost)=>reserveAmount(env,auth.userId,id,cost),
+        release:id=>releaseHold(env,auth.userId,id),
+        settle:(id,counts)=>recordUsage(env,auth.userId,{
+          usageId:id,model:ULTRA_VIDEO_MODEL,action:'videoUltra',session:'Video generation#'+id,
+          book:usageMetaFromHeaders(request).book?.slice(0,512),
+          inTok:counts.input ?? undefined,outTok:counts.output ?? counts.video ?? undefined,
+        },undefined,undefined,true),
+      }, observe(auth.userId));
+      // Finish a settlement already underway even if the browser goes away.
+      ctx?.waitUntil(operation.then(()=>{},()=>{}));
+      return operation;
+    }
+
     if (url.pathname === '/api/seedance/generate') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       const rl = await checkRateLimit(auth.userId, env);
       if (rl) return rl;
       const body = await request.clone().json() as any;
-      const isFast = (body.model || '').includes('fast');
-      // Server-authoritative: gate on the constant duration + real model. The poll charge resolves the
-      // model from the taskId stash (written in handleSeedanceGenerate), not request headers.
-      request = await injectVideoBilling(request, body.model || '');
+      const model = body?.model || CORE_VIDEO_MODEL;
+      if (!body || typeof model !== 'string') return jsonError('Invalid video request.', 400);
+      const issue = videoStartIssue(model, body.resolution, body.duration);
+      if (issue) return jsonError(issue, 400);
+      if (videoTier(model)==='core' && (typeof body.prompt!=='string' || !body.prompt.trim()))
+        return jsonError('A scene description is required to render a clip.',400);
+      const isFast = model.includes('fast');
+      // Use the same model's clip price at submission and completion.
+      request = await injectVideoBilling(request, model);
       const check = await checkCreditBalance(auth.userId, isFast ? 'videoSeedanceFast' : 'videoSeedance', env, request);
       if (check) return check;
       return handleSeedanceGenerate(request, env, observe(auth.userId));
     }
 
     if (url.pathname === '/api/seedance/poll') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       return handleSeedancePoll(request, env, auth.userId, ctx);
     }
 
     if (url.pathname === '/api/seedance/download') {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       return handleSeedanceDownload(request, env, auth.userId, ctx);
     }
 
     if (url.pathname.startsWith('/api/gemini/')) {
-      const auth = await getUserIdFromAuth(request, env);
+      const auth = await aiUser();
       if (auth instanceof Response) return auth;
       // This proxy serves single-turn tools, TTS, images and video. Chat has a separate quote flow.
       const rl = await checkRateLimit(auth.userId, env);
@@ -469,6 +524,8 @@ export default {
         return jsonError('Unsupported generation request.', 400);
       }
       if (request.headers.get('X-Db-Action') === 'chat') return quoteRequired();
+      if (p.includes('/models/'+ULTRA_VIDEO_MODEL+':'))
+        return jsonError('Use the video tool to start a new clip.',400);
       let releaseHold = false;
       let requestedBudget:number|undefined;
       let thinkingLevel:unknown;
@@ -477,7 +534,10 @@ export default {
         // Veo is long-running (create → poll for minutes); a brief hold around create wouldn't
         // cover the charge window, so keep the (accurate) read check here. Inject the real model
         // (from the path) + constant seconds for the gate; the completion charge enforces the veo model.
-        request = await injectVideoBilling(request, p.match(/models\/([^:]+):/)?.[1] || '');
+        const model = p.match(/models\/([^:]+):/)?.[1] || '';
+        const issue = videoStartIssue(model);
+        if (issue) return jsonError(issue, 410);
+        request = await injectVideoBilling(request, model);
         const check = await checkCreditBalance(auth.userId, 'videoVeo', env, request);
         if (check) return check;
       } else if (/\/interactions\b/.test(p)) {
@@ -490,7 +550,19 @@ export default {
         releaseHold = true;
       } else if (/:generateContent/.test(p)) {
         // Server-side prompt expansion for the SDK path (text/image/tts generateContent bodies).
-        request = await maybeExpandRequestPrompts(request);
+        const scene:SceneOptions = {};
+        request = await maybeExpandRequestPrompts(request,scene);
+        // No paid preparation for a retired renderer or an unsupported size.
+        // Old tabs omitted the resolution. Ask them to refresh before spending.
+        if (request.headers.get('X-Db-Action') === 'videoPrompt') {
+          const tier = scene.videoModel && videoTier(scene.videoModel);
+          const preview = scene.videoModel === ULTRA_VIDEO_MODEL && await ultraPreview(env,auth);
+          const issue = scene.videoModel && videoStartIssue(scene.videoModel,scene.resolution,undefined,preview);
+          if (issue) return jsonError(issue, tier === 'ultra' ? 410 : 400);
+          if (!scene.videoModel || scene.resolution === undefined ||
+              (preview && scene.format !== ULTRA_VIDEO_FORMAT))
+            return jsonError('Refresh the app to check video options. No credits used.',409);
+        }
         if (/image/i.test(p)) {
           request = await withServerMediaBilling(request, p); // server-authoritative units/model/usage-id
           const check = await reserveMedia(auth.userId, 'generateImage', env, request);
@@ -505,16 +577,16 @@ export default {
           const input=await request.clone().json() as any;
           if (needsChatQuote(request,input)) return quoteRequired();
           const metaAction = usageMetaFromHeaders(request).action || 'translate';
-          if (guardDelivery(env) || (env.ENVIRONMENT==='staging' && env.AI_COST_RECEIPTS==='054'))
+          if (guardDelivery(env) || stagingCostReceiptsEnabled(env))
             contract=textContract(metaAction,input);
           if (MEDIA_GATE_ACTIONS.has(metaAction)) return jsonError('Invalid text action.', 400);
           const model = p.match(/models\/([^:]+):/)?.[1] || '';
           return withTextGate(env,auth.userId,request,input,metaAction,model,hold => {
             // Observe exactly what is sent, after applying the server policy.
             const thinking = input?.generationConfig?.thinkingConfig;
-            const outbound = hold?.mediumFull ? new Request(request,{body:JSON.stringify(input)}) : request;
+            const outbound = hold?.mediumFull || hold?.fitScene ? new Request(request,{body:JSON.stringify(input)}) : request;
             return handleGeminiProxy(outbound,url,env,auth.userId,ctx,thinking?.thinkingBudget,contract,thinking?.thinkingLevel,hold);
-          });
+          },scene.videoModel,ctx);
         }
       }
       const generate = () => handleGeminiProxy(request, url, env, auth.userId, ctx, requestedBudget, contract, thinkingLevel);
@@ -583,19 +655,20 @@ function getProvider(model: string): 'gemini' | 'openai' | 'anthropic' | 'deepse
   return 'gemini';
 }
 
+type TextRequest = (url:string,init:RequestInit)=>Promise<{res:Response;data:any}>;
 type LlmResult = Response | {text:string;raw:any};
 
-async function handleUnifiedLLM(body:any, env: Env): Promise<LlmResult> {
+async function handleUnifiedLLM(body:any, env: Env, post:TextRequest): Promise<LlmResult> {
   const model = body.model || 'gemini-3.6-flash';
   const provider = getProvider(model);
 
-  if (provider === 'openai') return callOpenAI(body, env);
-  if (provider === 'anthropic') return callAnthropic(body, env);
-  if (provider === 'deepseek') return callDeepSeek(body, env);
-  return callGemini(body, env);
+  if (provider === 'openai') return callOpenAI(body, env, post);
+  if (provider === 'anthropic') return callAnthropic(body, env, post);
+  if (provider === 'deepseek') return callDeepSeek(body, env, post);
+  return callGemini(body, env, post);
 }
 
-async function callGemini(body: any, env: Env): Promise<LlmResult> {
+async function callGemini(body: any, env: Env, post:TextRequest): Promise<LlmResult> {
   if (!env.GEMINI_API_KEY) return jsonError('Text generation unavailable.', 500);
 
   const model = body.model || 'gemini-3.6-flash';
@@ -605,29 +678,28 @@ async function callGemini(body: any, env: Env): Promise<LlmResult> {
   if (body.systemInstruction) geminiBody.systemInstruction = body.systemInstruction;
   if (body.generationConfig) geminiBody.generationConfig = body.generationConfig;
 
-  const res = await fetch(url, {
+  const {res,data} = await post(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(geminiBody),
   });
 
-  const data = await res.json() as any;
   if (!res.ok || data.error) return jsonError('Text generation failed.', res.ok ? 502 : res.status);
   const text = data.candidates?.[0]?.content?.parts?.filter((p:any)=>!p?.thought && typeof p?.text==='string').map((p:any)=>p.text).join('') || '';
   return {text,raw:data};
 }
 
-async function callOpenAI(body: any, env: Env): Promise<LlmResult> {
-  return callOpenAICompatible(body, env.OPENAI_API_KEY, 'https://api.openai.com/v1/chat/completions', 'OpenAI');
+async function callOpenAI(body: any, env: Env, post:TextRequest): Promise<LlmResult> {
+  return callOpenAICompatible(body, env.OPENAI_API_KEY, 'https://api.openai.com/v1/chat/completions', 'OpenAI', post);
 }
 
 // DeepSeek uses the OpenAI-compatible Chat Completions API (models: deepseek-v4-flash,
 // deepseek-v4-pro). Same request/response shape as OpenAI, different base URL + key.
-async function callDeepSeek(body: any, env: Env): Promise<LlmResult> {
-  return callOpenAICompatible(body, env.DEEPSEEK_API_KEY, 'https://api.deepseek.com/v1/chat/completions', 'DeepSeek');
+async function callDeepSeek(body: any, env: Env, post:TextRequest): Promise<LlmResult> {
+  return callOpenAICompatible(body, env.DEEPSEEK_API_KEY, 'https://api.deepseek.com/v1/chat/completions', 'DeepSeek', post);
 }
 
-async function callOpenAICompatible(body: any, apiKey: string, endpoint: string, providerName: string): Promise<LlmResult> {
+async function callOpenAICompatible(body: any, apiKey: string, endpoint: string, providerName: string, post:TextRequest): Promise<LlmResult> {
   if (!apiKey) return providerName==='OpenAI' ? jsonError('Text option not configured.',500) : jsonError('Text generation unavailable.',500);
 
   const messages: any[] = [];
@@ -654,7 +726,7 @@ async function callOpenAICompatible(body: any, apiKey: string, endpoint: string,
     reqBody.response_format = { type: 'json_object' };
   }
 
-  const res = await fetch(endpoint, {
+  const {res,data} = await post(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -663,14 +735,13 @@ async function callOpenAICompatible(body: any, apiKey: string, endpoint: string,
     body: JSON.stringify(reqBody),
   });
 
-  const data = await res.json() as any;
   if (!res.ok || data.error) return jsonError('Text generation failed.',res.ok ? 502 : res.status);
   const content = data.choices?.[0]?.message?.content;
   const text = typeof content==='string' ? content : '';
   return {text,raw:data};
 }
 
-async function callAnthropic(body: any, env: Env): Promise<LlmResult> {
+async function callAnthropic(body: any, env: Env, post:TextRequest): Promise<LlmResult> {
   if (!env.ANTHROPIC_API_KEY) return jsonError('Text option not configured.',500);
 
   const messages: any[] = [];
@@ -696,7 +767,7 @@ async function callAnthropic(body: any, env: Env): Promise<LlmResult> {
   };
   if (system) anthropicBody.system = system;
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const {res,data} = await post('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -706,7 +777,6 @@ async function callAnthropic(body: any, env: Env): Promise<LlmResult> {
     body: JSON.stringify(anthropicBody),
   });
 
-  const data = await res.json() as any;
   if (!res.ok || data.error) return jsonError('Text generation failed.', res.ok ? 502 : res.status);
   const text = data.content?.filter((p:any)=>p?.type==='text' && typeof p.text==='string').map((p:any)=>p.text).join('') || '';
   return {text,raw:data};
@@ -740,10 +810,14 @@ async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
   const isVideo = /:predictLongRunning/.test(path);
   const source = isVideo?'video_start':isInteractions||/tts/i.test(path)?'speech':isMedia?'image':'sdk';
   const observe = costObserver(env,userId,ctx);
+  const pollName=observe?.poll && request.method==='GET' && path.includes('/operations/')
+    ? path.replace(/^\/v1(?:beta)?\//,'') : null;
+  const pollStarted=Date.now();
   const usageId = hold?.usageId || meta.usageId || crypto.randomUUID();
   let requestedSize:string|undefined,requestedSeconds:number|undefined;
   if (observe && (source==='image' || source==='video_start')) {
-    const payload=await request.clone().json().catch(()=>null) as any;
+    let payload:any;
+    try { payload=await readMediaProof(request.clone()); } catch { /* Measurement only. */ }
     requestedSize=payload?.generationConfig?.imageConfig?.imageSize ?? payload?.parameters?.resolution;
     requestedBudget=payload?.generationConfig?.thinkingConfig?.thinkingBudget;
     thinkingLevel=payload?.generationConfig?.thinkingConfig?.thinkingLevel;
@@ -753,24 +827,35 @@ async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
     reference:usageId,action:isVideo?'videoVeo':meta.action || 'translate',
     api:isInteractions ? (path.startsWith('/v1/')?'interactions_v1':'interactions_v1beta') :
       (path.startsWith('/v1/')?'v1':'v1beta'),
-    budget:requestedBudget,thinkingLevel,requestedSize,requestedSeconds,purpose:meta.purpose,characters:meta.chars,cjkCharacters:meta.cjkChars}) : undefined;
+    budget:requestedBudget,thinkingLevel,requestedSize,requestedSeconds,purpose:meta.purpose,characters:meta.chars,cjkCharacters:meta.cjkChars,
+    textHold:hold,session:hold?.session}) : undefined;
   const init: RequestInit = { method: request.method, headers };
   if (request.method !== 'GET' && request.method !== 'HEAD') init.body=request.body;
   let response: Response;
+  if (pollName) observe?.poll?.('videoVeo',pollStarted,pollName,'start');
   try {
     response = await fetch(targetUrl.toString(), init);
   } catch {
+    if (pollName) observe?.poll?.('videoVeo',pollStarted,pollName,'unknown');
     proof?.({outcome:'unknown'});
     return jsonError('Generation unavailable.',502);
   }
   const resHeaders = new Headers(response.headers);
   resHeaders.set('Access-Control-Allow-Origin', '*');
   if (!response.ok) {
-    proof?.({outcome:'failed'});
+    if (pollName) observe?.poll?.('videoVeo',pollStarted,pollName,'failed');
     console.warn('[generation] non-ok',response.status);
     // Retain the HTTP status for retry handling. The upstream error can echo
     // submitted content or infrastructure details that do not belong in the UI.
-    void response.body?.cancel().catch(()=>{});
+    if (proof && ctx && env.ENVIRONMENT==='production') {
+      // Only the optional observer reads the rejected body. Extract bounded
+      // counters off the response path, including on an HTTP rejection.
+      ctx.waitUntil(readMediaProof(response,64*1024).then(
+        data=>proof({outcome:'failed',data}),()=>proof({outcome:'failed'})));
+    } else {
+      proof?.({outcome:'failed'});
+      void response.body?.cancel().catch(()=>{});
+    }
     return jsonError('Generation failed.',response.status>=400 ? response.status : 502);
   }
   const guardedMedia=isMedia && guardDelivery(env);
@@ -806,6 +891,7 @@ async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
   if (response.ok && !isGenerate && !isInteractions && !isVideo && userId && ctx) {
     const clone = response.clone();
     ctx.waitUntil((async () => {
+      let inspected=false;
       try {
         const d = await clone.json();
         // Detect a veo completion from the RESPONSE itself, NOT the client's X-Db-Action header — so
@@ -816,18 +902,23 @@ async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
         const uri = d?.response?.generatedVideos?.[0]?.video?.uri;
         const veoDone = d?.done === true && !!uri &&
           (!guardDelivery(env) || (typeof uri === 'string' && !!safeFetchUrl(uri,['googleapis.com'])));
-        if (d?.done===true && typeof d.name==='string') {
+        if (d?.done===true && (typeof d.name==='string' || pollName)) {
           observe?.({source:'video_end',action:'videoVeo',model:await resolveVideoModel(env,undefined,'videoVeo'),
-            reference:usageId})({outcome:veoDone?'output':'empty',task:d.name,data:d});
+            reference:usageId,pollStarted})({outcome:veoDone?'output':d.error?'failed':'empty',task:d.name||pollName,data:d});
+        } else if (pollName) {
+          observe?.poll?.('videoVeo',pollStarted,d?.name||pollName,d?.error?'failed':'accepted');
         }
+        inspected=true;
         if (veoDone) {
           const model = await resolveVideoModel(env, undefined, 'videoVeo');
           await recordUsage(env, userId, {
             action: 'videoVeo', model, book: meta.book, session: meta.session,
-            usageId, seconds: VIDEO_SECONDS_DEFAULT,
+            usageId, seconds: LEGACY_VIDEO_COST_SECONDS,
           });
         }
-      } catch {}
+      } catch {
+        if (pollName && !inspected) observe?.poll?.('videoVeo',pollStarted,pollName,'unknown');
+      }
     })());
     // fall through — do NOT return a re-encoded body
   }
@@ -853,9 +944,12 @@ async function handleGeminiProxy(request:Request,url:URL,env:Env,userId:string,
     }
     const outcome=textOutcome(data,'sdk',contract);
     proof?.({outcome,data});
-    const error=guardDelivery(env) && deliveryFailure(outcome,contract,hold?.mediumFull);
+    const error=guardDelivery(env) && deliveryFailure(outcome,contract,hold?.mediumFull || hold?.fitScene || hold?.ultraScene);
     if (error) return jsonError(error,422);
-    if (hold) await settleText(env,userId,hold,'sdk',data);
+    if (hold) {
+      const settled=await settleText(env,userId,hold,'sdk',data);
+      if (hold.ultraScene && !settled) return jsonError('Could not verify the scene charge. Check Credit History.',502);
+    }
     else ctx.waitUntil((async () => {
       try {
         const um = data?.usageMetadata || {};
@@ -920,7 +1014,7 @@ async function handleVideoDownload(request: Request, env: Env, userId?: string, 
 
 // --- Auth helper that extracts user ID ---
 
-async function getUserIdFromAuth(request: Request, env: Env): Promise<{ userId: string; email?: string } | Response> {
+async function getUserIdFromAuth(request: Request, env: Env): Promise<{ userId: string; email?: string; emailConfirmed:boolean } | Response> {
   // Fail CLOSED (see verifyAuth): no auth backend configured → reject, never return an empty userId.
   if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) return jsonError('Auth not configured', 503);
   const authHeader = request.headers.get('Authorization');
@@ -932,7 +1026,7 @@ async function getUserIdFromAuth(request: Request, env: Env): Promise<{ userId: 
     });
     if (!res.ok) return jsonError('Invalid or expired session', 401);
     const user = await res.json() as any;
-    return { userId: user.id, email: user.email };
+    return { userId: user.id, email: user.email, emailConfirmed:!!user.email_confirmed_at };
   } catch {
     return jsonError('Auth verification failed', 500);
   }
@@ -982,7 +1076,9 @@ function supabaseAdmin(env: Env, path: string, options: RequestInit = {}) {
 }
 
 function costObserver(env:Env, owner:string, ctx?:{waitUntil:(p:Promise<any>)=>void},
-  link?:ReturnType<typeof retrievalCosts>):CostObserver|undefined {
+  link?:ReturnType<typeof retrievalCosts>,request?:Request,route?:'query'|'legacy'|'quote'):CostObserver|undefined {
+  if (env.ENVIRONMENT==='production') return productionCostObserver(env,owner,ctx,(p_user,p_rows)=>
+    billingRpc(env,'billing_record_cost_audit_056',{p_user,p_rows},AbortSignal.timeout(4000)),request,route);
   return createCostObserver(env,owner,ctx,async(p_user,p_receipt)=>{
     const saved=await billingRpc(env,'billing_record_ai_cost',{p_user,p_receipt},AbortSignal.timeout(4000));
     if (saved===true && link) await link.attempt(p_receipt.attempt_id);
@@ -1028,14 +1124,16 @@ async function withServerMediaBilling(request: Request, path: string): Promise<R
   if (pathModel) h.set('X-Db-Model', pathModel);
   if (/tts/i.test(path) || /\/interactions\b/.test(path)) {
     if (h.get('X-Db-Action') !== 'podcastAudio') h.set('X-Db-Action', 'tts');
+    const interaction = /\/interactions\b/.test(path);
+    if (interaction) h.delete('X-Db-Model');
     try {
       const b = await request.clone().json() as any;
+      if (interaction && typeof b?.model === 'string') h.set('X-Db-Model',b.model);
       let text = '';
       // generateContent TTS shape: contents[].parts[].text
       for (const c of b?.contents || []) for (const part of c?.parts || []) if (typeof part?.text === 'string') text += part.text;
       // Interactions API TTS shape: input[].content[].text — and the model lives in the body, not the path.
       for (const inp of b?.input || []) for (const c of inp?.content || []) if (typeof c?.text === 'string') text += c.text;
-      if (b?.model) h.set('X-Db-Model', String(b.model));
       h.set('X-Db-Chars', String(text.length));
       // Same CJK/Kana/Hangul class the client uses (services/gemini.ts countCjkChars) — these expand
       // into far more audio tokens, so TTS pricing is script-aware.
@@ -1053,12 +1151,9 @@ async function withServerMediaBilling(request: Request, path: string): Promise<R
 }
 
 // ── Phase-2 server-authoritative VIDEO metering ──────────────────────────────────────────────────
-// Video is charged at completion (seedance poll-success / veo operation done=true), but its real
-// billing inputs are known at GENERATE: duration is a fixed footprint (VIDEO_SECONDS_DEFAULT — not
-// user-variable), and the model is the one actually sent to the provider (seedance body.model / the
-// veo path). We stash that real model at generate keyed by the request's usage id (the client threads
-// the same id through generate→poll) and resolve it at the charge, so the charge can't be cheapened by
-// a spoofed X-Db-Model/Seconds header. Seconds are always the server constant.
+// Video is charged at completion. The actual model sent at generation determines the
+// clip price. Resolve it from the provider task, independently of the poll headers.
+// The legacy seconds constant remains for older tariffs and the cost_cents estimate.
 // Defaults MUST track the app's actual per-tier video models (services/gemini.ts _videoModel), so that
 // when the stash is absent the fallback still prices the real model — no regression, and a tampered
 // client can't drop below it.
@@ -1087,13 +1182,12 @@ async function resolveVideoModel(env: Env, key: string | undefined, fallbackActi
   }
   return DEFAULT_VIDEO_MODEL[fallbackAction || ''] || DEFAULT_VIDEO_MODEL.videoSeedance;
 }
-// Inject server billing onto a video GENERATE request so the GATE prices the constant duration + real
-// model (not spoofable headers), and guarantee a usage id.
+// Supply server billing metadata and guarantee a usage id for the submission.
 async function injectVideoBilling(request: Request, realModel: string): Promise<Request> {
   const h = new Headers(request.headers);
   if (!h.get('X-Db-Usage-Id')) h.set('X-Db-Usage-Id', crypto.randomUUID());
   if (realModel) h.set('X-Db-Model', realModel);
-  h.set('X-Db-Seconds', String(VIDEO_SECONDS_DEFAULT));
+  h.set('X-Db-Seconds', String(videoTier(realModel)==='core' ? CORE_VIDEO_SECONDS : LEGACY_VIDEO_COST_SECONDS));
   return new Request(request, { headers: h });
 }
 // Record a MEDIA charge from the request's billing headers (chars/seconds/images) — no need to buffer
@@ -1114,8 +1208,8 @@ function meterMediaFromHeaders(env: Env, userId: string | undefined, request: Re
 async function recordUsage(env: Env, userId: string, meta: {
   action: string; model: string; book?: string; session?: string; usageId: string;
   inTok?: number; outTok?: number; cachedTok?: number; chars?: number; cjkChars?: number; images?: number; seconds?: number;
-}, limit?:number, reader?:{thoughts:number|null;started:number}): Promise<void> {
-  if (!env.SUPABASE_SERVICE_ROLE_KEY || !userId || !meta.usageId || !meta.action || !meta.model) return;
+}, limit?:number, reader?:{thoughts:number|null;started:number}, confirm=false): Promise<boolean> {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY || !userId || !meta.usageId || !meta.action || !meta.model) return false;
   try {
     const units = {
       inTok: meta.inTok, outTok: meta.outTok, cachedTok: meta.cachedTok, chars: meta.chars, cjkChars: meta.cjkChars,
@@ -1124,7 +1218,7 @@ async function recordUsage(env: Env, userId: string, meta: {
     // Preserve the reported output in usage_logs. Only pricing sees verified
     // thoughts that were reported separately. Keep comparison logs in Staging.
     const priced = reader ? {...units, outTok:(units.outTok ?? 0)+(reader.thoughts ?? 0)} : units;
-    const trial = env.ENVIRONMENT === 'staging' ? reader : undefined;
+    const trial = stagingCostReceiptsEnabled(env) ? reader : undefined;
     const measured = creditsForAction(meta.action, meta.model, priced);
     const credits = limit == null ? measured : Math.min(limit, measured);
     const costCents = costCentsForAction(meta.action, meta.model, priced);
@@ -1139,12 +1233,32 @@ async function recordUsage(env: Env, userId: string, meta: {
     // Always target the usage UUID (the primary key is a different, generated id).
     // Retry an interrupted response with the original UUID. The trigger only runs
     // for the first insert and settles that owner's reservation in the same commit.
-    const path = '/usage_logs?on_conflict=usage_id' + (trial ? '&select=credits_cost' : '');
+    const columns='usage_id,user_id,action,credits_cost,model,session_id';
+    const path = '/usage_logs?on_conflict=usage_id' + (confirm ? '&select='+columns : trial ? '&select=credits_cost' : '');
     const post = (body: any) => supabaseAdmin(env, path, {
       method: 'POST',
-      headers: { 'Prefer': 'resolution=ignore-duplicates,return=' + (trial ? 'representation' : 'minimal') },
+      headers: { 'Prefer': 'resolution=ignore-duplicates,return=' + (trial || confirm ? 'representation' : 'minimal') },
+      ...(confirm ? {signal:AbortSignal.timeout(8000)} : {}),
       body: JSON.stringify(body),
     });
+    if (confirm) {
+      // On a lost acknowledgement even the retry can time out. Resolve it
+      // by reading the exact debit before delivering a paid scene or clip.
+      const matches=(rows:any)=>Array.isArray(rows) && rows.length===1 &&
+        columns.split(',').every(name=>rows[0]?.[name]===row[name]);
+      for (let attempt=0;attempt<2;attempt++) {
+        const response=await post(row).catch(()=>null);
+        if (!response) continue;
+        if (response.ok) {
+          if (matches(await response.json().catch(()=>null))) return true;
+          break;
+        }
+        if (response.status<500 && response.status!==429) break;
+      }
+      const check=await supabaseAdmin(env,'/usage_logs?select='+columns+'&user_id=eq.'+encodeURIComponent(userId)+
+        '&usage_id=eq.'+encodeURIComponent(meta.usageId), {signal:AbortSignal.timeout(5000)});
+      return check.ok && matches(await check.json());
+    }
     let res: Response;
     try { res = await post(row); }
     catch { res = await post(row); }
@@ -1171,8 +1285,10 @@ async function recordUsage(env: Env, userId: string, meta: {
         capped:credits<measured, posted,
       }));
     }
+    return res.ok;
   } catch (e) {
     console.error('[meter] usage_logs insert failed', 'action=' + meta.action);
+    return false;
   }
 }
 
@@ -1204,8 +1320,14 @@ async function getCreditSnapshot(userId: string, env: Env) {
   return data;
 }
 
-async function handleGetTier(userId: string, env: Env): Promise<Response> {
-  try { return jsonResponse(await getCreditSnapshot(userId, env)); }
+async function handleGetTier(userId: string, env: Env, preview=false): Promise<Response> {
+  try {
+    const data=await getCreditSnapshot(userId, env);
+    if (preview) data.ultraVideoPreview=ULTRA_VIDEO_FORMAT;
+    const response=jsonResponse(data);
+    response.headers.set('Cache-Control','private, no-store');
+    return response;
+  }
   catch { return unavailableBilling(); }
 }
 
@@ -1215,7 +1337,7 @@ async function handleGetTier(userId: string, env: Env): Promise<Response> {
 // balance-lookup error (an expensive generation must not run un-verified).
 const MEDIA_GATE_ACTIONS = new Set([
   'generateImage', 'redrawFigureTranslated',
-  'videoSeedance', 'videoSeedanceFast', 'videoVeo',
+  'videoSeedance', 'videoSeedanceFast', 'videoVeo', 'videoUltra',
   'tts', 'podcastAudio',
 ]);
 
@@ -1320,12 +1442,13 @@ function releaseMediaHold(env:Env, request:Request, userId:string) {
 }
 
 type TextHold = NonNullable<ReturnType<typeof textPlan>> & {
-  limit:number; started:number; submitted:boolean; book?:string;
+  limit:number; started:number; submitted:boolean; book?:string; fitScene?:boolean; ultraScene?:boolean;
 };
 
 async function withTextGate(
   env:Env, userId:string, request:Request, body:any, action:string, model:string,
   dispatch:(reservation?:TextHold) => Promise<Response>,
+  sceneModel?:string, ctx?:{waitUntil:(p:Promise<any>)=>void},
 ):Promise<Response> {
   // Older clients can still address analysis through either text endpoint.
   if (bookUploadsPaused(env) && (action==='analyzeBookStructure' || request.headers.get('X-Db-Action')==='analyzeBookStructure'))
@@ -1341,10 +1464,28 @@ async function withTextGate(
   if (!plan || (meta.action && meta.action !== action))
     return jsonError('Unsupported text request. Refresh the app and try again.',400);
   const started = Date.now();
-  const limit = await reserveAmount(env,userId,plan.usageId,plan.requested,plan.minimum);
-  if (limit instanceof Response) return limit;
-  const hold:TextHold = { ...plan, limit, started, submitted:false, book:meta.book };
+  // One atomic reservation under the existing wallet lock. The clip part
+  // protects the funds while preparing the scene, but cannot be billed by
+  // the text operation. Its settlement releases the unused part. The render
+  // still checks the latest spendable balance and charges only on completion.
+  const tier = action==='videoPrompt' && sceneModel ? videoTier(sceneModel) : undefined;
+  const render = tier && sceneModel ? creditsForAction(tier==='ultra'?'videoUltra':'videoSeedance',sceneModel) : 0;
+  const held = await reserveAmount(env,userId,plan.usageId,plan.requested+render,render ? render+1 : plan.minimum);
+  if (held instanceof Response) return held;
+  const limit = held-render;
+  const hold:TextHold = { ...plan, limit, started, submitted:false, book:meta.book, ultraScene:tier==='ultra' };
   try {
+    if (render && limit<plan.requested) {
+      const fit=await fitVideoPrompt(GEMINI_BASE,env.GEMINI_API_KEY,model,body,plan.usageId,limit,
+        costObserver(env,userId,ctx));
+      if (!fit) return jsonError('Could not verify your credits. Please try again.',503);
+      if (fit.required>limit) return Response.json({error:'Insufficient credits',
+        credits_available:held,credits_required:render+fit.required},{status:429});
+      const previous=body.generationConfig?.maxOutputTokens;
+      body.generationConfig={...body.generationConfig,maxOutputTokens:
+        Number.isSafeInteger(previous) && previous>0 ? Math.min(previous,fit.maxOutputTokens) : fit.maxOutputTokens};
+      hold.fitScene=true;
+    }
     if (hold.mediumFull) {
       // Preserve output schema and batch size. Never mix budget and level or
       // request a reasoning transcript. Both text endpoints use this body.
@@ -1366,10 +1507,10 @@ async function settleText(env:Env,userId:string,hold:TextHold,source:'sdk'|'comp
   // debit against a later cycle after the reservation may have expired.
   if ((!hold.fixed && !units) || Date.now()-hold.started >= 9*60_000) return;
   hold.submitted = true;
-  await recordUsage(env,userId,{
+  return recordUsage(env,userId,{
     action:hold.action, model:hold.model, book:hold.book, session:hold.session, usageId:hold.usageId,
     ...units,
-  },hold.limit,hold.mediumFull && units ? {thoughts:units.separateThoughts,started:hold.started} : undefined);
+  },hold.limit,hold.mediumFull && units ? {thoughts:units.separateThoughts,started:hold.started} : undefined,hold.ultraScene);
 }
 
 // A successful job keeps its hold until its usage row commits. Only an
@@ -3161,9 +3302,12 @@ async function handleSeedanceGenerate(request: Request, env: Env, observe?:CostO
   if (!env.BYTEPLUS_API_KEY) return jsonError('Video generation unavailable.', 500);
 
   const body = await request.json() as any;
-  const model=body.model || 'dreamina-seedance-2-0-mini-260615';
+  const model=body.model || CORE_VIDEO_MODEL;
+  const isCore=videoTier(model)==='core';
+  const resolution=isCore ? CORE_VIDEO_SIZE : (body.resolution || '1080p');
+  const duration=isCore ? CORE_VIDEO_SECONDS : (body.duration || CORE_VIDEO_SECONDS);
   const proof=observe?.({source:'video_start',action:videoActionForModel(model),model,
-    reference:usageMetaFromHeaders(request).usageId,requestedSeconds:body.duration||5,requestedSize:body.resolution||'1080p'});
+    reference:usageMetaFromHeaders(request).usageId,requestedSeconds:duration,requestedSize:resolution});
   let res:Response, data:any;
   try {
     res = await fetch(`${BYTEPLUS_BASE}/contents/generations/tasks`, {
@@ -3173,12 +3317,12 @@ async function handleSeedanceGenerate(request: Request, env: Env, observe?:CostO
         'Authorization': `Bearer ${env.BYTEPLUS_API_KEY}`,
       },
       body: JSON.stringify({
-        model: body.model || 'dreamina-seedance-2-0-mini-260615',
-        content: [{ type: 'text', text: body.prompt }],
-        resolution: body.resolution || '1080p',
-        ratio: body.ratio || '16:9',
-        duration: body.duration || 5,
-        generate_audio: body.generate_audio || false,
+        model,
+        content: [{ type: 'text', text: isCore ? coreRenderPrompt(body.prompt) : body.prompt }],
+        resolution,
+        ratio: isCore ? '16:9' : (body.ratio || '16:9'),
+        duration,
+        generate_audio: isCore ? true : (body.generate_audio || false),
         watermark: false,
       }),
     });
@@ -3191,7 +3335,7 @@ async function handleSeedanceGenerate(request: Request, env: Env, observe?:CostO
   proof?.({outcome:!res.ok?'failed':data?.id?'accepted':'invalid',task:data?.id,data});
   if (!res.ok || !data?.id) return jsonError('Video generation failed.', res.ok ? 502:res.status);
   // Stash the REAL model keyed by taskId so the poll-success charge prices it (not a spoofable header).
-  await stashVideoModel(env, data.id, body.model || DEFAULT_VIDEO_MODEL.videoSeedance);
+  await stashVideoModel(env, data.id, model);
   return jsonResponse({ taskId: data.id });
 }
 
@@ -3202,12 +3346,23 @@ async function handleSeedancePoll(request: Request, env: Env, userId?: string, c
   // taskId is interpolated into a URL that carries the BytePlus key — validate its charset and
   // encode it so it can't inject path segments / alter where the keyed request goes.
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(taskId || '')) return jsonError('Invalid task id', 400);
-  const res = await fetch(`${BYTEPLUS_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
-    headers: { 'Authorization': `Bearer ${env.BYTEPLUS_API_KEY}` },
-  });
-
-  const data = await res.json() as any;
-  if (!res.ok) return jsonError('Video status unavailable.', res.status);
+  const observe=userId && ctx ? costObserver(env,userId,ctx) : undefined;
+  const pollStarted=Date.now();
+  observe?.poll?.('videoSeedance',pollStarted,taskId,'start');
+  let res:Response,data:any;
+  try {
+    res = await fetch(`${BYTEPLUS_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
+      headers: { 'Authorization': `Bearer ${env.BYTEPLUS_API_KEY}` },
+    });
+    data = await res.json();
+  } catch (error) {
+    observe?.poll?.('videoSeedance',pollStarted,taskId,'unknown');
+    throw error;
+  }
+  if (!res.ok) {
+    observe?.poll?.('videoSeedance',pollStarted,taskId,'failed');
+    return jsonError('Video status unavailable.', res.status);
+  }
   const url = data.content?.video_url;
   const videoUrl = guardDelivery(env) && (typeof url !== 'string' || !safeFetchUrl(url)) ? null : url;
   // Meter at GENERATION COMPLETION (the poll that reports success), not on download — matches our
@@ -3218,15 +3373,15 @@ async function handleSeedancePoll(request: Request, env: Env, userId?: string, c
     ctx.waitUntil((async()=>{
       const model=await resolveVideoModel(env,taskId,m.action);
       const action=videoActionForModel(model);
-      costObserver(env,userId,ctx)?.({source:'video_end',action,model,reference:usageId})({
+      observe?.({source:'video_end',action,model,reference:usageId,pollStarted})({
         outcome:data.status!=='succeeded'?'failed':videoUrl?'output':'empty',
         task:taskId,data,
       });
       if (data.status==='succeeded' && (!guardDelivery(env) || videoUrl)) await recordUsage(env,userId,{
-        action,model,book:m.book,session:m.session,usageId,seconds:VIDEO_SECONDS_DEFAULT,
+        action,model,book:m.book,session:m.session,usageId,seconds:LEGACY_VIDEO_COST_SECONDS,
       });
     })());
-  }
+  } else observe?.poll?.('videoSeedance',pollStarted,taskId,'accepted');
   return jsonResponse({
     status: data.status,
     videoUrl: videoUrl || null,

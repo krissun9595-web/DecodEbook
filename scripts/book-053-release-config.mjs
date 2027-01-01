@@ -10,7 +10,7 @@ export function bookReleaseCandidate(config) {
   assert.ok(!base.durable_objects && !base.migrations && !base.secrets,
     'Reconcile the current production bindings before preparing a new candidate');
   assert.ok(!base.vars.ENVIRONMENT && !Object.keys(base.vars).some(
-    name=>/^(?:BOOK_|RETRIEVAL_|AI_COST_|AI_DELIVERY_|AI_RETRIEVAL_LINKS$|AI_TRANSLATION_)/.test(name)));
+    name=>/^(?:BOOK_|RETRIEVAL_|ULTRA_VIDEO_|AI_COST_|AI_DELIVERY_|AI_RETRIEVAL_LINKS$|AI_TRANSLATION_)/.test(name)));
   const prices=Object.keys(base.vars).filter(name=>/^STRIPE_.+_PRICE_ID$/.test(name));
   assert.equal(prices.length,9);
   assert.ok(base.assets?.binding==='ASSETS' && base.assets.run_worker_first===true);
@@ -37,6 +37,7 @@ export function bookProductionCandidate(config, {pauseUploads, planChanges} = {}
   assert.equal(typeof pauseUploads,'boolean','Specify the new-book pause state');
   assert.equal(typeof planChanges,'boolean','Specify the plan-change state');
   const candidate=bookReleaseCandidate(config);
+  candidate.build.command='npm run build:production';
   const {vars}=candidate;
   const priceNames=['PLUS','PRO','PACK_PLUS_S','PACK_PLUS_M','PACK_PLUS_L',
     'PACK_PRO_S','PACK_PRO_M','PACK_PRO_L','UPGRADE_PLUS_TO_PRO'];
@@ -51,6 +52,8 @@ export function bookProductionCandidate(config, {pauseUploads, planChanges} = {}
   candidate.keep_vars=true;
   candidate.secrets.required.push('RETRIEVAL_ALERT_KEY','RETRIEVAL_ALERT_FROM','RETRIEVAL_ALERT_TO');
   Object.assign(vars,{
+    AI_COST_AUDIT_RELEASE:'056',
+    ULTRA_VIDEO_RELEASE:'ambient-8s-720p-v1',
     AI_TRANSLATION_RELEASE:'medium-full-v1',
     BILLING_PLAN_CHANGES_ENABLED:String(planChanges),
     BOOK_PREPARATION_PAUSED:String(pauseUploads),

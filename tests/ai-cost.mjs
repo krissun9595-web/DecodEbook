@@ -499,7 +499,7 @@ const offlineFetch=async (url,options={})=>{
       model.mode='ok';
       throw new TypeError('lost acknowledgement');
     }
-    if (model.mode==='book' && (fn==='book_prepare_structure' || fn==='book_prepare_store' ||
+    if (model.mode==='book' && model.loseBookAcks && (fn==='book_prepare_structure' || fn==='book_prepare_store' ||
       (fn==='billing_record_ai_cost' && !model.seen.has(p.p_receipt.attempt_id)))) {
       if(fn==='billing_record_ai_cost')model.seen.add(p.p_receipt.attempt_id);
       throw new TypeError('lost acknowledgement');
@@ -972,8 +972,10 @@ async function delivery(){
       model.answer=saved;model.requestBodies=requests;console.info=log;await exec('rollback');
     }
   });
-  await test('separate release guard without a trial table or RPC protects translated text, media and the wallet',async()=>{
-    const release={...disabled,ENVIRONMENT:'production',AI_DELIVERY_RELEASE:'v1'};
+  for(const release of [
+    {...disabled,ENVIRONMENT:'production',AI_DELIVERY_RELEASE:'v1'},
+    {...disabled,AI_DELIVERY_GUARD:'054'},
+  ]) await test(release.ENVIRONMENT+' guard without a trial table or RPC protects translated text, media and the wallet',async()=>{
     const priorWrites=model.writes,beforeCalls=model.calls;
     const owner=uuid();
     await exec('begin');
@@ -1072,7 +1074,10 @@ async function delivery(){
   });
   await test('measurement alone leaves the prior retry policy intact and exposes no cost settings',async()=>{
     const settings=async cfg=>(await worker.fetch(new Request('https://test.invalid/api/config'),cfg,{waitUntil:()=>{}})).json();
-    for(const [cfg,expected] of [[disabled,false],[env,false],[{...env,AI_COST_RECEIPTS:undefined,AI_DELIVERY_GUARD:'054'},false],[guarded,true],[{...guarded,ENVIRONMENT:'production'},false]]){
+    for(const [cfg,expected] of [[disabled,false],[env,false],[guarded,true],
+      [{...disabled,AI_DELIVERY_GUARD:'054'},true],[{...guarded,AI_COST_RECEIPTS:'off'},true],
+      [{...guarded,AI_DELIVERY_GUARD:'off'},false],[{...guarded,ENVIRONMENT:'preview'},false],
+      [{...guarded,ENVIRONMENT:'production'},false]]){
       const cfgPublic=await settings(cfg);
       assert.equal(cfgPublic.deliveryChecks,expected);
       assert(!JSON.stringify(cfgPublic).includes('AI_COST_RECEIPTS'));
@@ -1354,7 +1359,7 @@ async function readerTrial() {
       for(const [setting,body] of [
         [{...cfg,ENVIRONMENT:'production'},passage],
         [{...cfg,AI_TRANSLATION_TRIAL:'off'},passage],
-        [{...cfg,AI_COST_RECEIPTS:undefined},phrase],
+        [{...cfg,AI_COST_RECEIPTS:undefined,AI_TRANSLATION_TRIAL:undefined},phrase],
         [{...cfg,AI_DELIVERY_GUARD:undefined},phrase],
         [cfg,prompt('translate',{text:'Standalone'})],
         [cfg,{contents:[userMessage],generationConfig:{thinkingConfig:{thinkingLevel:'MEDIUM'}}}],
@@ -1411,32 +1416,80 @@ async function readerTrial() {
       assert.equal(await balance(low),0);assert.equal((await getUsage(id)).credits_cost,7);
       assert.equal((await sdk(low,headers(),cfg,PRO,phrase)).code,429);
     });
+    await test('Staging reader replays 6 + 5 credits, including a lost debit ACK, unchanged when observers stop',async()=>{
+      const {batches}=JSON.parse(read('tests/fixtures/metering/medium-staging.json'));
+      const replay=async settings=>{
+        const start=await snapshot(),before=await balance(owner),calls=model.calls,writes=model.writes;
+        const sid='Translation#'+uuid(),logged=metrics.length,outputs=[];
+        for(const [i,b] of batches.entries()){
+          const id=uuid(),h=headers(id,sid);
+          model.answer=ordinary(meta(b.input,b.output,b.thought,null));
+          model.loseDebit=i===1;
+          const res=i===0 ? await sdk(owner,h,settings,PRO,passage)
+            : await route(owner,'llm/generate',{...passage,model:PRO,creditAction:'translate'},h,settings);
+          assert.equal(res.code,200);
+          assert.deepEqual(model.requestBodies.at(-1).generationConfig.thinkingConfig,{thinkingLevel:'MEDIUM'});
+          const entry=await getUsage(id);
+          assert.equal(entry.session_id,sid);
+          assert.deepEqual([entry.credits_cost,entry.input_tokens,entry.output_tokens],[b.posted,b.input,b.output]);
+          outputs.push(res.data);
+        }
+        const end=await snapshot();
+        assert.deepEqual([model.calls-calls,end.usages-start.usages,end.allocations-start.allocations,
+          end.holds-start.holds,before-await balance(owner)],[2,2,2,0,11]);
+        const n=settings.AI_COST_RECEIPTS==='054'?2:0;
+        assert.deepEqual([model.writes-writes,end.proofs-start.proofs,metrics.length-logged],[n,n,n]);
+        return outputs;
+      };
+      const on=await replay(cfg);
+      assert.deepEqual(await replay({...cfg,AI_COST_RECEIPTS:undefined}),on);
+      assert.deepEqual(await replay({...cfg,AI_COST_RECEIPTS:'off',AI_RETRIEVAL_LINKS:'055'}),on);
+    });
   }finally{
     model.requestBodies=null;model.loseDebit=false;model.answer=saved;console.info=original;await exec('rollback');
   }
 }
 
 async function longUpload(){
-  await test('all 31 preflight sizes fit the request envelope including both lost write acknowledgements',()=>{
+  await test('all 31 preflight sizes fit the request envelope for every pattern of lost store acknowledgements',()=>{
     for(let total=1;total<=31;total++){
       const first=Math.min(total,batchesPerBookRequest(total,true,true));
       assert(first>=1);
       assert(13+total+6*first<=50);
       assert(4+6*batchesPerBookRequest(total,false,true)<=50);
       assert.equal(batchesPerBookRequest(total,true,false),Math.min(9,Math.floor((38-total)/3)));
+      for(const begin of [true,false])for(let mask=0;mask<512;mask++){
+        let sent=0,reads=0,requests=begin?11+total:4;
+        while(sent<total && sent<batchesPerBookRequest(total,begin,false,reads)){
+          assert(sent<9 && requests+4<=50);
+          const lost=(mask>>sent)&1;
+          reads+=lost;requests+=3+lost;sent++;
+        }
+        assert(sent>0);
+        if(sent<Math.min(9,total))assert(requests+4>50);
+      }
     }
   });
-  await test('long upload with every receipt ACK and structure/block store ACK lost, no duplicate dispatch or debit',async()=>{
-    const counter=budgetFixture(RetrievalBudget);
+  let observedSettlement;
+  const {ENVIRONMENT,BOOK_PREPARATION_RELEASE,BOOK_PREPARATION_PAUSED,RETRIEVAL_DAILY_LIMITS}=
+    JSON.parse(read('wrangler.production.json')).vars;
+  const stage={...env,AI_DELIVERY_GUARD:'054',BOOK_PREPARATION_TRIAL:'053',AI_RETRIEVAL_LINKS:'055'};
+  const stopped={...stage,AI_COST_RECEIPTS:undefined,AI_RETRIEVAL_LINKS:undefined};
+  const release={...disabled,ENVIRONMENT,BOOK_PREPARATION_RELEASE,BOOK_PREPARATION_PAUSED,RETRIEVAL_DAILY_LIMITS};
+  async function replayBook(settings,loseAcks){
+    const collecting=settings===stage;
+    const counter=budgetFixture(RetrievalBudget,{ENVIRONMENT:settings.ENVIRONMENT,RETRIEVAL_DAILY_LIMITS});
     const log=[],progress=[],signal=new AbortController().signal;
     const oldFetch=globalThis.fetch;
     const before=await snapshot(),writes=model.writes;
     const file={content:'One long coastal survey. '.repeat(70000).slice(0,1616628),sourceKind:'text',isText:true,mimeType:'text/plain'};
-    model.mode='book';model.seen=new Set();
+    model.mode='book';model.seen=new Set();model.loseBookAcks=loseAcks;
     const current=()=>log.at(-1);
     const count=()=>{current().requests++;};
-    const cfg={...env,BOOK_PREPARATION_TRIAL:'053',RETRIEVAL_BUDGET:counter.binding,
+    const cfg={...settings,RETRIEVAL_BUDGET:counter.binding,
       RATE_LIMIT:{get:async()=>{count();return '1';},put:async()=>{count();}}};
+    // Each run needs a fresh import without coverage from a previous run.
+    await exec('begin');
     globalThis.fetch=(...a)=>{count();return oldFetch(...a);};
     try {
       const send=async(user,action,body)=>{
@@ -1460,17 +1513,35 @@ async function longUpload(){
       await book.commit({book:book.structure,fileContext:file,uploadDate:Date.now()},signal);
       assert.deepEqual(progress,Array.from({length:total+1},(_,i)=>[i,total]));
       const after=await snapshot();
-      assert.equal(after.proofs-before.proofs,total+1);
-      assert.equal(model.writes-writes,2*(total+1));
+      assert.equal(after.proofs-before.proofs,collecting?total+1:0);
+      assert.equal(model.writes-writes,collecting?2*(total+1):0);
       assert.equal(after.usages-before.usages,1);
       assert.equal(after.allocations-before.allocations,1);
       assert.equal(after.holds,0);
+      const settlement=await row(`select b.state,b.completed,b.index_tokens,b.analysis_credits,b.charged,
+        l.credits_cost,a.cost,a.allowance_used,a.bonus_used,a.pack_used,a.uncovered
+        from book_preparations b join usage_logs l using(user_id,usage_id)
+        join credit_usage_allocations a on a.usage_log_id=l.id and a.user_id=b.user_id and a.usage_id=b.usage_id
+        where b.user_id=$1 and b.book_id=$2`,[V,book.structure.id]);
+      assert.equal(settlement.state,'settled');assert.equal(settlement.completed,total);
+      assert.equal(settlement.uncovered,0);assert.equal(settlement.cost,settlement.charged);
+      assert.equal(settlement.credits_cost,settlement.charged);
+      if(collecting)observedSettlement=settlement;
+      else assert.deepEqual(settlement,observedSettlement);
       assert(log.every(step=>step.requests<=50),JSON.stringify(log));
+      if(!collecting && !loseAcks){
+        const first=Math.min(total,9,Math.floor((38-total)/3));
+        assert.equal(log[0].requests,10+total+3*first);
+      }
       console.log('Long upload',total,'blocks, requests incl. rate limit and counters',log.map(s=>s.requests));
     } finally {
-      counter.close();globalThis.fetch=oldFetch;model.mode='ok';
+      counter.close();globalThis.fetch=oldFetch;model.mode='ok';model.loseBookAcks=false;await exec('rollback');
     }
-  });
+  }
+  for(const [settings,loseAcks] of [[stage,true],[stopped,true],[stopped,false],[release,true]]){
+    const label='long upload in '+settings.ENVIRONMENT+', one identical debit, lost ACKs='+loseAcks+', observed='+(settings===stage);
+    await test(label,()=>replayBook(settings,loseAcks));
+  }
 }
 // Bundle the actual browser translation service and SDK, replacing only
 // the account and optimistic credit adapters. The Worker and SQL are real.

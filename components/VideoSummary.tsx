@@ -5,13 +5,14 @@ import React, { useState, useRef, useEffect } from 'react';
 import { NativeSelect } from './ui/NativeSelect';
 import { Film, Download, RotateCcw, Settings2, MonitorPlay, Globe, Square, RefreshCw, Play, Pause, RotateCw, Volume2, VolumeX, Maximize2, Minimize2, Gauge, Share2, Sparkles } from 'lucide-react';
 import { Chapter, FileContext } from '../types';
-import { generateSummaryVideo, generateSeedanceVideo, hasValidKeyForVeo, requestVeoKey, getVideoModel, logGenerationPartial } from '../services/gemini';
+import { generateSummaryVideo, generateSeedanceVideo, getVideoModel, logGenerationPartial } from '../services/gemini';
 import { Loader } from './ui/Loader';
 import { LoaderMatrix } from './ui/LoaderMatrix'; // backup option 2 (matrix)
 import { LoaderScroll } from './ui/LoaderScroll';
 import { EmptyState } from './ui/EmptyState';
 import { StatusMessage } from './ui/StatusMessage';
 import { CreditNotice } from './ui/CreditNotice';
+import { CORE_VIDEO_SECONDS, CORE_VIDEO_SIZE, ULTRA_VIDEO_FORMAT, ULTRA_VIDEO_MODEL, ULTRA_VIDEO_SECONDS, VIDEO_CLIP_CREDITS, creditsForAction, videoStartIssue } from '../services/pricing';
 import { ensureCredits, isInsufficientCreditsError, isVideoBlockedError, getCachedTier } from '../services/credits';
 import { shareFile } from '../utils/share';
 import { titleCase, chapterFileLabel } from '../utils/filename';
@@ -35,23 +36,42 @@ interface Props {
   fileContext: FileContext;
   bookId: string;
   bookTitle?: string;
+  ultraOwner?: string;
 }
 
 const STYLES = GEN_STYLES;
 
-const RESOLUTIONS: ('720p' | '1080p')[] = ['720p', '1080p'];
+// Keep access to saved 1080p videos even when new renders are 720p only.
+const RESOLUTIONS = [CORE_VIDEO_SIZE, '1080p'] as const;
 const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
-export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContext, bookId, bookTitle }) => {
+// A submitted render still finishes when its component unmounts. Reopening
+// the same book must wait for that result rather than starting a second job.
+const pendingClips = new Map<string, Promise<void>>();
+
+export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContext, bookId, bookTitle, ultraOwner }) => {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [status, setStatus] = useState<string>("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [vidPartial, setVidPartial] = useState(false); // prompt paid+cached but video unfinished → RESUME (reuses prompt; render still charges)
   const [error, setError] = useState<string | null>(null);
-  const [creditTier, setCreditTier] = useState<'free' | 'plus' | 'pro' | null>(null);
+  const [creditNotice, setCreditNotice] = useState<{
+    tier: 'free' | 'plus' | 'pro'; render: number; prepare: boolean; available?: number;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [selectedStyle, setSelectedStyle] = useState('Cinematic');
   const [selectedLanguage, setSelectedLanguage] = useState('Original');
-  const [selectedResolution, setSelectedResolution] = useState<'720p' | '1080p' | '4K'>('720p');
+  const [selectedResolution, setSelectedResolution] = useState<typeof RESOLUTIONS[number]>(CORE_VIDEO_SIZE);
+  const videoModel = getVideoModel();
+  const preview = videoModel === ULTRA_VIDEO_MODEL && !!ultraOwner;
+  const startIssue = videoStartIssue(videoModel, selectedResolution, undefined, preview);
+  const [submitted, setSubmitted] = useState(false);
+  // Leave Core and legacy 1080p keys alone. Never feed Core's saved scene
+  // into a new render with different duration and sound instructions.
+  const variant = preview && selectedResolution === CORE_VIDEO_SIZE ? [ULTRA_VIDEO_FORMAT,ultraOwner!] : [];
+  const clipKey = buildCacheKey(bookId,chapter.id,'video',selectedStyle,selectedResolution,...variant);
+  const promptKey = buildCacheKey(bookId,chapter.id,'video-prompt',selectedStyle,selectedResolution,...variant);
+  const detailsId = React.useId();
   
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -62,11 +82,16 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
 
-  const abortRef = useRef<boolean>(false);
-  const abortCtrlRef = useRef<AbortController | null>(null); // STOP aborts the live video poll so the worker never charges
+  const abortCtrlRef = useRef<AbortController | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const controlsTimeoutRef = useRef<number | null>(null);
+
+  // Always discard a stale credit notice on a mode switch.
+  useEffect(() => {
+    setCreditNotice(null);
+    setError(null);
+  }, [videoModel]);
 
   useEffect(() => {
     return () => {
@@ -76,6 +101,11 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
 
   useEffect(() => {
     let cancelled = false;
+    setCreditNotice(null);
+    setError(null);
+    setChecking(false);
+    setIsGenerating(false);
+    setSubmitted(false);
     // Switching style/resolution/chapter changes WHICH video this is → drop the current
     // clip + reset the player, then load only THIS look's cached video (or leave empty →
     // "Awaiting Render Signal"). Was gated on `!videoUrl`, so the old clip lingered and a
@@ -86,105 +116,156 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
     setDuration(0);
     setPlaybackProgress(0);
     setVidPartial(false);
-    if (isGenerating) return () => { cancelled = true; }; // an in-flight generation sets videoUrl itself
     const loadCached = async () => {
-      const key = buildCacheKey(bookId, chapter.id, 'video', selectedStyle, selectedResolution);
       try {
-        const cached = await getFileOrCloud(key);
-        if (cached && !cancelled) { videoSrcFromBlob(cached.blob).then(src => { if (!cancelled) setVideoUrl(src); }); return; }
+        const pending = pendingClips.get(clipKey);
+        if (pending) {
+          setSubmitted(true);
+          setIsGenerating(true);
+          setStatus('Waiting for your clip...');
+          await pending;
+          if (cancelled) return;
+          setSubmitted(false);
+          setIsGenerating(false);
+        }
+        const cached = await getFileOrCloud(clipKey);
+        if (cached && !cancelled) {
+          const src = await videoSrcFromBlob(cached.blob);
+          if (!cancelled && !abortCtrlRef.current) setVideoUrl(src);
+          else if (src.startsWith('blob:')) URL.revokeObjectURL(src);
+          if (!variant.length) return;
+        }
         // No video, but if the prompt was already paid for (a prior STOP), offer RESUME (reuses it).
-        const pf = await getFileOrCloud(buildCacheKey(bookId, chapter.id, 'video-prompt', selectedStyle, selectedResolution));
-        if (pf && !cancelled) setVidPartial(true);
+        const pf = await getFileOrCloud(promptKey);
+        if (cached && (!pf || pf.metadata.timestamp<=cached.metadata.timestamp)) return;
+        const text = await pf?.blob.text();
+        if (!cancelled && !abortCtrlRef.current) setVidPartial(!!text?.trim());
       } catch (e) { /* cache miss → idle */ }
     };
     loadCached();
-    return () => { cancelled = true; };
-  }, [bookId, chapter.id, selectedStyle, selectedResolution]);
+    return () => {
+      cancelled = true;
+      abortCtrlRef.current?.abort();
+      abortCtrlRef.current = null;
+    };
+  }, [bookId, chapter.id, selectedStyle, selectedResolution, clipKey, promptKey]);
 
   const handleToggleGeneration = async () => {
-    if (isGenerating) {
-        abortRef.current = true;
-        abortCtrlRef.current?.abort(); // stop the poll loop NOW → worker never sees completion → no video charge (only the small prompt step already ran)
+    if (submitted) return;
+    if (abortCtrlRef.current) {
+        if (!isGenerating) return; // never start a second preflight on a rapid click
+        abortCtrlRef.current.abort();
+        abortCtrlRef.current = null;
         setIsGenerating(false);
-        setVidPartial(true); // the prompt was paid + cached → RESUME reuses it
         setStatus("");
-        logGenerationPartial(getVideoModel().startsWith('dreamina-') || getVideoModel().startsWith('doubao-seedance') ? 'videoSeedance' : 'videoVeo');
+        if (!preview) logGenerationPartial('videoSeedance');
         return;
     }
+    if (startIssue || videoModel !== getVideoModel() || pendingClips.has(clipKey)) return;
     setError(null);
-    setCreditTier(null);
-    // Gate before charging: Veo (predictLongRunning) vs Seedance have different costs.
-    const useSeedance = getVideoModel().startsWith('dreamina-') || getVideoModel().startsWith('doubao-seedance');
-    const gate = await ensureCredits(useSeedance ? 'videoSeedance' : 'videoVeo');
-    if (!gate.ok) { setCreditTier(gate.tier); return; }
-    setIsGenerating(true);
-    abortRef.current = false;
-    abortCtrlRef.current = new AbortController();
-    setStatus("INITIATING_RENDER...");
+    setCreditNotice(null);
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
+    setChecking(true);
+    const useSeedance = videoModel.startsWith('dreamina-') || videoModel.startsWith('doubao-seedance');
+    const action = useSeedance ? (videoModel.includes('fast') ? 'videoSeedanceFast' : 'videoSeedance') : 'videoUltra';
+    const render = creditsForAction(action, videoModel);
+    let prepare = true;
+    let cachedPrompt: string | undefined;
+    let finish: (()=>void) | undefined;
+    if (preview) pendingClips.set(clipKey, new Promise<void>(resolve=>{finish=resolve;}));
     try {
-      const videoModel = getVideoModel();
-
-      if (!useSeedance) {
-        const hasKey = await hasValidKeyForVeo();
-        if (!hasKey) {
-          setStatus("ALLOCATING_RENDER_SLOT...");
-          await requestVeoKey();
-        }
+      // Only an unfinished clip can resume. Check the actual stored contents
+      // again at click time. A regeneration always prepares a new scene.
+      if (!videoUrl || (preview && vidPartial)) {
+        try {
+          const pf = await getFileOrCloud(promptKey);
+          const text = await pf?.blob.text();
+          if (text?.trim()) cachedPrompt = text;
+        } catch { /* Treat an unavailable description as a cache miss. */ }
       }
-      if (abortRef.current) return;
+      if (ctrl.signal.aborted) return;
+      prepare = !cachedPrompt;
+      setVidPartial(!!cachedPrompt);
+      // RESUME must never silently turn into a new billable description.
+      if (vidPartial && prepare) {
+        setError('Saved scene unavailable. Start again to prepare a new scene.');
+        return;
+      }
+      // New descriptions cost at least one credit. The Worker checks the
+      // combined budget against the expanded request before generating it.
+      const gate = await ensureCredits(action, render + (prepare ? 1 : 0));
+      if (ctrl.signal.aborted || videoModel !== getVideoModel()) return;
+      if (!gate.ok) { setCreditNotice({tier:gate.tier, render, prepare, available:gate.available}); return; }
+      setChecking(false);
+      setIsGenerating(true);
+      setStatus("INITIATING_RENDER...");
+
+      if (ctrl.signal.aborted || videoModel !== getVideoModel()) return;
 
       const targetLang = selectedLanguage === 'Original' ? 'the source language of the document' : selectedLanguage;
-      const promptKey = buildCacheKey(bookId, chapter.id, 'video-prompt', selectedStyle, selectedResolution);
-      // RESUME reuses the paid prompt ONLY when continuing (no completed video); REGENERATE makes a fresh one.
-      let cachedPrompt: string | undefined;
-      if (!videoUrl) { try { const pf = await getFileOrCloud(promptKey); if (pf) cachedPrompt = await pf.blob.text(); } catch {} }
-      const onPrompt = (prompt: string) => { saveFile(promptKey, new Blob([prompt], { type: 'text/plain' }), { filename: 'video-prompt', mimeType: 'text/plain', timestamp: Date.now(), bookId, bookTitle, chapterId: chapter.id, componentSource: 'video', fileType: 'video-prompt' }).catch(() => {}); };
+      const onPrompt = (prompt: string) => {
+        prepare = false;
+        return saveFile(promptKey, new Blob([prompt], { type: 'text/plain' }), { filename: 'video-prompt', mimeType: 'text/plain', timestamp: Date.now(), bookId, bookTitle, chapterId: chapter.id, componentSource: 'video', fileType: 'video-prompt' })
+          .then(() => { if ((!videoUrl || preview) && abortCtrlRef.current === ctrl) setVidPartial(true); })
+          .catch(() => {});
+      };
+      const progress = (value: string) => { if (!ctrl.signal.aborted) setStatus(value); };
       const videoBlob = useSeedance
-        ? await generateSeedanceVideo(fileContext, chapter, setStatus, selectedStyle, targetLang, selectedResolution as any, abortCtrlRef.current.signal, cachedPrompt, onPrompt)
-        : await generateSummaryVideo(fileContext, chapter, setStatus, selectedStyle, targetLang, selectedResolution as any, abortCtrlRef.current.signal, cachedPrompt, onPrompt);
+        ? await generateSeedanceVideo(fileContext, chapter, progress, selectedStyle, targetLang, selectedResolution, ctrl.signal, cachedPrompt, onPrompt)
+        : await generateSummaryVideo(fileContext,chapter,progress,selectedStyle,selectedResolution,ultraOwner,
+            ctrl.signal,cachedPrompt,onPrompt,()=>setSubmitted(true));
 
-      if (!abortRef.current) {
+      // Complete the local save even after switching chapters while a
+      // submitted render is in flight. Only paint it in the matching view.
+      if (preview || !ctrl.signal.aborted) {
+        const saved = saveFile(clipKey, videoBlob, {
+          filename: `Video-${chapterFileLabel(chapter, allChapters)}-${titleCase(selectedStyle, 20)}-${preview?'Ultra-':''}${selectedResolution}.mp4`,
+          mimeType:'video/mp4', timestamp:Date.now(), bookId, bookTitle,
+          chapterId:chapter.id,componentSource:'video',fileType:'video',
+        }).catch(()=>{ if (!ctrl.signal.aborted) setError('Download your clip now. It could not be saved on this device.'); });
+        if (preview) await saved;
+      }
+
+      if (!ctrl.signal.aborted) {
         setVidPartial(false); // video completed → no longer a partial
-        if (videoUrl?.startsWith('blob:')) URL.revokeObjectURL(videoUrl);
         const url = await videoSrcFromBlob(videoBlob);
+        if (ctrl.signal.aborted) {
+          if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+          return;
+        }
+        if (videoUrl?.startsWith('blob:')) URL.revokeObjectURL(videoUrl);
         setVideoUrl(url);
         // Free tier: encode the watermark NOW (background) so a later Share fits inside the
         // tap's activation window instead of falling back to a download.
         if (isFreeTier()) getMarkedVideoBlob(url, `Video-ch${chapter.id}.mp4`).catch(() => {});
         setIsPlaying(false);
         trackGeneration({ bookId, chapterIndex: chapter.id, module: 'video', provider: useSeedance ? 'seedance' : 'google', model: videoModel, inputChars: chapter.content?.length || 0 });
-        const cacheKey = buildCacheKey(bookId, chapter.id, 'video', selectedStyle, selectedResolution);
-        saveFile(cacheKey, videoBlob, {
-          filename: `Video-${chapterFileLabel(chapter, allChapters)}-${titleCase(selectedStyle, 20)}-${selectedResolution}.mp4`,
-          mimeType: 'video/mp4',
-          timestamp: Date.now(),
-          bookId,
-          bookTitle,
-          chapterId: chapter.id,
-          componentSource: 'video',
-          fileType: 'video',
-        }).catch(e => console.warn('Cache save failed:', e));
       }
     } catch (e: any) {
-      if (!abortRef.current) {
-        console.error(e);
-        trackGeneration({ bookId, chapterIndex: chapter.id, module: 'video', status: 'failed', errorMessage: e.message });
+      if (!ctrl.signal.aborted) {
+        trackGeneration({ bookId, chapterIndex: chapter.id, module: 'video', status: 'failed', errorMessage: 'Video unavailable' });
         if (isInsufficientCreditsError(e)) {
-          setCreditTier(getCachedTier()?.tier ?? 'free');
+          // The server may have a newer balance or a larger prompt than
+          // the minimum check. Do not quote a stale wallet after a hold.
+          const fresh = await ensureCredits(action, render).catch(() => null);
+          if (!ctrl.signal.aborted) setCreditNotice({
+            tier:fresh?.tier ?? getCachedTier()?.tier ?? 'free', render, prepare, available:fresh?.available
+          });
         } else if (isVideoBlockedError(e)) {
-          // Content blocked by the model's safety filter (e.g. real, identifiable people) — not
-          // transient, so don't say "try again". The video itself wasn't charged; only the small
-          // prompt step was (metered to prevent abuse of the free-form prompt call).
-          setError("The video model couldn't create this chapter — it won't generate real, identifiable people or certain sensitive content. Try a different (e.g. conceptual) chapter. The video wasn't charged — only the prompt step (a few credits).");
+          setError("This scene couldn't be rendered. Try a different chapter. No rendering credits were used. " +
+            (cachedPrompt ? "The saved scene description was reused." : "Preparing the scene description uses credits."));
         } else {
-          // Everyone goes through our API (proxy mode), so no user-supplied key exists —
-          // any Veo failure (incl. "Requested entity was not found", which is a server-side
-          // project/model issue on our end) surfaces as the uniform transient message.
-          setError("Failed to generate video, try again later.");
+          // A download or connection failure can follow a completed, paid step.
+          setError("Video unavailable. Check Credit History for completed steps before trying again.");
         }
       }
     } finally {
-      if (!abortRef.current) {
+      if (finish) { pendingClips.delete(clipKey); finish(); }
+      if (abortCtrlRef.current === ctrl) {
+        abortCtrlRef.current = null;
+        setSubmitted(false);
+        setChecking(false);
         setIsGenerating(false);
         setStatus("");
       }
@@ -289,9 +370,17 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
   useEffect(() => { try { localStorage.setItem('cine_playback_rate', String(playbackRate)); } catch { /* ignore */ } }, [playbackRate]);
 
   const gbv = genButton({ generating: isGenerating, pending: vidPartial ? 1 : 0, resultExists: !!videoUrl });
-  const currentStatusLabel = gbv.label;
+  const blocked = !isGenerating && !!startIssue;
+  const currentStatusLabel = submitted ? 'RENDERING' : blocked ? (videoUrl ? 'VIEW ONLY' : 'UNAVAILABLE') : gbv.label;
   const currentStatusIcon = gbv.label === 'STOP' ? <Square size={13} fill="currentColor" /> : gbv.label === 'RESUME' ? <Play size={13} fill="currentColor" /> : gbv.label === 'REGENERATE' ? <RefreshCw size={13} /> : <Sparkles size={13} />;
-  const currentStatusTitle = gbv.title;
+  const currentStatusTitle = submitted ? 'Rendering has started. Keep this tab open.' : blocked ? startIssue : gbv.title;
+  const offer = startIssue || (
+    <>
+      <span>{preview ? 'Ultra' : videoUrl ? 'Regenerate in Core' : 'Core'} · {preview ? ULTRA_VIDEO_SECONDS : CORE_VIDEO_SECONDS} seconds · {selectedResolution} · Ambient sound · </span>
+      <span className="whitespace-nowrap">{preview ? VIDEO_CLIP_CREDITS.ultra : VIDEO_CLIP_CREDITS.core} credits to render.</span>{' '}
+      <span className="inline-block">{vidPartial && (!videoUrl || preview) ? 'No extra credits for your saved description.' : 'A new scene description uses extra credits.'}</span>
+    </>
+  );
 
   return (
     <div className="h-full flex flex-col font-sans text-zinc-100 text-left overflow-hidden">
@@ -311,16 +400,21 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                  <div className="w-[1px] h-3.5 bg-zinc-700"></div>
                  <div className="flex items-center gap-1 md:gap-1.5">
                     <div className="p-1 md:p-1.5 text-zinc-500"><Maximize2 size={13} /></div>
-                    <NativeSelect value={selectedResolution} onChange={(e) => setSelectedResolution(e.target.value as any)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{RESOLUTIONS.map(res => <option key={res} value={res}>{res}</option>)}</NativeSelect>
+                    <NativeSelect aria-label="Video resolution" value={selectedResolution} onChange={(e) => setSelectedResolution(e.target.value as any)} className="bg-transparent text-[10px] md:text-[11px] text-neon-cyan outline-none cursor-pointer font-mono uppercase w-[80px] md:w-[112px] bg-void-1">{RESOLUTIONS.map(res => <option key={res} value={res}>{res}</option>)}</NativeSelect>
                  </div>
               </div>
-              <button onClick={handleToggleGeneration} title={currentStatusTitle} className={`btn-action ${isGenerating ? 'btn-stop' : 'btn-go'}`}>
-                {currentStatusIcon}
-                {currentStatusLabel}
+              <button onClick={handleToggleGeneration} disabled={checking || blocked || submitted} aria-busy={checking || submitted} aria-describedby={isGenerating ? undefined : detailsId} title={currentStatusTitle} className={`btn-action ${blocked || submitted ? 'cursor-not-allowed border border-zinc-700 text-fg-mid' : isGenerating ? 'btn-stop' : 'btn-go'}`}>
+                {!blocked && !submitted && currentStatusIcon}
+                {checking ? 'CHECKING' : currentStatusLabel}
               </button>
           </div>
       </div>
 
+      {!isGenerating && (
+        <p id={detailsId} role="status" className="shrink-0 mb-2 px-1 text-[11px] leading-4 text-fg-mid">
+          {offer}
+        </p>
+      )}
       <div className="flex-1 flex flex-col items-center justify-start relative min-h-0 bg-void-2 rounded-lg border border-zinc-900 shadow-inner overflow-hidden">
         <div className="absolute inset-0 bg-grid opacity-[0.05] pointer-events-none"></div>
 
@@ -329,14 +423,22 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
           onMouseMove={resetControlsTimeout}
           className={`relative w-full h-full flex flex-col shadow-2xl transition-all duration-500 group overflow-hidden shrink-0 ${isFullScreen ? 'bg-black' : 'bg-void-2'}`}
         >
+            {!isGenerating && videoUrl && (creditNotice || error) && (
+              <div role="alert" className="relative z-20 max-h-[55%] shrink-0 overflow-y-auto py-3 px-5 border-b border-zinc-900 bg-void-0">
+                <button type="button" aria-label="Dismiss notice" className="absolute top-0 right-0 w-9 h-9 text-fg-mid hover:text-neon-cyan"
+                  onClick={() => { setCreditNotice(null); setError(null); }}>×</button>
+                {creditNotice ? <CreditNotice tier={creditNotice.tier} video={creditNotice} />
+                  : <StatusMessage variant="error" title={error} />}
+              </div>
+            )}
             <div className="flex-1 relative flex items-center justify-center overflow-hidden border-b border-zinc-900" onClick={() => videoUrl && togglePlay()}>
-                {!videoUrl && !isGenerating && creditTier && (
-                    <div className="z-10"><CreditNotice tier={creditTier} /></div>
+                {!videoUrl && !isGenerating && creditNotice && (
+                    <div role="alert" className="z-10 max-h-full overflow-y-auto"><CreditNotice tier={creditNotice.tier} video={creditNotice} /></div>
                 )}
 
-                {!videoUrl && !isGenerating && !creditTier && (
+                {!videoUrl && !isGenerating && !creditNotice && (
                     <div className="z-10 w-full h-full flex flex-col items-center justify-center bg-void-0">
-                        <EmptyState icon={Film} label="Cine_Core_Idle" className="!h-auto" />
+                        <EmptyState icon={Film} label="Cine_Render" className="!h-auto" />
                         {error && <div className="mt-3 px-8"><StatusMessage variant="error" title={error} /></div>}
                     </div>
                 )}
@@ -344,6 +446,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                 {isGenerating && (
                     <div className="z-20">
                          <Loader text={status} />
+                         {submitted && <p role="status" className="px-3 text-center text-[11px] leading-4 text-fg-mid">Keep this tab open. A completed render costs {VIDEO_CLIP_CREDITS.ultra} credits.</p>}
                     </div>
                 )}
 
@@ -352,6 +455,7 @@ export const VideoSummary: React.FC<Props> = ({ chapter, allChapters, fileContex
                         <video 
                             key={videoUrl}
                             ref={videoRef}
+                            muted={isMuted}
                             src={videoUrl ? (isIOS() ? videoUrl : `${videoUrl}#t=0.001`) : undefined}
                             onTimeUpdate={updateProgress}
                             onLoadedMetadata={updateProgress}

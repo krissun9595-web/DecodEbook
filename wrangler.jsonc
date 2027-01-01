@@ -66,7 +66,7 @@
       // Keep the 053 upload flow and its credit/privacy copy together.
       // The default and preview builds continue to use ./dist.
       "build": {
-        "command": "npm run build:book-staging"
+        "command": "npm run build:ultra-staging"
       },
       // This migration and the trial limits below are scoped to Staging only.
       "durable_objects": {
@@ -95,9 +95,12 @@
       },
       "vars": {
         "ENVIRONMENT": "staging",
+        // One confirmed test account (normalized email digest). No Production opt-in.
+        "ULTRA_VIDEO_TRIAL_ACCOUNT": "1f6b1e6c1e294cfb4ae5a6179cc9e13f42aba076a1d5f0d2372757984c2dcbea",
         "BOOK_PREPARATION_TRIAL": "053",
-        "AI_COST_RECEIPTS": "054",
-        "AI_RETRIEVAL_LINKS": "055",
+        // Stop new trial observations. Keep delivery checks and pricing active.
+        "AI_COST_RECEIPTS": "off",
+        "AI_RETRIEVAL_LINKS": "off",
         "AI_DELIVERY_GUARD": "054",
         "AI_TRANSLATION_TRIAL": "medium-full-v1",
         // UTC day. Index limits are hard. Only account searches have a daily cap.

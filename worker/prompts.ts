@@ -5,6 +5,8 @@
 // of the former client strings (services/gemini.ts) — change them ONLY here.
 // ============================================================================
 
+import { CORE_VIDEO_SECONDS, ULTRA_VIDEO_MODEL, videoTier } from '../services/pricing';
+
 export const PROMPT_SENTINEL = '@@DBP@@';
 
 type Vars = Record<string, any>;
@@ -24,9 +26,19 @@ const PODCAST_PERSONAS: Record<string, { desc1: string; desc2: string }> = {
   'Corpo-Rat':      { desc1: 'deep-voiced male executive, speaks with boardroom authority', desc2: 'sharp female corporate climber, energetic and agreeable' },
 };
 
-// Veo rejects real public figures; guidance differs by video model (formerly videoPromptGuidance).
+// Apply the audio direction to the final render too. A resumed scene may
+// have been prepared before audio was enabled and must remain reusable.
+export const coreRenderPrompt = (scene: string) =>
+  `${scene.trim()}\nSound: Only natural ambient sounds synchronized with the scene. No dialogue, narration, singing or music.`;
+
 const videoGuidance = (model: string): string => {
+  if (videoTier(model) === 'core') {
+    return `Describe one ${CORE_VIDEO_SECONDS}-second widescreen shot in concise English. Include one or two natural ambient sounds that match the action. No dialogue, narration, singing or music. No on-screen text, subtitles, captions or watermarks. Return only the scene description.`;
+  }
   const base = 'The output video MUST NOT contain any text, subtitles, captions, or watermarks. Focus entirely on purely visual storytelling and atmosphere.';
+  if (model === ULTRA_VIDEO_MODEL) {
+    return `Describe a single eight-second, widescreen shot in concise English, up to 120 words. Use representative places and objects, no recognizable people or characters. Specify natural ambient sounds. No speech, narration or music. Return only the scene. ${base}`;
+  }
   if (/^veo/i.test(model || '')) {
     return `Depict ideas SYMBOLICALLY and CONCEPTUALLY — do NOT depict or name real, identifiable public figures or specific real individuals (this model rejects them, so the whole generation fails after a long wait); use representative scenes, anonymous silhouettes, environments, objects, and abstract imagery instead. ${base}`;
   }
@@ -119,12 +131,26 @@ export function expandPromptSentinels<T>(node: T): T {
 }
 
 /** If the raw JSON body contains the sentinel, parse → expand → rebuild the Request. */
-export async function maybeExpandRequestPrompts(request: Request): Promise<Request> {
+export type SceneOptions = { videoModel?: string; resolution?: unknown; format?: unknown };
+export async function maybeExpandRequestPrompts(request: Request, scene?: SceneOptions): Promise<Request> {
   if (request.method !== 'POST') return request;
   const raw = await request.clone().text();
   if (!raw.includes(PROMPT_SENTINEL)) return request;
   try {
     const body = JSON.parse(raw);
+    // Read the actual scene template before expansion. No fee or token
+    // estimate from the browser is trusted. Ignore sentinels in book text.
+    if (scene && request.headers.get('X-Db-Action') === 'videoPrompt') {
+      const last = body?.contents?.[0]?.parts?.at(-1)?.text;
+      if (typeof last === 'string' && last.startsWith(PROMPT_SENTINEL)) {
+        const ref = JSON.parse(last.slice(PROMPT_SENTINEL.length));
+        if (ref?.k === 'videoScene' && typeof ref.v?.videoModel === 'string') {
+          scene.videoModel = ref.v.videoModel;
+          scene.resolution = ref.v.resolution;
+          scene.format = ref.v.format;
+        }
+      }
+    }
     const expanded = expandPromptSentinels(body);
     return new Request(request, { body: JSON.stringify(expanded) });
   } catch {

@@ -5,7 +5,8 @@ import { Upload, BookOpen, Headphones, Image as ImageIcon, BookA, Film, Menu, X,
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
 import { BookStructure, Chapter, AppView, Tab, FileContext, AppSettings, LibraryItem, NotebookItem, ReaderPageTarget, PdfOutlineItem, themesEnabled } from './types';
-import { analyzeBookStructure, getQuickDefinition, batchGetDefinitions, setGeminiApiKey, setTTSModel, setImageModel, setVideoModel, setCurrentBook, getGenerationMode, setGenerationMode, GenMode } from './services/gemini';
+import { analyzeBookStructure, getQuickDefinition, batchGetDefinitions, setGeminiApiKey, setTTSModel, setImageModel, setCurrentBook, getGenerationMode, setGenerationMode, GenMode } from './services/gemini';
+import { ULTRA_VIDEO_FORMAT, ULTRA_VIDEO_MODEL } from './services/pricing';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthGate } from './components/AuthModal';
 import { GlobalContextLayer } from './components/GlobalContextLayer';
@@ -674,7 +675,7 @@ const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
       llmModel: 'gemini-3.6-flash',
       ttsModel: 'gemini-3.1-flash-tts-preview',
       imageModel: 'gemini-3-pro-image-preview',
-      videoModel: 'veo-3.1-fast-generate-preview'
+      videoModel: ULTRA_VIDEO_MODEL
     };
     // Load the saved language SYNCHRONOUSLY so `settings.targetLanguage` starts at the user's value
     // (not the default) — avoids a flash of the default language before hydration.
@@ -7946,7 +7947,8 @@ const App: React.FC<{ prepareBook?: PrepareBook }> = ({ prepareBook }) => {
         content = <Visualizer chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} bookId={activeBookId!} bookTitle={activeBook?.title} />;
         break;
       case Tab.ANIMATION:
-        content = <VideoSummary chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} bookId={activeBookId!} bookTitle={activeBook?.title} />;
+        content = <VideoSummary chapter={activeChapter} allChapters={activeBook?.chapters || []} fileContext={activeFileContext} bookId={activeBookId!} bookTitle={activeBook?.title}
+          ultraOwner={userTier?.ultraVideoPreview === ULTRA_VIDEO_FORMAT ? currentUser?.id : undefined} />;
         break;
       default:
         content = null;

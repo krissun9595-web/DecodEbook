@@ -91,6 +91,7 @@ export interface CreditCheck {
 // estimated cost, not one batch). Falls back to the calibrated GATE_COSTS[action].
 export async function ensureCredits(action: string, estimatedCost?: number): Promise<CreditCheck> {
   const cost = typeof estimatedCost === 'number' ? estimatedCost : gateCost(action);
+  const video = action === 'videoSeedance' || action === 'videoSeedanceFast' || action === 'videoVeo' || action === 'videoUltra';
 
   // Fast path: if the CACHED balance already can't cover this, reject INSTANTLY — no network
   // wait — so the "not enough credits" notice shows immediately instead of after a tier fetch.
@@ -98,7 +99,7 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
   // backstop for any staleness (an over-optimistic cache still gets blocked server-side).
   // While holds are active, recheck even a negative cache. A completed
   // sibling request may just have released the remaining balance.
-  if (cachedTier && !deliveryChecksEnabled()) {
+  if (cachedTier && !video && !deliveryChecksEnabled()) {
     const cachedAvailable = getAvailableCredits(cachedTier);
     if (cachedAvailable !== Infinity && cachedAvailable < cost) {
       refreshBalance().catch(() => { /* keep cached */ });
@@ -111,8 +112,10 @@ export async function ensureCredits(action: string, estimatedCost?: number): Pro
   try {
     tier = await refreshBalance();
   } catch {
+    if (video) throw new Error('Could not verify your credits.');
     /* keep whatever we had cached */
   }
+  if (video && !tier) throw new Error('Could not verify your credits.');
   if (!tier) return { ok: true, available: Infinity, tier: 'free' };
   const available = getAvailableCredits(tier);
   const ok = available === Infinity || available >= cost;

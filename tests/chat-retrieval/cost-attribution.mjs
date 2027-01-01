@@ -5,7 +5,8 @@ import { randomUUID as uuid } from 'node:crypto';
 
 export async function verifyRetrievalAttribution({test,owner,other,rows,row,exec,read,event,value,balance,snapshot,
   model,answer,route,worker,env,PRO,counter}){
-  const cfg={...env,BOOK_PREPARATION_TRIAL:'053',AI_RETRIEVAL_LINKS:'055',RETRIEVAL_BUDGET:counter.binding,
+  const cfg={...env,BOOK_PREPARATION_TRIAL:'053',AI_DELIVERY_GUARD:'054',AI_TRANSLATION_TRIAL:'medium-full-v1',
+    AI_RETRIEVAL_LINKS:'055',RETRIEVAL_BUDGET:counter.binding,
     RETRIEVAL_DAILY_LIMITS:counter.settings};
   function monitor() {
     counter.env.ENVIRONMENT='staging';
@@ -27,7 +28,8 @@ export async function verifyRetrievalAttribution({test,owner,other,rows,row,exec
   const query=(token,config)=>call(owner,'book-preparation/query',{...prepared,question:'Test phrase'},token,config);
   const legacy=(task,token,who=owner,config)=>call(who,'chat/embeddings',{task,texts:['Test phrase']},token,config);
   const quote=async (token,who=owner,config)=>(await call(who,'chat/quote',body,token,config)).data;
-  const send=async ({id,maximum})=>(await call(owner,'chat/send',{...body,id,maximum})).data;
+  const send=async ({id,maximum},config)=>(await call(owner,'chat/send',{...body,id,maximum},undefined,config)).data;
+  const unobserved={...cfg,AI_COST_RECEIPTS:undefined,AI_RETRIEVAL_LINKS:undefined};
   const audit=async()=>{
     const report=await rows(read(dir+'costs.sql'));
     assert.doesNotMatch(JSON.stringify(report),/operation_key|attempt_id|user_id|question|Test phrase|[a-f0-9]{32}/);
@@ -297,16 +299,51 @@ export async function verifyRetrievalAttribution({test,owner,other,rows,row,exec
       assert.equal(await value('select count(*) from ai_retrieval_events'),0);
       assert.equal(model.embeddings,4);
     });
+    await scenario('no receipt writer or links after stop, including a stale hint, while chat and counters still settle',async({start,available})=>{
+      monitor();
+      const before=model.writes;
+      // Old tabs can carry an operation from a previous Worker version.
+      const stale=uuid(),config={...unobserved,AI_RETRIEVAL_LINKS:'055'};
+      const a=await query(stale,config);
+      assert.equal(a.code,200);assert.equal(a.hint,undefined);
+      const t=await quote(stale,owner,config);
+      assert.equal(t.state,'quoted');
+      const result=await send(t,config);
+      assert.equal(result.state,'settled');assert.ok(result.charged>0);
+      assert.equal((await send(t,unobserved)).charged,result.charged);
+      const now=await snapshot();
+      assert.equal(available-await balance(owner),result.charged);
+      assert.deepEqual([now.usages-start.usages,now.allocations-start.allocations,now.holds-start.holds],[1,1,0]);
+      assert.equal(counter.requests.filter(r=>r.kind==='settled').length,1);
+      assert.equal(counter.storage.sql.exec('SELECT pending FROM search_activity').toArray()[0].pending,0);
+      fillBudget();
+      assert.equal((await query(undefined,unobserved)).code,429);
+      assert.equal((await legacy('query',stale,owner,unobserved)).code,429);
+      assert.equal(model.embeddings,1);
+      assert.equal(model.links.length,0);
+      assert.equal(model.writes,before);assert.equal(now.proofs,start.proofs);
+      assert.deepEqual(await snapshot(),now);
+    });
     if(process.argv.includes('--retrieval-browser')){
       const {exerciseBrowser}=await import('./cost-browser.mjs');
       for(const modern of [true,false]){
-        await scenario('browser consecutive questions with '+(modern?'prepared':'legacy')+' search',async({start,available})=>{
+        let observedCharge;
+        for(const observed of [true,false])await scenario('browser consecutive questions with '+(modern?'prepared':'legacy')+' search, observed='+observed,async({start,available})=>{
           monitor();
-          const result=await exerciseBrowser({owner,bookId:modern?prepared.bookId:uuid(),prepared:modern,model:PRO,call,fillBudget});
-          const s=await audit(),now=await snapshot();
-          assert.equal(s.settled.operations,2);
-          assert.equal(Number(s.settled.retrieval_attempts),result.attempts);
-          assert.equal(Number(s.settled.verified_chat_credits),result.charged);
+          const result=await exerciseBrowser({owner,bookId:modern?prepared.bookId:uuid(),prepared:modern,model:PRO,
+            call:(user,path,data,token)=>call(user,path,data,token,observed?cfg:unobserved),fillBudget,observed});
+          const now=await snapshot();
+          if(observed){
+            observedCharge=result.charged;
+            const s=await audit();
+            assert.equal(s.settled.operations,2);
+            assert.equal(Number(s.settled.retrieval_attempts),result.attempts);
+            assert.equal(Number(s.settled.verified_chat_credits),result.charged);
+          }else{
+            assert.equal(result.charged,observedCharge);
+            assert.equal(now.proofs,start.proofs);
+            assert.equal(model.links.length,0);
+          }
           assert.equal(now.usages-start.usages,2);assert.equal(now.allocations-start.allocations,2);
           assert.equal(now.holds,start.holds);assert.equal(await balance(owner),available-result.charged);
         });

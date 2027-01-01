@@ -82,7 +82,11 @@ export async function handleChatEmbeddings(request: Request, user: string, key: 
       })) }),
       signal: AbortSignal.timeout(30000),
     });
-    if (!upstream.ok) return reply({ state: 'unavailable' }, 503);
+    if (!upstream.ok) {
+      facts={outcome:'failed'};
+      return reply({ state: 'unavailable' }, 503);
+    }
+    facts={outcome:'invalid'};
     const data = await upstream.json() as { embeddings?: { values?: unknown }[] };
     const vectors = data?.embeddings?.map(embedding => embedding?.values);
     if (vectors?.length !== body.texts.length || !vectors?.every(isEmbeddingVector)) {

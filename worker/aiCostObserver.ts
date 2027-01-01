@@ -10,11 +10,17 @@ interface OptIn {
 type Wait = {waitUntil(task:Promise<unknown>):void};
 type Writer = (owner:string, proof:CostReceipt & {video_key:string|null;delivery_guard:boolean})=>Promise<unknown>;
 
+// One opt-in covers the receipt, its retrieval links and reader comparison logs.
+// Never use this predicate to decide delivery, reservation or pricing.
+export function stagingCostReceiptsEnabled(env:OptIn) {
+  return env.ENVIRONMENT==='staging' && env.AI_COST_RECEIPTS==='054';
+}
+
 // The write is entirely separate from authorization, upstream delivery and
 // wallet settlement. Only receipt writes may be retried, with identical proof.
 // A missing migration must not suppress a charge, or cause a second generation.
 export function createCostObserver(env:OptIn, owner:string, ctx:Wait|undefined, write:Writer):CostObserver|undefined {
-  if (env.ENVIRONMENT!=='staging' || env.AI_COST_RECEIPTS!=='054' || !costUUID(owner) || !ctx) return;
+  if (!stagingCostReceiptsEnabled(env) || !costUUID(owner) || !ctx) return;
   return tag => {
     const at=Date.now(), id=crypto.randomUUID();
     let done=false;
@@ -44,7 +50,7 @@ export function createCostObserver(env:OptIn, owner:string, ctx:Wait|undefined, 
 // Non-blocking inspection of a clone. Preserve only the start of large strings
 // (base64 images or audio); never hold the whole decoded media in the isolate.
 // The original response keeps streaming. Upper bounds protect atypical replies.
-export async function readMediaProof(response:Response):Promise<any> {
+export async function readMediaProof(response:Pick<Response,'body'>,maxBytes=48*1024*1024):Promise<any> {
   const reader=response.body?.getReader();
   if (!reader) throw Error('Unavailable media metadata');
   const decoder=new TextDecoder('utf-8',{fatal:true}), chunks:string[]=[];
@@ -53,7 +59,7 @@ export async function readMediaProof(response:Response):Promise<any> {
     for (;;) {
       const chunk=await reader.read();
       if (chunk.done) break;
-      if ((bytes+=chunk.value.byteLength)>48*1024*1024) throw Error('Media limit');
+      if ((bytes+=chunk.value.byteLength)>maxBytes) throw Error('Media limit');
       const s=carry+decoder.decode(chunk.value,{stream:true});
       carry='';
       const parts:string[]=[];
